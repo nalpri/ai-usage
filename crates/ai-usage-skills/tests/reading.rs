@@ -188,6 +188,24 @@ fn directories_that_nobody_reads_with_the_skill_count_too() {
     assert_eq!(codes(&snapshot.diagnostics), ["SkillFileLimitExceeded"]);
 }
 
+// Linux can open the directory with O_PATH even without permission to list it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_skill_accessible_only_by_name_can_still_be_read() {
+    let person = Person::new();
+    person.write("library/skills/one/SKILL.md", WHOLE);
+    let skill = person.at("library/skills/one");
+    fs::set_permissions(&skill, Permissions::from_mode(0o311)).unwrap();
+    let library = person.library();
+    let snapshot = library.snapshot().unwrap();
+    let document = library.markdown(&name("one"));
+    fs::set_permissions(skill, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(codes(&snapshot.diagnostics), ["UnreadableSkillDirectory"]);
+    assert_eq!(snapshot.skills.len(), 1);
+    assert_eq!(snapshot.skills[0].name, name("one"));
+    assert_eq!(document.unwrap().content, WHOLE);
+}
+
 #[test]
 fn a_skill_that_is_read_in_part_has_the_tokens_of_its_text_alone() {
     let person = Person::new();
@@ -437,7 +455,8 @@ fn no_link_leads_out_of_the_library() {
     );
 }
 
-/// Behind a link, `..` leads elsewhere than the text of the path says.
+/// TypeScript can read different directories for the state and the Skills when `..` follows a link.
+/// Rust deliberately normalizes the path once so every operation reads the same directory.
 #[test]
 fn the_skills_and_their_state_come_from_one_directory() {
     let person = Person::new();

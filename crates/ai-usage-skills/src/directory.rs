@@ -19,6 +19,18 @@ const REACHING: OFlags = OFlags::PATH;
 #[cfg(not(target_os = "linux"))]
 const REACHING: OFlags = OFlags::RDONLY;
 
+#[derive(Debug, thiserror::Error)]
+#[error("another directory took its place")]
+pub(crate) struct DirectoryChanged;
+
+impl DirectoryChanged {
+    pub(crate) fn explains(error: &io::Error) -> bool {
+        matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+            || error.raw_os_error() == Some(Errno::LOOP.raw_os_error())
+            || matches!(error.get_ref(), Some(cause) if cause.is::<Self>())
+    }
+}
+
 /// A directory of its own, whatever takes its name later.
 #[derive(Debug)]
 pub(crate) struct Directory {
@@ -30,6 +42,8 @@ impl Directory {
     /// The directory at a path that has no link in it. One that a link leads to by now is refused.
     pub(crate) fn at(canonical: &str) -> io::Result<Self> {
         let flags = REACHING | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        #[cfg(test)]
+        moment::at_call("open", canonical)?;
         let handle = rustix::fs::open(canonical, flags, Mode::empty())?;
         let opened = Identity::of(&rustix::fs::fstat(&handle)?);
         // A link above it may have led elsewhere when it was opened. It is not the same directory then, or there still is
@@ -41,7 +55,7 @@ impl Directory {
                 path: canonical.to_owned(),
             })
         } else {
-            Err(io::Error::other("another directory took its place"))
+            Err(io::Error::other(DirectoryChanged))
         }
     }
 
@@ -94,17 +108,42 @@ impl Directory {
         if let Some(stat) = before
             && child.identity()? != Identity::of(&stat)
         {
-            return Err(io::Error::other("another directory took its place"));
+            return Err(io::Error::other(DirectoryChanged));
         }
         Ok(child)
     }
 
-    pub(crate) fn make_private(&self, check: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let opened = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reopen_private(
+        &self,
+        name: &str,
+        identity: Identity,
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         before_change()?;
         check()?;
-        Ok(rustix::fs::fchmod(opened, Mode::RWXU)?)
+        if !self.entry(name)?.is_some_and(|stat| {
+            Identity::of(&stat) == identity && files::kind_of(&stat) == rustix::fs::FileType::Directory
+        }) {
+            return Err(io::Error::other(DirectoryChanged));
+        }
+        Ok(rustix::fs::chmodat(
+            &self.handle,
+            name,
+            Mode::RWXU,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?)
+    }
+
+    pub(crate) fn make_private(&self, check: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        before_change()?;
+        check()?;
+        // A Linux O_PATH handle can reach its own directory even when we cannot list it.
+        #[cfg(target_os = "linux")]
+        rustix::fs::chmodat(&self.handle, ".", Mode::RWXU, AtFlags::empty())?;
+        #[cfg(not(target_os = "linux"))]
+        rustix::fs::fchmod(&self.handle, Mode::RWXU)?;
+        Ok(())
     }
 
     pub(crate) fn destination(&self, name: &str) -> io::Result<Vec<u8>> {
@@ -158,6 +197,8 @@ impl Directory {
                 Err(error) => return Err(error.into()),
             }
         }
+        #[cfg(test)]
+        moment::at_call("renamed", to)?;
         Ok(true)
     }
 
@@ -179,6 +220,8 @@ impl Directory {
     }
 
     pub(crate) fn entries(&self) -> io::Result<rustix::fs::Dir> {
+        #[cfg(test)]
+        moment::at_call("list", &self.path)?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let readable = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
         Ok(rustix::fs::Dir::new(readable)?)
@@ -206,7 +249,11 @@ impl Directory {
         #[cfg(test)]
         moment::at_call("link", name)?;
         match rustix::fs::linkat(&self.handle, name, &self.handle, second, AtFlags::empty()) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                #[cfg(test)]
+                moment::at_call("linked", second)?;
+                Ok(true)
+            }
             Err(Errno::EXIST) => Ok(false),
             Err(error) => Err(error.into()),
         }
@@ -444,7 +491,7 @@ mod tests {
             fs::write(root.join("b"), "theirs").unwrap();
             let rename = |to| {
                 moment::intercept(
-                    move |_, _| Err(error),
+                    move |call, _| if call == "rename" { Err(error) } else { Ok(()) },
                     || directory.publish_if("a", to, false, || Ok(true)),
                 )
             };

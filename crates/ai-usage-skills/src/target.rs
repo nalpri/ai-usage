@@ -8,7 +8,7 @@ use rustix::io::Errno;
 use uuid::Uuid;
 
 use crate::digest::Digest;
-use crate::directory::Directory;
+use crate::directory::{Directory, DirectoryChanged};
 use crate::files::{Identity, kind_of};
 use crate::library::SkillsError;
 use crate::lock;
@@ -69,7 +69,7 @@ impl Parent {
         if self.is_current()? {
             Ok(())
         } else {
-            Err(io::Error::other("the directory changed"))
+            Err(io::Error::other(DirectoryChanged))
         }
     }
 
@@ -100,12 +100,17 @@ fn locked(
         parent = parent.below(name, Mode::RWXU)?;
     }
     let leaf = "skills-projection-locks";
-    if parent
-        .directory
-        .entry(leaf)?
-        .is_some_and(|stat| kind_of(&stat) != FileType::Directory)
-    {
-        return Err(SkillsError::UnsafeLocks(path::join(&private, &[leaf])));
+    if let Some(stat) = parent.directory.entry(leaf)? {
+        if kind_of(&stat) != FileType::Directory {
+            return Err(SkillsError::UnsafeLocks(path::join(&private, &[leaf])));
+        }
+        // macOS requires read access even to open a directory for fchmod.
+        #[cfg(target_os = "macos")]
+        if !Mode::from_raw_mode(stat.st_mode).contains(Mode::RUSR) {
+            parent
+                .directory
+                .reopen_private(leaf, Identity::of(&stat), || parent.check())?;
+        }
     }
     let locks = parent.below(leaf, Mode::RWXU)?;
     locks.directory.make_private(|| locks.check())?;
@@ -180,12 +185,7 @@ pub(crate) fn apply(home: &str, action: &ProjectionAction, clock: &Clock) -> Res
     locked(home, &target.canonical_path, clock, || {
         let parent = match Parent::open(&path, &target.canonical_path) {
             Ok(parent) => parent,
-            Err(error)
-                if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
-                    || error.raw_os_error() == Some(Errno::LOOP.raw_os_error()) =>
-            {
-                return Err(SkillsError::TargetChanged);
-            }
+            Err(error) if DirectoryChanged::explains(&error) => return Err(SkillsError::TargetChanged),
             Err(error) => return Err(error.into()),
         };
         let opened = parent.directory.identity()?;
@@ -321,18 +321,71 @@ mod tests {
     }
 
     #[test]
+    fn the_projection_lock_directory_regains_owner_read_access() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let place = Place::new();
+        let locks = place.home.join(".config/ai-usage/skills-projection-locks");
+        fs::create_dir_all(&locks).unwrap();
+        fs::set_permissions(&locks, fs::Permissions::from_mode(0o300)).unwrap();
+        place.apply(&place.plan()).unwrap();
+        assert_eq!(fs::metadata(&locks).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(place.target().join("one").is_symlink());
+    }
+
+    #[test]
+    fn repairing_lock_permissions_never_follows_a_replacement_link() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let place = Place::new();
+        let locks = place.home.join(".config/ai-usage/skills-projection-locks");
+        let other = place.home.join("other");
+        fs::create_dir_all(&locks).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&locks, fs::Permissions::from_mode(0o300)).unwrap();
+        let action = place.plan();
+        let home = place.home.clone();
+        let swap = move || {
+            fs::rename(&locks, home.join("moved")).unwrap();
+            symlink(home.join("other"), locks).unwrap();
+        };
+        let (result, acted) = moment::meanwhile(0, swap, || place.apply(&action));
+        assert!(acted && result.is_err());
+        fs::set_permissions(place.home.join("moved"), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::metadata(&other).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_dir(other).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(place.target()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn no_replacement_directory_receives_a_link() {
         for changes in 0.. {
             let place = Place::new();
             let action = place.plan();
             let home = place.home.clone();
+            let installed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let before = installed.clone();
             let swap = move || {
+                before.set(home.join("tools/target/one").is_symlink());
                 fs::rename(home.join("tools/target"), home.join("moved")).unwrap();
                 fs::create_dir(home.join("tools/target")).unwrap();
             };
-            let (_, acted) = moment::meanwhile(changes, swap, || place.apply(&action));
+            let (result, acted) = moment::meanwhile(changes, swap, || place.apply(&action));
             if !acted {
+                result.unwrap();
+                assert!(place.target().join("one").is_symlink());
                 break;
+            }
+            let moved = place.home.join("moved/one");
+            assert_eq!(moved.is_symlink(), installed.get());
+            if installed.get() {
+                // The change was made while releasing the lock.
+                result.unwrap();
+                assert_eq!(fs::read_link(moved).unwrap(), place.home.join("library/skills/one"));
+            } else {
+                assert!(
+                    matches!(result, Err(SkillsError::TargetChanged)),
+                    "at {changes}: {result:?}"
+                );
             }
             assert_eq!(fs::read_dir(place.target()).unwrap().count(), 0, "change {changes}");
         }
@@ -387,6 +440,17 @@ mod tests {
         symlink(&original, place.target()).unwrap();
         assert!(matches!(place.apply(&action), Err(SkillsError::TargetChanged)));
         assert_eq!(fs::read_dir(original).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_link_to_a_moved_parent_changes_the_planned_canonical_path() {
+        let place = Place::new();
+        let action = place.plan();
+        let moved = place.home.join("moved");
+        fs::rename(place.home.join("tools"), &moved).unwrap();
+        symlink(&moved, place.home.join("tools")).unwrap();
+        assert!(matches!(place.apply(&action), Err(SkillsError::TargetChanged)));
+        assert_eq!(fs::read_dir(moved.join("target")).unwrap().count(), 0);
     }
 
     #[test]
@@ -447,7 +511,10 @@ mod tests {
         for changes in 0.. {
             let place = Place::new();
             let home = place.home.clone();
+            let created = std::rc::Rc::new(std::cell::Cell::new(false));
+            let before = created.clone();
             let swap = move || {
+                before.set(home.join("tools/target/new/deep").is_dir());
                 fs::rename(home.join("tools"), home.join("gone")).unwrap();
                 fs::create_dir_all(home.join("tools/target")).unwrap();
             };
@@ -458,9 +525,21 @@ mod tests {
                     &clock(),
                 )
             };
-            let (_, acted) = moment::meanwhile(changes, swap, create);
+            let (result, acted) = moment::meanwhile(changes, swap, create);
             if !acted {
+                result.unwrap();
+                assert!(place.target().join("new/deep").is_dir());
                 break;
+            }
+            assert_eq!(place.home.join("gone/target/new/deep").is_dir(), created.get());
+            if created.get() {
+                result.unwrap();
+            } else {
+                match result {
+                    Err(SkillsError::AncestorChanged) => {}
+                    Err(SkillsError::Io(error)) if DirectoryChanged::explains(&error) => {}
+                    other => panic!("at {changes}: {other:?}"),
+                }
             }
             assert_eq!(fs::read_dir(place.target()).unwrap().count(), 0);
         }

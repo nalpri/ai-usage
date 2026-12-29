@@ -89,18 +89,17 @@ pub(crate) fn edit(directory: &Directory, owner: Uuid, base: &Digest, text: &[u8
     let unchanged = || Ok(rest(directory, MARKDOWN, base) == Rest::Known(old) && is_unchanged(directory, &seen));
     match directory.publish_if(MARKDOWN, CLAIM, false, unchanged) {
         Ok(true) => {}
-        result => {
-            let removed = clean(directory, &seen);
-            if let Err(error) = result
-                && !matches!(error.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound)
-            {
-                return Err(error);
-            }
-            return Ok(Some(if removed? && directory.entry(MARKDOWN)?.is_none() {
-                Refusal::NotFound
-            } else {
-                Refusal::Conflict
-            }));
+        Err(error) if !matches!(error.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound) => {
+            return Err(after_failure(directory, &mut seen, error));
+        }
+        Ok(false) | Err(_) => {
+            return Ok(Some(
+                if clean(directory, &seen)? && directory.entry(MARKDOWN)?.is_none() {
+                    Refusal::NotFound
+                } else {
+                    Refusal::Conflict
+                },
+            ));
         }
     }
 
@@ -130,20 +129,11 @@ pub(crate) fn edit(directory: &Directory, owner: Uuid, base: &Digest, text: &[u8
     };
     let new = match publish() {
         Ok(Some(new)) => new,
-        result => {
-            let restored = rollback(directory, &mut seen);
-            if let Err(error) = result {
-                return Err(match restored {
-                    Ok(()) => error,
-                    Err(restore) => io::Error::new(
-                        error.kind(),
-                        format!("{error}. Restoring SKILL.md also failed: {restore}"),
-                    ),
-                });
-            }
-            restored?;
+        Ok(None) => {
+            rollback(directory, &mut seen)?;
             return Ok(Some(Refusal::Conflict));
         }
+        Err(error) => return Err(after_failure(directory, &mut seen, error)),
     };
     directory.sync()?;
     seen.advance(directory, Phase::Published)?;
@@ -153,6 +143,24 @@ pub(crate) fn edit(directory: &Directory, owner: Uuid, base: &Digest, text: &[u8
         ));
     }
     Ok(None)
+}
+
+/// A failed rename or link may have taken effect. Only the names on disk tell which text was published.
+fn after_failure(directory: &Directory, seen: &mut Seen, error: io::Error) -> io::Error {
+    let restored = recover(directory, &Directory::sync).and_then(|state| {
+        // If a name is already in place, keep the evidence of a possible publication.
+        if state == Recovery::Blocked && directory.entry(MARKDOWN)?.is_none() {
+            rollback(directory, seen)?;
+        }
+        Ok(())
+    });
+    match restored {
+        Ok(()) => error,
+        Err(restore) => io::Error::new(
+            error.kind(),
+            format!("{error}. Restoring SKILL.md also failed: {restore}"),
+        ),
+    }
 }
 
 /// A writer holding the old file can change it even after the rename. Both readers need its actual digest
@@ -277,17 +285,33 @@ fn scratch(directory: &Directory, digest: &Digest) -> io::Result<String> {
     ))
 }
 
-pub(super) fn pending_files(directory: &Directory) -> io::Result<impl Iterator<Item = (String, Digest)>> {
+/// A directory may allow access by name only. The journal and the claim are still reachable.
+pub(super) fn pending_files(directory: &Directory) -> io::Result<Vec<(String, Digest)>> {
+    let entries = match directory.entries() {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
     let prefix = prefix(directory)?;
-    Ok(directory.entries()?.filter_map(move |entry| {
-        let entry = entry.ok()?;
-        let name = entry.file_name().to_str().ok()?;
-        let (owner, digest) = name.strip_prefix(&prefix)?.strip_suffix(".pending")?.split_once('.')?;
-        if Uuid::parse_str(owner).ok()?.to_string() != owner {
-            return None;
+    let mut files = Vec::new();
+    for entry in entries.take(crate::source::MOST_FILES) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => break,
+            Err(error) => return Err(error.into()),
+        };
+        if let Ok(name) = entry.file_name().to_str()
+            && let Some(suffix) = name
+                .strip_prefix(&prefix)
+                .and_then(|name| name.strip_suffix(".pending"))
+            && let Some((owner, digest)) = suffix.split_once('.')
+            && Uuid::parse_str(owner).is_ok_and(|id| id.to_string() == owner)
+            && let Some(digest) = Digest::parse(digest)
+        {
+            files.push((name.to_owned(), digest));
         }
-        Some((name.to_owned(), Digest::parse(digest)?))
-    }))
+    }
+    Ok(files)
 }
 
 pub(super) fn discard_leftovers(directory: &Directory) -> io::Result<()> {
@@ -416,6 +440,70 @@ mod tests {
             assert_eq!(left, [MARKDOWN], "after {changes}");
             if matches!(result, Ok(None)) {
                 assert_eq!(text, NEW);
+            }
+        }
+    }
+
+    #[test]
+    fn a_completed_call_can_still_report_an_io_error() {
+        for (call, destination, expected) in [
+            ("linked", MARKDOWN, NEW),
+            ("renamed", CLAIM, OLD),
+            ("renamed", JOURNAL, OLD),
+            ("renamed", ".tmp", OLD),
+        ] {
+            let place = Place::new();
+            let mut first_record = true;
+            let fail = move |operation: &str, name: &str| {
+                if call == operation && name.ends_with(destination) {
+                    if name == JOURNAL && first_record {
+                        first_record = false;
+                    } else {
+                        return Err(Errno::IO);
+                    }
+                }
+                Ok(())
+            };
+            let Err(SkillsError::Io(error)) = moment::intercept(fail, || place.save()) else {
+                panic!("expected an I/O error after {call} {destination}");
+            };
+            assert_eq!(error.raw_os_error(), Some(Errno::IO.raw_os_error()));
+            assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), expected, "{destination}");
+            assert_eq!(fs::read_dir(&place.path).unwrap().count(), 1, "{destination}");
+            assert_eq!(place.read_again(), expected);
+            assert_eq!(fs::read_dir(place.path).unwrap().count(), 1, "{destination}");
+        }
+    }
+
+    #[test]
+    fn an_oversized_claim_or_a_replaced_journal_does_not_strand_the_text() {
+        for replace_journal in [false, true] {
+            let place = Place::new();
+            let path = place.path.clone();
+            let mut changed = false;
+            let intervene = move |_| {
+                if !changed && path.join(CLAIM).exists() {
+                    changed = true;
+                    if replace_journal {
+                        fs::write(path.join("other"), THEIRS)?;
+                        fs::rename(path.join("other"), path.join(JOURNAL))?;
+                    } else {
+                        fs::write(path.join(CLAIM), vec![b'x'; MOST_BYTES + 1])?;
+                    }
+                }
+                Ok(())
+            };
+            let result = moment::before_each(intervene, || place.save());
+            let text = fs::read(place.path.join(MARKDOWN)).unwrap();
+            assert!(!place.path.join(CLAIM).exists());
+            if replace_journal {
+                assert_eq!(result.unwrap_err().to_string(), "skill markdown journal changed");
+                assert_eq!(text, OLD);
+                assert_eq!(fs::read(place.path.join(JOURNAL)).unwrap(), THEIRS);
+            } else {
+                assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+                assert_eq!(text, vec![b'x'; MOST_BYTES + 1]);
+                assert_eq!(fs::read_dir(place.path).unwrap().count(), 1);
             }
         }
     }
@@ -565,6 +653,67 @@ mod tests {
                 }
             }
             assert!(replaced > 0);
+        }
+    }
+
+    #[test]
+    fn only_permission_denied_makes_the_scratch_listing_optional() {
+        let place = Place::new();
+        for error in [Errno::ACCESS, Errno::IO, Errno::MFILE] {
+            let fail = move |call: &str, _: &str| if call == "list" { Err(error) } else { Ok(()) };
+            let (needed, recovered) = moment::intercept(fail, || {
+                (
+                    crate::recovery::is_needed(&place.directory),
+                    recover(&place.directory, &Directory::sync),
+                )
+            });
+            if error == Errno::ACCESS {
+                assert!(!needed.unwrap());
+                assert_eq!(recovered.unwrap(), Recovery::Ready);
+            } else {
+                assert_eq!(needed.unwrap_err().raw_os_error(), Some(error.raw_os_error()));
+                assert_eq!(recovered.unwrap_err().raw_os_error(), Some(error.raw_os_error()));
+            }
+        }
+    }
+
+    #[test]
+    fn scratch_cleanup_stops_at_the_scan_limit() {
+        let place = Place::new();
+        let count = crate::source::MOST_FILES + 5;
+        for _ in 0..count {
+            let name = scratch(&place.directory, &Digest::of(OLD)).unwrap();
+            fs::write(place.path.join(name), OLD).unwrap();
+        }
+        let found = pending_files(&place.directory).unwrap();
+        assert!(!found.is_empty() && found.len() <= crate::source::MOST_FILES);
+        assert_eq!(recover(&place.directory, &Directory::sync).unwrap(), Recovery::Ready);
+        assert_eq!(fs::read_dir(place.path).unwrap().count(), count + 1 - found.len());
+    }
+
+    #[test]
+    fn an_abandoned_lock_only_identifies_its_own_complete_scratch_file() {
+        let place = Place::new();
+        let owner = Uuid::new_v4();
+        let journal = Journal {
+            phase: Phase::Claimed,
+            operation: owner.to_string(),
+            base: Digest::of(OLD),
+            new: Digest::of(NEW),
+        };
+        let file = place.path.join(pending(&journal.operation));
+        fs::write(place.path.join(JOURNAL), journal.line()).unwrap();
+        for bytes in [b"".as_slice(), NEW, journal.line().as_bytes()] {
+            fs::write(&file, bytes).unwrap();
+            discard_pending(&place.directory, Uuid::new_v4()).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), bytes);
+            discard_pending(&place.directory, owner).unwrap();
+            assert!(!file.exists());
+        }
+        for bytes in [THEIRS, b"aft"] {
+            fs::write(&file, bytes).unwrap();
+            discard_pending(&place.directory, owner).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), bytes);
         }
     }
 
