@@ -45,10 +45,10 @@ const LARGEST: u64 = 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
-    #[error("a lock must not be a link")]
-    IsLink,
-    #[error("timed out waiting for a lock")]
-    TimedOut,
+    #[error("filesystem mutation lock must not be a symlink: {0}")]
+    IsLink(String),
+    #[error("timed out waiting for filesystem mutation lock: {0}")]
+    TimedOut(String),
     #[error("a lock cannot be used: {0}")]
     Io(#[from] io::Error),
 }
@@ -137,13 +137,13 @@ impl<'a> Held<'a> {
             }
             let is_link = |stat: rustix::fs::Stat| kind_of(&stat) == FileType::Symlink;
             if directory.entry(name).ok().flatten().is_some_and(is_link) {
-                return Err(LockError::IsLink);
+                return Err(LockError::IsLink(crate::path::join(&directory.path, &[name])));
             }
             if remove_abandoned(directory, name, &clock)? {
                 continue;
             }
             if Moment::now() >= deadline {
-                return Err(LockError::TimedOut);
+                return Err(LockError::TimedOut(crate::path::join(&directory.path, &[name])));
             }
             thread::sleep(POLL);
         };
@@ -444,8 +444,10 @@ mod tests {
     #[test]
     fn a_lock_goes_with_work_that_fails() {
         let place = Place::new();
-        let failed = alone(&place.directory(), NAME, &clock(), || Err::<(), _>(LockError::TimedOut));
-        assert!(matches!(failed, Err(LockError::TimedOut)));
+        let failed = alone(&place.directory(), NAME, &clock(), || {
+            Err::<(), _>(LockError::TimedOut(NAME.to_owned()))
+        });
+        assert!(matches!(failed, Err(LockError::TimedOut(_))));
         assert!(!place.lock().exists());
     }
 
@@ -600,7 +602,7 @@ mod tests {
         let place = Place::new();
         symlink(place.path.join("elsewhere"), place.lock()).unwrap();
         let refused = alone(&place.directory(), NAME, &clock(), || Ok::<_, LockError>(()));
-        assert!(matches!(refused, Err(LockError::IsLink)));
+        assert!(matches!(refused, Err(LockError::IsLink(ref path)) if path == place.lock().to_str().unwrap()));
         assert!(!place.path.join("elsewhere").exists());
     }
 
@@ -697,7 +699,10 @@ mod tests {
         fs::write(place.lock(), said("another-host", 1, far, far)).unwrap();
         let start = Moment::now();
         let refused = alone(&place.directory(), NAME, &clock(), || Ok::<_, LockError>(()));
-        assert!(matches!(refused, Err(LockError::TimedOut)), "{now}");
+        assert!(
+            matches!(refused, Err(LockError::TimedOut(ref path)) if path == place.lock().to_str().unwrap()),
+            "{now}"
+        );
         assert!(start.elapsed() >= LONGEST_WAIT);
         assert!(Path::new(&place.lock()).exists());
     }

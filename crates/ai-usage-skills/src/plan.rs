@@ -14,7 +14,7 @@ use crate::source::SourceSkill;
 #[serde(rename_all = "camelCase")]
 pub struct ProjectionAction {
     #[serde(skip)]
-    pub(crate) observed_link: Option<Identity>,
+    pub(crate) observed_link: Option<(Identity, Vec<u8>)>,
     /// The link, or where it belongs.
     pub path: String,
     pub skill_name: SkillName,
@@ -79,7 +79,7 @@ pub(crate) fn plan(
                 && !matches!(step, Step::Noop { .. })
             {
                 actions.push(ProjectionAction {
-                    observed_link: found.observed_link,
+                    observed_link: found.observed_link.clone(),
                     path: found.expected_path.clone(),
                     skill_name: skill.name.clone(),
                     target_id: target.id.clone(),

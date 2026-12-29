@@ -15,6 +15,8 @@
 //! file is looked at once more right before it goes. Whoever writes to it between that look and the removal loses what they
 //! wrote: no system call does both.
 
+#[cfg(test)]
+mod cross;
 mod edit;
 pub(crate) use edit::{discard_pending, edit};
 
@@ -114,7 +116,9 @@ struct Seen {
 
 /// Whether an edit left anything that has to be finished or taken back. The caller holds the [`LOCK`].
 pub(crate) fn is_needed(directory: &Directory) -> io::Result<bool> {
-    Ok(directory.entry(JOURNAL)?.is_some() || directory.entry(CLAIM)?.is_some())
+    Ok(directory.entry(JOURNAL)?.is_some()
+        || directory.entry(CLAIM)?.is_some()
+        || edit::pending_files(directory)?.next().is_some())
 }
 
 /// Finishes an edit that was cut off, or takes it back. The caller holds the [`LOCK`].
@@ -122,6 +126,7 @@ pub(crate) fn is_needed(directory: &Directory) -> io::Result<bool> {
 /// The directory is synced before the last thing goes that could bring the file back. When that fails, all of it stays
 /// for the next one who looks.
 pub(crate) fn recover(directory: &Directory, sync: Sync<'_>) -> io::Result<Recovery> {
+    edit::discard_leftovers(directory)?;
     let journal = directory.read(JOURNAL, MOST_JOURNAL_BYTES);
     if matches!(journal, Contents::Missing) {
         return without_journal(directory, sync);
@@ -182,13 +187,26 @@ fn without_claim(directory: &Directory, seen: &Seen, markdown: &[u8], identity: 
 
 /// The file has no name but that of the claim.
 fn restore(directory: &Directory, seen: &Seen, claim: Identity, sync: Sync<'_>) -> io::Result<Recovery> {
-    let is_restored = directory.link_if(CLAIM, MARKDOWN, || {
-        rest(directory, CLAIM, &seen.journal.base) == Rest::Known(claim) && is_unchanged(directory, seen)
-    })?;
-    if !is_restored {
-        return Ok(Recovery::Blocked);
+    let unchanged =
+        || rest(directory, CLAIM, &seen.journal.base) == Rest::Known(claim) && is_unchanged(directory, seen);
+    match directory.link_if(CLAIM, MARKDOWN, unchanged) {
+        Ok(true) => take_back(directory, seen, claim, sync),
+        Ok(false) => Ok(Recovery::Blocked),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported | io::ErrorKind::TooManyLinks
+            ) || error.raw_os_error().is_some_and(|code| {
+                matches!(
+                    rustix::io::Errno::from_raw_os_error(code),
+                    rustix::io::Errno::NOTSUP | rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL
+                )
+            }) =>
+        {
+            edit::restore_by_rename(directory, seen, claim, sync)
+        }
+        Err(error) => Err(error),
     }
-    take_back(directory, seen, claim, sync)
 }
 
 /// The file has its name again. The claim is a second one, and goes last: without the journal it says nothing else.

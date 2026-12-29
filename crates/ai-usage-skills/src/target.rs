@@ -49,17 +49,24 @@ impl Parent {
         })
     }
 
-    fn check(&self) -> io::Result<()> {
+    fn is_current(&self) -> io::Result<bool> {
         let flags = if self.allow_link {
             AtFlags::empty()
         } else {
             AtFlags::SYMLINK_NOFOLLOW
         };
-        let stat = rustix::fs::statat(CWD, &*self.path, flags)?;
-        if kind_of(&stat) == FileType::Directory
+        let stat = match rustix::fs::statat(CWD, &*self.path, flags) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(kind_of(&stat) == FileType::Directory
             && Identity::of(&stat) == self.directory.identity()?
-            && path::canonical(&self.path)? == self.canonical
-        {
+            && path::canonical(&self.path)? == self.canonical)
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if self.is_current()? {
             Ok(())
         } else {
             Err(io::Error::other("the directory changed"))
@@ -130,7 +137,7 @@ pub(crate) fn create(home: &str, target: &str, clock: &Clock) -> Result<(), Skil
     let canonical = path::join(&parent.canonical, &[missing]);
     locked(home, &canonical, clock, || {
         let (current, rest) = target_parent(&target)?;
-        if path::join(&current.canonical, &[rest]) != canonical || parent.check().is_err() {
+        if path::join(&current.canonical, &[rest]) != canonical || !parent.is_current()? {
             return Err(SkillsError::AncestorChanged);
         }
         for name in missing.split('/').filter(|name| !name.is_empty()) {
@@ -143,7 +150,10 @@ pub(crate) fn create(home: &str, target: &str, clock: &Clock) -> Result<(), Skil
             }
             parent = parent.below(name, Mode::RWXU | Mode::RWXG | Mode::RWXO)?;
         }
-        parent.check().map_err(|_| SkillsError::AncestorChanged)
+        if !parent.is_current()? {
+            return Err(SkillsError::AncestorChanged);
+        }
+        Ok(())
     })
 }
 
@@ -168,14 +178,22 @@ pub(crate) fn apply(home: &str, action: &ProjectionAction, clock: &Clock) -> Res
     let name = action.skill_name.as_str();
     let path = path::absolute(&path::join(&action.path, &[".."]))?;
     locked(home, &target.canonical_path, clock, || {
-        let parent = Parent::open(&path, &target.canonical_path).map_err(|_| SkillsError::TargetChanged)?;
+        let parent = match Parent::open(&path, &target.canonical_path) {
+            Ok(parent) => parent,
+            Err(error)
+                if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+                    || error.raw_os_error() == Some(Errno::LOOP.raw_os_error()) =>
+            {
+                return Err(SkillsError::TargetChanged);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let opened = parent.directory.identity()?;
-        if target.dev != opened.device.to_string() || target.ino != opened.inode.to_string() || parent.check().is_err()
-        {
+        if target.dev != opened.device.to_string() || target.ino != opened.inode.to_string() || !parent.is_current()? {
             return Err(SkillsError::TargetChanged);
         }
         let directory = &parent.directory;
-        let still_there = || parent.check().is_ok();
+        let still_there = || parent.is_current();
         let link = |source: &str| {
             if directory.symlink_if(source, name, still_there)? {
                 Ok(())
@@ -193,26 +211,36 @@ pub(crate) fn apply(home: &str, action: &ProjectionAction, clock: &Clock) -> Res
             let Some(stat) = directory.entry(entry)? else {
                 return Ok(false);
             };
+            // Even a link recreated with identical bytes belongs to somebody else.
+            let Some((identity, bytes)) = &action.observed_link else {
+                return Ok(false);
+            };
             Ok(kind_of(&stat) == FileType::Symlink
-                && Some(Identity::of(&stat)) == action.observed_link
-                && path::led_to(&path, &directory.destination(entry)?)? == *observed)
+                && Identity::of(&stat) == *identity
+                && directory.destination(entry)? == *bytes
+                && path::led_to(&path, &String::from_utf8_lossy(bytes))? == *observed)
         };
         let claim = format!(".{name}.{}.old", Uuid::new_v4());
-        let unchanged = || still_there() && same_link(name).unwrap_or(false);
+        let unchanged = || Ok(still_there()? && same_link(name)?);
         if !directory.publish_if(name, &claim, false, unchanged)? {
             return Err(SkillsError::ProjectionChanged);
         }
         let restore = |failure| match directory.publish_if(&claim, name, false, still_there) {
             Ok(true) => Err(failure),
-            Ok(false) => Err(SkillsError::TargetChanged),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 Err(SkillsError::Retained(path::join(&path, &[&claim])))
             }
-            Err(error) => Err(error.into()),
+            result => Err(SkillsError::RestoreProjection {
+                path: path::join(&path, &[&claim]),
+                failure: Box::new(failure),
+                restore: result.err().unwrap_or_else(|| io::Error::other("the target moved")),
+            }),
         };
         // A file or even a directory may have taken its place between the check and the move.
-        if !same_link(&claim).unwrap_or(false) {
-            return restore(SkillsError::ProjectionChanged);
+        match same_link(&claim) {
+            Ok(true) => {}
+            Ok(false) => return restore(SkillsError::ProjectionChanged),
+            Err(error) => return restore(error.into()),
         }
         if let Some(source) = install
             && let Err(error) = link(source)
@@ -220,7 +248,7 @@ pub(crate) fn apply(home: &str, action: &ProjectionAction, clock: &Clock) -> Res
             return restore(error);
         }
         let can_remove = || {
-            if !still_there() {
+            if !still_there()? {
                 return Err(io::Error::other("the target moved"));
             }
             same_link(&claim)
@@ -403,13 +431,13 @@ mod tests {
         symlink("no-lock", &lock).unwrap();
         assert!(matches!(
             library.create_target("tool"),
-            Err(SkillsError::Lock(lock::LockError::IsLink))
+            Err(SkillsError::Lock(lock::LockError::IsLink(_)))
         ));
         assert!(!target.exists());
         fs::create_dir(&target).unwrap();
         assert!(matches!(
             library.reconcile_all(),
-            Err(SkillsError::Lock(lock::LockError::IsLink))
+            Err(SkillsError::Lock(lock::LockError::IsLink(_)))
         ));
         assert_eq!(fs::read_dir(target).unwrap().count(), 0);
     }
@@ -464,51 +492,130 @@ mod tests {
 
     #[test]
     fn a_foreign_entry_at_either_name_is_kept() {
-        for at_claim in [false, true] {
-            for changes in 0.. {
-                let place = Place::new();
-                let target = place.target();
-                let link = target.join("one");
-                symlink("gone", &link).unwrap();
-                let action = place.plan();
-                let replace = move || {
-                    let path = if at_claim {
-                        let Some(entry) = fs::read_dir(target).unwrap().find(|entry| {
-                            entry
-                                .as_ref()
-                                .unwrap()
-                                .path()
-                                .extension()
-                                .is_some_and(|ext| ext == "old")
-                        }) else {
-                            return;
+        for kind in ["directory", "file", "link"] {
+            for at_claim in [false, true] {
+                for changes in 0.. {
+                    let place = Place::new();
+                    let target = place.target();
+                    let link = target.join("one");
+                    symlink("gone", &link).unwrap();
+                    let action = place.plan();
+                    let inserted = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let saved = inserted.clone();
+                    let replace = move || {
+                        let path = if at_claim {
+                            let Some(entry) = fs::read_dir(target).unwrap().find(|entry| {
+                                entry
+                                    .as_ref()
+                                    .unwrap()
+                                    .path()
+                                    .extension()
+                                    .is_some_and(|ext| ext == "old")
+                            }) else {
+                                return;
+                            };
+                            entry.unwrap().path()
+                        } else {
+                            link
                         };
-                        entry.unwrap().path()
-                    } else {
-                        link
+                        if path.is_symlink() {
+                            fs::remove_file(&path).unwrap();
+                        }
+                        match kind {
+                            "directory" => {
+                                fs::create_dir(&path).unwrap();
+                                fs::write(path.join("keep"), "theirs").unwrap();
+                            }
+                            "link" => symlink("theirs", &path).unwrap(),
+                            _ => fs::write(&path, "theirs").unwrap(),
+                        }
+                        saved.replace(Some(path));
                     };
-                    if path.is_symlink() {
-                        fs::remove_file(&path).unwrap();
+                    let (result, acted) = moment::meanwhile(changes, replace, || place.apply(&action));
+                    if !acted {
+                        break;
                     }
-                    fs::create_dir(&path).unwrap();
-                    fs::write(path.join("keep"), "theirs").unwrap();
-                };
-                let (result, acted) = moment::meanwhile(changes, replace, || place.apply(&action));
-                if !acted {
-                    break;
-                }
-                let entries = fs::read_dir(place.target()).unwrap().map(|entry| entry.unwrap().path());
-                let left: Vec<_> = entries
-                    .filter(|entry| entry.symlink_metadata().unwrap().is_dir())
-                    .collect();
-                if !at_claim || result.is_err() {
-                    assert_eq!(left.len(), 1, "at {changes}");
-                    assert_eq!(fs::read_to_string(left[0].join("keep")).unwrap(), "theirs");
-                }
-                if let Err(SkillsError::Retained(path)) = result {
-                    assert_eq!(fs::read_link(path).unwrap(), PathBuf::from("gone"));
+                    let name = place.target().join("one");
+                    if let Some(path) = inserted.borrow().as_ref() {
+                        if at_claim {
+                            assert!(result.is_err());
+                            assert_eq!(path.extension().unwrap(), "old");
+                        } else {
+                            assert_eq!(*path, name);
+                        }
+                        match kind {
+                            "directory" => assert_eq!(fs::read_to_string(path.join("keep")).unwrap(), "theirs"),
+                            "link" => assert_eq!(fs::read_link(path).unwrap(), PathBuf::from("theirs")),
+                            _ => assert_eq!(fs::read_to_string(path).unwrap(), "theirs"),
+                        }
+                    } else {
+                        result.as_ref().unwrap();
+                        assert_eq!(fs::read_link(name).unwrap(), place.home.join("library/skills/one"));
+                    }
+                    if let Err(SkillsError::Retained(path)) = result {
+                        assert_eq!(fs::read_link(path).unwrap(), PathBuf::from("gone"));
+                    }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_broken_link_can_have_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let place = Place::new();
+        let link = place.target().join("one");
+        symlink(std::ffi::OsStr::from_bytes(b"gone\xff"), &link).unwrap();
+        place.apply(&place.plan()).unwrap();
+        assert_eq!(fs::read_link(link).unwrap(), place.home.join("library/skills/one"));
+    }
+
+    #[test]
+    fn a_failed_removal_puts_the_link_back_or_names_the_claim() {
+        for refuse_restore in [false, true] {
+            let place = Place::new();
+            let link = place.target().join("one");
+            symlink("gone", &link).unwrap();
+            let mut action = place.plan();
+            let Step::RepairSymlink {
+                observed_source_path,
+                source_path,
+                target_identity,
+            } = action.step
+            else {
+                panic!()
+            };
+            action.step = Step::UnlinkManagedSymlink {
+                observed_source_path,
+                source_path,
+                target_identity,
+            };
+            let name = link.clone();
+            let mut failed = false;
+            let fail = move |_| {
+                if !name.is_symlink() {
+                    if !failed {
+                        failed = true;
+                        return Err(io::Error::other("cannot remove"));
+                    }
+                    if refuse_restore {
+                        return Err(io::Error::other("cannot restore"));
+                    }
+                }
+                Ok(())
+            };
+            let failure = moment::before_each(fail, || place.apply(&action)).unwrap_err();
+            assert!(failure.to_string().contains("cannot remove"));
+            if refuse_restore {
+                assert!(failure.to_string().contains("cannot restore"));
+                let SkillsError::RestoreProjection { path, .. } = failure else {
+                    panic!()
+                };
+                assert_eq!(fs::read_link(path).unwrap(), PathBuf::from("gone"));
+            } else {
+                assert_eq!(fs::read_link(link).unwrap(), PathBuf::from("gone"));
+            }
+            assert_eq!(fs::read_dir(place.target()).unwrap().count(), 1);
         }
     }
 

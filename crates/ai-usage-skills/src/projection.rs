@@ -85,7 +85,7 @@ impl Projection {
 #[serde(into = "ShownProjection")]
 pub struct ProjectedSkill {
     /// A link to the same place can still be somebody else's replacement.
-    pub(crate) observed_link: Option<Identity>,
+    pub(crate) observed_link: Option<(Identity, Vec<u8>)>,
     pub diagnostics: Vec<Diagnostic>,
     /// Where the link belongs.
     pub expected_path: String,
@@ -241,8 +241,10 @@ fn projected(skill: &SourceSkill, target: &Target, identity: Option<&TargetIdent
                 entry: match found.as_ref().map(kind_of) {
                     Err(_) => Entry::Missing,
                     Ok(FileType::Symlink) => {
-                        observed_link = found.as_ref().ok().map(Identity::of);
-                        link(skill, &target.path, &expected_path)?
+                        let said = rustix::fs::readlink(&*expected_path, Vec::new())?;
+                        let actual = path::led_to(&target.path, &said.to_string_lossy())?;
+                        observed_link = found.as_ref().ok().map(|stat| (Identity::of(stat), said.into_bytes()));
+                        link(skill, actual)?
                     }
                     Ok(_) if skill.enabled => Entry::Copy,
                     Ok(_) => Entry::StillCopied,
@@ -260,8 +262,7 @@ fn projected(skill: &SourceSkill, target: &Target, identity: Option<&TargetIdent
     })
 }
 
-fn link(skill: &SourceSkill, target: &str, path: &str) -> io::Result<Entry> {
-    let actual = led_to(target, path)?;
+fn link(skill: &SourceSkill, actual: String) -> io::Result<Entry> {
     if rustix::fs::statat(rustix::fs::CWD, &*actual, AtFlags::empty()).is_err() {
         Ok(Entry::Broken(actual))
     } else if path::absolute(&skill.path)? != actual {

@@ -23,6 +23,7 @@ pub(crate) fn mode(directory: &Directory, name: &str, file: Identity) -> io::Res
 }
 
 /// Returns the new identity, or none if the destination or the temporary file changed meanwhile.
+/// The caller records that identity before syncing the directory. Even a failed sync leaves the new name.
 pub(crate) fn publish(
     directory: &Directory,
     name: &str,
@@ -58,10 +59,9 @@ pub(crate) fn publish(
             unchanged(directory, temporary, identity, text)
                 && previous.is_none_or(|(id, old)| unchanged(directory, name, id, old))
         };
-        if !directory.publish_if(temporary, name, previous.is_some(), check)? {
+        if !directory.publish_if(temporary, name, previous.is_some(), || Ok(check()))? {
             return Ok(None);
         }
-        directory.sync()?;
         Ok(Some(identity))
     })();
     if !matches!(result, Ok(Some(_))) {
