@@ -261,9 +261,11 @@ async fn the_deadline_stops_the_whole_group() {
     let fixture = Fixture::new(FAMILY);
     // The clock stands still until the whole group is there, then it leaps to the deadline.
     tokio::time::pause();
-    let began = tokio::time::Instant::now();
+    let (began, asked) = (Instant::now(), tokio::time::Instant::now());
     let ((status, body), descendants) = tokio::join!(fixture.answer(&fixture.question), fixture.started(1));
-    assert!(began.elapsed() >= DEADLINE);
+    assert!(asked.elapsed() >= DEADLINE);
+    // Nobody waited for a program to end by itself.
+    assert!(began.elapsed() < PATIENCE);
     tokio::time::resume();
     let expected = &golden()["timedOut"];
     assert_eq!(status.as_u16(), expected["status"]);
@@ -325,9 +327,12 @@ async fn leaving_the_page_stops_the_group_and_gives_its_turn_to_a_page_that_stil
     fs::rename(&next, fixture.home.path().join("behaviour")).unwrap();
     let called = fixture.home.path().join("called");
     let mut waiting = [(); 2].map(|()| Box::pin(fixture.unavailable("not-found")));
+    // This clock leaps once nothing is being done any more: both read the store, and wait for their turn.
+    tokio::time::pause();
     for page in &mut waiting {
         assert!(timeout(Duration::from_millis(100), page).await.is_err());
     }
+    tokio::time::resume();
     assert!(!called.exists());
     // The first of the two that wait leaves as well. One place becomes free, so it can only be the other one's.
     let [fifth, sixth] = waiting;
@@ -365,8 +370,9 @@ async fn the_same_row_stops_authorizing_a_lookup_when_its_revision_expires() {
 #[tokio::test]
 async fn a_successful_exit_also_ends_a_descendant_that_closed_its_pipes() {
     let fixture = Fixture::new(
-        r#"/bin/sleep 120 >/dev/null 2>&1 &
+        r#"{ : > "$HOME/closed"; exec /bin/sleep 120; } >/dev/null 2>&1 &
         echo "$!" > "$HOME/pids"
+        while ! [ -e "$HOME/closed" ]; do /bin/sleep 0.01; done
         echo '[]'"#,
     );
     fixture.unavailable("not-found").await;
