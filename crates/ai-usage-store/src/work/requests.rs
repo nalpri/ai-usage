@@ -33,6 +33,15 @@ pub struct CodexWork {
 }
 
 pub fn codex_work(snapshot: &StoreSnapshot, machine_id: &str, sessions: &[&str]) -> Result<CodexWork, StoreError> {
+    codex_work_in(snapshot, machine_id, sessions, &ai_usage_platform::time_zone::of_host())
+}
+
+pub fn codex_work_in(
+    snapshot: &StoreSnapshot,
+    machine_id: &str,
+    sessions: &[&str],
+    zone: &jiff::tz::TimeZone,
+) -> Result<CodexWork, StoreError> {
     snapshot.read("queryCodexWorkObservations", |store| {
         if sessions.is_empty() {
             return Ok(CodexWork::default());
@@ -47,11 +56,12 @@ pub fn codex_work(snapshot: &StoreSnapshot, machine_id: &str, sessions: &[&str])
             return Err(StoreFailure::stated(StoreErrorReason::SchemaTooOld, message));
         }
         let wanted = json_list(sessions)?;
-        let read = each(
+        let read = super::threads::each_in(
             store,
             "SELECT source_session_id, observed_at, observation_json FROM codex_work_observations
              WHERE machine_id = ? AND source_session_id IN (SELECT value FROM json_each(?))",
             params![machine_id, wanted],
+            zone,
             |columns, zone| {
                 let record = Record::of(columns, zone);
                 let observed = || {
@@ -215,9 +225,29 @@ pub fn declarations(
     machine_id: &str,
     desktop_ids: &[&str],
 ) -> Result<(HashMap<String, Vec<Declaration>>, u64), StoreError> {
+    history(
+        snapshot,
+        Some(machine_id),
+        desktop_ids,
+        &ai_usage_platform::time_zone::of_host(),
+        |_, session| session,
+    )
+}
+
+/// Without a machine filter the page budget still counts distinct Desktop ids.
+pub(super) fn history<K: Eq + std::hash::Hash>(
+    snapshot: &StoreSnapshot,
+    machine_id: Option<&str>,
+    desktop_ids: &[&str],
+    zone: &jiff::tz::TimeZone,
+    key: impl Fn(String, String) -> K,
+) -> Result<(HashMap<K, Vec<Declaration>>, u64), StoreError> {
     snapshot.read("queryClaudeDesktopTurnDeclarations", |store| {
         let is_named = |id: &str| !id.chars().all(is_blank);
-        if desktop_ids.len() > MAX_SESSIONS || !desktop_ids.iter().all(|id| is_named(id)) || !is_named(machine_id) {
+        if desktop_ids.len() > MAX_SESSIONS
+            || !desktop_ids.iter().all(|id| is_named(id))
+            || !machine_id.is_none_or(is_named)
+        {
             let message = "Claude Desktop declaration query bounds are invalid";
             return Err(StoreFailure::stated(StoreErrorReason::InvalidInput, message));
         }
@@ -230,21 +260,24 @@ pub fn declarations(
                            the next engine start";
             return Err(StoreFailure::stated(StoreErrorReason::SchemaTooOld, message));
         }
-        let read = each(
+        let read = super::threads::each_in(
             store,
             "SELECT * FROM claude_desktop_turn_declarations
-             WHERE desktop_session_id IN (SELECT value FROM json_each(?)) AND machine_id = ?
-             ORDER BY desktop_session_id, declared_at, declaration_key LIMIT ?",
+             WHERE desktop_session_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR machine_id = ?2)
+             ORDER BY machine_id, desktop_session_id, declared_at, declaration_key LIMIT ?",
             params![
                 json_list(desktop_ids)?,
                 machine_id,
                 desktop_ids.len() * MAX_DECLARATIONS
             ],
+            zone,
             |columns, zone| Ok(declaration_of(Record::of(columns, zone))),
         )?;
         for declaration in read {
             match declaration {
-                Some((session, declaration)) => of_session.entry(session).or_default().push(declaration),
+                Some((machine, session, declaration)) => {
+                    of_session.entry(key(machine, session)).or_default().push(declaration);
+                }
                 None => skipped += 1,
             }
         }
@@ -252,8 +285,8 @@ pub fn declarations(
     })
 }
 
-fn declaration_of(record: Record<'_>) -> Option<(String, Declaration)> {
-    record.named("machine_id", MAX_ID)?;
+fn declaration_of(record: Record<'_>) -> Option<(String, String, Declaration)> {
+    let machine = record.named("machine_id", MAX_ID)?;
     let superseded_at = record.maybe("superseded_at", Record::instant)?;
     let superseded_by = record.maybe_text("superseded_by_key", MAX_ID)?;
     let declaration = Declaration {
@@ -270,7 +303,7 @@ fn declaration_of(record: Record<'_>) -> Option<(String, Declaration)> {
             (Some(_), None) | (None, Some(_)) => return None,
         },
     };
-    Some((record.named("desktop_session_id", MAX_ID)?, declaration))
+    Some((machine, record.named("desktop_session_id", MAX_ID)?, declaration))
 }
 
 /// The last look at the registry of Claude Desktop.
