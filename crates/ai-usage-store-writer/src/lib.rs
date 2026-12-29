@@ -7,6 +7,7 @@
 mod backup;
 pub mod checkouts;
 pub mod codex_work;
+pub mod delegations;
 pub mod desktop_sessions;
 pub mod executors;
 mod fleet_order;
@@ -19,6 +20,7 @@ mod private_store;
 mod projection;
 pub mod pull_requests;
 pub mod quota;
+pub mod reviews;
 pub mod rows;
 pub mod served;
 pub mod skills;
