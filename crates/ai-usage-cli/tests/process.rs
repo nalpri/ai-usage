@@ -103,9 +103,9 @@ fn an_empty_machine_stays_empty() {
         ("quota --live", 1, Some(""), "Error: Unknown option for quota: --live\n"),
         (
             "delegation list",
-            64,
+            1,
             Some(""),
-            "The Rust command line does not have the command `delegation` yet. Use the TypeScript application.\n",
+            "Error: No usage store exists yet; the usage engine creates it on its first run.\n",
         ),
         ("--since 24", 1, Some(""), "Error: --since expects e.g. 24h, 30d, 12w\n"),
     ] {

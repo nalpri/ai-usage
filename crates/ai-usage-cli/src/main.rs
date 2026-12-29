@@ -5,8 +5,10 @@
 
 mod arguments;
 mod cursor;
+mod delegation;
 mod engine;
 mod error;
+mod fields;
 mod machine;
 mod merge;
 mod output;
@@ -21,6 +23,7 @@ mod style;
 #[cfg(test)]
 mod tests;
 mod warnings;
+mod work;
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};

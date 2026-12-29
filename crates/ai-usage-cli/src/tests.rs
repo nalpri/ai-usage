@@ -6,6 +6,7 @@ mod content;
 mod files;
 mod published;
 mod report;
+mod work;
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, Permissions, set_permissions};

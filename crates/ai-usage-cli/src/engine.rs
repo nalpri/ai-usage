@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use startup::StartupDiagnostic;
 
-const STORE_SCHEMA_VERSION: u64 = USAGE_STORE_SCHEMA_VERSION.unsigned_abs();
+pub(crate) const STORE_SCHEMA_VERSION: u64 = USAGE_STORE_SCHEMA_VERSION.unsigned_abs();
 
 /// Why the engine did not carry a command out.
 #[derive(Debug, thiserror::Error)]
@@ -35,6 +35,8 @@ pub(crate) enum EngineError {
     Refused(String),
     #[error("Usage engine is unavailable.")]
     Unavailable,
+    #[error("Usage engine is unavailable.")]
+    StateNotDirectory,
     #[error("Usage engine is not ready.")]
     NotReady,
     #[error("Usage engine store schema is incompatible.")]
@@ -91,11 +93,12 @@ impl Engine<'_> {
     }
 
     /// The way to the engine that left a file here, if one did.
-    async fn running(&self) -> Result<Option<Client>, EngineError> {
+    pub(crate) async fn running(&self) -> Result<Option<Client>, EngineError> {
         let (path, target) = (self.paths.rendezvous.clone(), TargetId::of(self.paths));
         // An engine that is just writing its file is waited for, on a thread that may wait.
         let found = tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotADirectory => Err(EngineError::StateNotDirectory),
             Err(_) => Err(EngineError::Unavailable),
             Ok(_) => match Rendezvous::load(&path, &target) {
                 Ok(rendezvous) => Ok(Some(rendezvous)),
