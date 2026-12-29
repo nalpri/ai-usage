@@ -182,7 +182,8 @@ impl Request {
         request
     }
 
-    /// Tells the work that is asked for from any other, whoever asks for it.
+    /// Tells the work that is asked for from any other, whoever asks for it. Two texts that differ only in half of a
+    /// character are one here, and are the same bytes for whoever carries the work out.
     pub fn digest(&self) -> String {
         sha256_hex(&canonical(&self.work()))
     }
