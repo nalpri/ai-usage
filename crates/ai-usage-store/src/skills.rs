@@ -284,7 +284,8 @@ fn decode(row: &Row<'_>, tier: Tier, at: &str, zone: &TimeZone) -> Option<Stored
     })
 }
 
-type Pair = (String, String);
+/// The machine and the producer. A machine that is no text has none.
+type Pair = (Option<String>, String);
 
 #[derive(Default)]
 struct Read {
@@ -313,7 +314,8 @@ impl Read {
                 && let key = text_or_empty(row, "harness_key")
                 && PRODUCERS.contains(&key.as_str())
             {
-                self.pairs.insert((text_or_empty(row, "machine_id"), key));
+                self.pairs
+                    .insert((text(row, "machine_id").ok().map(Cow::into_owned), key));
             }
             let tier = row.get_ref("tier")?.as_str().ok().and_then(|key| {
                 Tier::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(key)).ok()
@@ -371,7 +373,7 @@ fn collection(
         });
         match text(row, "machine_id") {
             Ok(machine) if current && !producers.disabled.contains(key.as_str()) => {
-                usable.insert((machine.into_owned(), key));
+                usable.insert((Some(machine.into_owned()), key));
             }
             // Of an unknown machine, too: it vouches for no other one.
             Ok(_) | Err(_) => missing = true,

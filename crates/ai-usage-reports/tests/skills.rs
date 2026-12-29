@@ -102,19 +102,32 @@ fn a_count_that_is_no_number_may_hide_a_loss() {
     }
 }
 
-/// No application writes a machine that is no text. Its pass vouches for no other machine that is none.
+/// No application writes a machine that is no text. It is like no other one, and its pass vouches for nothing.
 #[test]
 fn a_machine_that_nobody_can_name_proves_nothing() {
-    let examples: Vec<Example> = serde_json::from_slice(include_bytes!("golden/skills.json")).unwrap();
-    // Nothing is lost in this one.
-    let whole = &examples[4].sql;
-    let unnamed = "UPDATE skill_observations SET machine_id=x'01';
-        UPDATE skill_observation_collection_state SET machine_id=x'02';";
-    for (damage, is_missing) in [("", false), (unnamed, true)] {
+    let one_use_and_its_pass =
+        "INSERT INTO skill_observations VALUES(1,'claude','alpha','exposed','one','session','0-0',
+            '2026-02-01T10:00:00.000Z',NULL,NULL,0,NULL,'2026-02-01T10:00:00.000Z','2026-02-01T10:00:00.000Z');
+        INSERT INTO skill_observation_collection_state VALUES('one','claude',0,0,0,0,'2026-02-01T10:00:00.000Z');";
+    for (of_the_use, of_the_pass, is_missing) in [
+        ("'one'", "'one'", false),
+        ("x'01'", "'one'", true),
+        ("'one'", "x'01'", true),
+        ("x'01'", "x'01'", true),
+        ("x'01'", "''", true),
+    ] {
         let home = TempDir::new().unwrap();
-        let snapshot = store_of(&home, &format!("{whole}{damage}"));
-        let page = page(&snapshot, &Query::default(), &TimeZone::UTC).unwrap();
-        assert_eq!(page.producer_completeness_missing, is_missing);
+        let sql = format!(
+            "{one_use_and_its_pass}
+            UPDATE skill_observations SET machine_id={of_the_use};
+            UPDATE skill_observation_collection_state SET machine_id={of_the_pass};"
+        );
+        let page = page(&store_of(&home, &sql), &Query::default(), &TimeZone::UTC).unwrap();
+        assert_eq!(page.observations.len(), 1);
+        assert_eq!(
+            page.producer_completeness_missing, is_missing,
+            "{of_the_use} {of_the_pass}"
+        );
     }
 }
 
