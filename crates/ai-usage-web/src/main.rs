@@ -23,7 +23,8 @@
 //!   of HTTP, `Wednesday, 15-Jul-26 13:00:00 GMT`, and refuses the names of zones that RFC 2822 does not know, which count
 //!   as UTC here.
 //! - Half of a surrogate pair is read as U+FFFD. So a stored text with one in it is answered with that character, and a
-//!   question with one has the fingerprint, and takes the cursors, of the same question with that character.
+//!   question with one has the fingerprint, and takes the cursors, of the same question with that character. A checkout,
+//!   an account or a rule of the settings that has one is told as wrong, and allows nothing.
 //! - The days of an Overview without its advanced part, and the days and hours of `report.activityRange`, are those of the
 //!   zone, whatever the year. Before 1970 and after 2037 the other server takes the clock changes of another year for them,
 //!   but not for the advanced part.
@@ -51,6 +52,7 @@
 
 mod announcements;
 mod campaign;
+mod delegation;
 mod events;
 mod file_import;
 mod file_transfer;
@@ -76,6 +78,9 @@ mod sync;
 mod tests;
 mod trust;
 mod withheld;
+mod work_attempts;
+mod work_attention;
+mod work_routing;
 mod work_threads;
 
 use std::io::Write as _;

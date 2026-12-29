@@ -23,10 +23,10 @@ The client of the Rust web API. The static pages call it. The application in use
 still calls `@ai-usage/web-contract` procedures. It is
 [generated](generated-tooling-ownership.md) from the description of that API.
 
-- `./campaign`, `./quota`, `./report`, `./session` and `./sync`: one function per
-  operation of the namespace. Each gives the answer, a refusal of the server, or
-  a failure of the call. No part of an answer that the description does not
-  allow is given.
+- An entry for each namespace of the API, such as `./report` or `./workThreads`:
+  one function per operation of the namespace. Each gives the answer, a refusal
+  of the server, or a failure of the call. No part of an answer that the
+  description does not allow is given.
 - `./schemas`: the types of the requests, answers and refusals, and their checks.
 
 This package imports no other package.

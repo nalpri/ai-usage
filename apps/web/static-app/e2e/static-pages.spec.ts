@@ -88,8 +88,6 @@ test('Quotas follows the provider, the machine and the period of its address', a
 });
 
 const NOT_ANSWERED = [
-  ['/delegation', 'This server does not answer delegation.settings yet.'],
-  ['/work/sessions', 'This server does not answer delegation.jobs yet.'],
   ['/skills', 'Skills is unavailable.'],
   ['/skills/global', 'Skills is unavailable.'],
   ['/skills/matrix', 'Skills is unavailable.'],
