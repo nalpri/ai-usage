@@ -312,11 +312,12 @@ impl Library {
                 reason: Refusal::TooLarge,
             });
         }
-        let Ok(Some(directory)) = skill_directory(library, name) else {
+        let Ok(location) = resolve_skill(library, name) else {
             return Ok(MarkdownWrite::Refused {
                 reason: Refusal::NotFound,
             });
         };
+        let directory = open_skill(location)?;
         let refusal = lock::alone_to_look(&directory, LOCK, &self.clock, |held| {
             held.sync()?;
             check_skill_directory(library, name, &directory)?;
@@ -334,9 +335,10 @@ impl Library {
     /// The `SKILL.md` of a Skill of the library. An edit of it that was cut off is finished or taken back first.
     pub fn markdown(&self, name: &SkillName) -> Result<MarkdownDocument, SkillsError> {
         let library = self.settings.library().ok_or(SkillsError::NoLibrary)?;
-        let Ok(Some(directory)) = skill_directory(library, name) else {
+        let Ok(location) = resolve_skill(library, name) else {
             return Err(SkillsError::NoMarkdown);
         };
+        let directory = open_skill(location)?;
         lock::alone(&directory, LOCK, &self.clock, || {
             check_skill_directory(library, name, &directory)?;
             if recovery::recover(&directory, &Directory::sync)? == Recovery::Blocked {
@@ -446,28 +448,29 @@ impl Snapshot {
     }
 }
 
-/// An initial lookup failure means no document. Only a failed recheck under the lock reports the cause.
-fn skill_directory(library: &str, name: &SkillName) -> io::Result<Option<Directory>> {
-    let open = || {
-        let library = path::canonical(library)?;
-        let skills = path::canonical(&path::join(&library, &[SKILLS]))?;
-        let skill = path::canonical(&path::join(&skills, &[name.as_str()]))?;
-        if !path::is_same_or_below(&library, &skills) || !path::is_same_or_below(&skills, &skill) {
-            return Ok(None);
-        }
-        // A link that is there by now is not followed.
-        let below = skill.strip_prefix(&library).ok_or(io::ErrorKind::InvalidInput)?;
-        Directory::at(&library)?.through(below).map(Some)
-    };
-    match open() {
-        Err(error) if DirectoryChanged::explains(&error) => Ok(None),
-        result => result,
+/// Only an unresolved location means no document. Opening a resolved directory can fail in its own right.
+fn resolve_skill(library: &str, name: &SkillName) -> io::Result<(String, String)> {
+    let library = path::canonical(library)?;
+    let skills = path::canonical(&path::join(&library, &[SKILLS]))?;
+    let skill = path::canonical(&path::join(&skills, &[name.as_str()]))?;
+    if !path::is_same_or_below(&library, &skills) || !path::is_same_or_below(&skills, &skill) {
+        return Err(io::Error::other(DirectoryChanged));
     }
+    Ok((library, skill))
+}
+
+fn open_skill((library, skill): (String, String)) -> io::Result<Directory> {
+    // A link that is there by now is not followed.
+    let below = skill.strip_prefix(&library).ok_or(io::ErrorKind::InvalidInput)?;
+    Directory::at(&library)?.through(below)
 }
 
 /// The directory may have moved while we waited for its lock.
 fn check_skill_directory(library: &str, name: &SkillName, directory: &Directory) -> Result<(), SkillsError> {
-    let current = skill_directory(library, name)?.ok_or(SkillsError::SkillChanged)?;
+    let current = match resolve_skill(library, name).and_then(open_skill) {
+        Err(error) if DirectoryChanged::explains(&error) => return Err(SkillsError::SkillChanged),
+        result => result?,
+    };
     if current.identity()? != directory.identity()? || current.path != directory.path {
         return Err(SkillsError::SkillChanged);
     }
@@ -584,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_reopen_after_waiting_keeps_the_system_error() {
+    fn opening_before_or_after_waiting_keeps_the_system_error() {
         use rustix::io::Errno;
         let home = tempfile::tempdir().unwrap();
         let root = home.path().canonicalize().unwrap();
@@ -594,13 +597,19 @@ mod tests {
         let settings = json!({"sourceRepoPath": root, "targets": {}});
         let settings = Settings::new(serde_json::from_value(settings).unwrap()).unwrap();
         let library = Library::new(settings, root.to_str().unwrap(), Clock::from_environment().unwrap()).unwrap();
-        for (writing, error) in [false, true]
+        let failures = [
+            (false, Errno::MFILE),
+            (true, Errno::MFILE),
+            (true, Errno::ACCESS),
+            (true, Errno::IO),
+        ];
+        for (writing, locked, error) in [false, true]
             .into_iter()
-            .flat_map(|writing| [Errno::MFILE, Errno::ACCESS, Errno::IO].map(|error| (writing, error)))
+            .flat_map(|writing| failures.map(|(locked, error)| (writing, locked, error)))
         {
             let lock = skill.join(LOCK);
             let fail = move |call: &str, _: &str| {
-                if call == "open" && lock.exists() {
+                if call == "open" && lock.exists() == locked {
                     Err(error)
                 } else {
                     Ok(())

@@ -37,15 +37,21 @@ impl Journal {
 
     fn record(&self, directory: &Directory, previous: Option<(Identity, &[u8])>) -> io::Result<Identity> {
         let line = self.line();
-        write::publish(
+        match write::publish(
             directory,
             JOURNAL,
             &scratch(directory, &Digest::of(line.as_bytes()))?,
             line.as_bytes(),
             Mode::RUSR | Mode::WUSR,
             previous,
-        )?
-        .ok_or_else(|| io::Error::other("skill markdown journal changed"))
+        )? {
+            Some(identity) => Ok(identity),
+            // Once the text has its name, retry a missing journal once without replacing anything.
+            None if self.phase == Phase::Published && previous.is_some() && directory.entry(JOURNAL)?.is_none() => {
+                self.record(directory, None)
+            }
+            None => Err(io::Error::other("skill markdown journal changed")),
+        }
     }
 }
 
@@ -160,9 +166,8 @@ fn after_failure(directory: &Directory, seen: &mut Seen, error: io::Error) -> io
 fn finish_own_edit(directory: &Directory, previous: &mut Seen) -> io::Result<()> {
     let record = directory.read(JOURNAL, super::MOST_JOURNAL_BYTES);
     let Some((journal, identity)) = super::journal_in(&record) else {
-        // A readable replacement belongs to someone else. Leave it and return the displaced file.
         // An unreadable journal may still be valid. The next reader will try again.
-        if matches!(record, Contents::Whole { .. } | Contents::Longer(_)) && directory.entry(MARKDOWN)?.is_none() {
+        if !matches!(record, Contents::Unreadable) && directory.entry(MARKDOWN)?.is_none() {
             rollback(directory, previous)?;
         }
         return Ok(());
@@ -223,13 +228,13 @@ fn rollback(directory: &Directory, seen: &mut Seen) -> io::Result<()> {
         return Ok(());
     }
     let Some(stat) = directory.entry(CLAIM)? else {
-        return Err(io::Error::other("skill markdown claim disappeared"));
+        return Ok(());
     };
     let claim = Identity::of(&stat);
     let mut correction = Ok(());
     if let Contents::Whole { bytes, .. } = directory.read(CLAIM, MOST_BYTES) {
         let digest = Digest::of(&bytes);
-        if digest != seen.journal.base {
+        if digest != seen.journal.base && is_unchanged(directory, seen) {
             correction = correct_base(directory, seen, digest);
         }
         if correction.is_ok()
@@ -243,19 +248,29 @@ fn rollback(directory: &Directory, seen: &mut Seen) -> io::Result<()> {
             return correction;
         }
     }
-    // Even a replaced journal or an oversized claim must not strand the only copy.
-    if !directory.publish_if(CLAIM, MARKDOWN, false, || {
+    // A missing or invalid journal must not strand the only copy. A valid one may belong to another writer.
+    let can_restore = || {
         let record = directory.read(JOURNAL, super::MOST_JOURNAL_BYTES);
-        let still_ours = matches!(record, Contents::Whole { .. } | Contents::Longer(_))
-            && super::journal_in(&record).is_none_or(|(journal, id)| journal == seen.journal && id == seen.identity);
-        Ok(still_ours && directory.entry(CLAIM)?.is_some_and(|stat| Identity::of(&stat) == claim))
+        if matches!(record, Contents::Unreadable) {
+            return Err(io::Error::other("cannot read the skill markdown journal"));
+        }
+        Ok(super::journal_in(&record).is_none_or(|(journal, id)| journal == seen.journal && id == seen.identity))
+    };
+    if !directory.publish_if(CLAIM, MARKDOWN, false, || {
+        Ok(can_restore()? && directory.entry(CLAIM)?.is_some_and(|stat| Identity::of(&stat) == claim))
     })? {
-        return Err(io::Error::other(
-            "skill markdown claim or journal changed during rollback",
-        ));
+        return correction;
     }
     directory.sync()?;
-    clean(directory, seen)?;
+    // Only the live writer still knows the temporary file's identity if the journal is gone.
+    if !clean(directory, seen)?
+        && let Rest::Known(id) = seen.temporary
+    {
+        let temporary = seen.journal.temporary();
+        directory.remove_if(&temporary, || {
+            Ok(can_restore()? && rest(directory, &temporary, &seen.journal.new) == Rest::Known(id))
+        })?;
+    }
     correction
 }
 
@@ -425,6 +440,27 @@ mod tests {
             })
         }
 
+        fn intervene_after(
+            &self,
+            destination: &'static str,
+            change: impl FnOnce(&Path, &str) + 'static,
+        ) -> Result<Option<Refusal>, SkillsError> {
+            let path = self.path.clone();
+            let mut change = Some(change);
+            moment::intercept(
+                move |call, name| {
+                    if matches!(call, "renamed" | "linked")
+                        && name.ends_with(destination)
+                        && let Some(change) = change.take()
+                    {
+                        change(&path, name);
+                    }
+                    Ok(())
+                },
+                || self.save(),
+            )
+        }
+
         fn failed_save(&self, hook: impl FnMut(&str, &str) -> Result<(), Errno> + 'static) {
             let Err(SkillsError::Io(error)) = moment::intercept(hook, || self.save()) else {
                 panic!("expected the original I/O error");
@@ -574,14 +610,109 @@ mod tests {
     }
 
     #[test]
-    fn failure_while_another_writer_holds_the_lock_leaves_its_journal_alone() {
+    fn deleting_the_journal_after_the_claim_returns_the_old_text() {
         let place = Place::new();
-        let other = Journal {
+        let result = place.intervene_after(CLAIM, |path, _| fs::remove_file(path.join(JOURNAL)).unwrap());
+        place.only_text(OLD);
+        assert_eq!(result.unwrap_err().to_string(), "skill markdown journal changed");
+    }
+
+    #[test]
+    fn deleting_the_journal_after_the_temporary_leaves_only_the_old_text() {
+        let place = Place::new();
+        let result = place.intervene_after(".tmp", |path, _| fs::remove_file(path.join(JOURNAL)).unwrap());
+        place.only_text(OLD);
+        assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+    }
+
+    #[test]
+    fn deleting_the_journal_after_publication_leaves_only_the_new_text() {
+        let place = Place::new();
+        let result = place.intervene_after(MARKDOWN, |path, _| fs::remove_file(path.join(JOURNAL)).unwrap());
+        place.only_text(NEW);
+        assert_eq!(result.unwrap(), None);
+    }
+
+    #[test]
+    fn without_a_journal_the_temporary_must_still_be_our_file() {
+        let place = Place::new();
+        let result = place.intervene_after(".tmp", |path, name| {
+            fs::remove_file(path.join(JOURNAL)).unwrap();
+            fs::write(path.join("other"), NEW).unwrap();
+            fs::rename(path.join("other"), path.join(name)).unwrap();
+        });
+        assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+        assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), OLD);
+        assert!(contains(&place.path, NEW));
+        assert_eq!(place.read_again(), OLD);
+        assert!(contains(&place.path, NEW));
+    }
+
+    #[test]
+    fn a_directory_in_place_of_the_journal_keeps_its_contents() {
+        for destination in [CLAIM, ".tmp"] {
+            let place = Place::new();
+            let result = place.intervene_after(destination, |path, _| {
+                let journal = path.join(JOURNAL);
+                fs::remove_file(&journal).unwrap();
+                fs::create_dir(&journal).unwrap();
+                fs::write(journal.join("keep"), THEIRS).unwrap();
+            });
+            assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), OLD);
+            let journal = place.path.join(JOURNAL);
+            assert_eq!(fs::read(journal.join("keep")).unwrap(), THEIRS);
+            assert_eq!(fs::read_dir(&place.path).unwrap().count(), 2);
+            assert_eq!(recover(&place.directory, &Directory::sync).unwrap(), Recovery::Blocked);
+            fs::remove_file(journal.join("keep")).unwrap();
+            fs::remove_dir(journal).unwrap();
+            place.only_text(OLD);
+            if destination == CLAIM {
+                assert_eq!(result.unwrap_err().to_string(), "skill markdown journal changed");
+            } else {
+                assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_claim_before_publication_is_a_conflict() {
+        let place = Place::new();
+        let result = place.intervene_after(".tmp", |path, _| fs::remove_file(path.join(CLAIM)).unwrap());
+        assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+        assert!(!place.path.join(MARKDOWN).exists());
+        let journal = Journal::parse(&fs::read_to_string(place.path.join(JOURNAL)).unwrap()).unwrap();
+        assert_eq!(journal.phase, Phase::Claimed);
+        assert_eq!(fs::read(place.path.join(journal.temporary())).unwrap(), NEW);
+    }
+
+    fn another_journal() -> Journal {
+        Journal {
             base: Digest::of(OLD),
             new: Digest::of(NEW),
             operation: Uuid::new_v4().to_string(),
             phase: Phase::Claimed,
-        };
+        }
+    }
+
+    #[test]
+    fn another_journal_before_publication_is_a_conflict() {
+        let place = Place::new();
+        let other = another_journal();
+        let line = other.line();
+        let result = place.intervene_after(".tmp", move |path, _| {
+            fs::write(path.join("other"), &line).unwrap();
+            fs::rename(path.join("other"), path.join(JOURNAL)).unwrap();
+        });
+        assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+        assert!(!place.path.join(MARKDOWN).exists());
+        assert_eq!(fs::read(place.path.join(CLAIM)).unwrap(), OLD);
+        assert_eq!(fs::read_to_string(place.path.join(JOURNAL)).unwrap(), other.line());
+    }
+
+    #[test]
+    fn failure_while_another_writer_holds_the_lock_leaves_its_journal_alone() {
+        let place = Place::new();
+        let other = another_journal();
         let path = place.path.clone();
         let line = other.line();
         let temporary = other.temporary();
@@ -604,12 +735,7 @@ mod tests {
     #[test]
     fn failure_while_the_journal_changes_again_before_the_last_rename() {
         let place = Place::new();
-        let other = Journal {
-            base: Digest::of(OLD),
-            new: Digest::of(NEW),
-            operation: Uuid::new_v4().to_string(),
-            phase: Phase::Claimed,
-        };
+        let other = another_journal();
         let journal = place.path.join(JOURNAL);
         let replace = move |call: &str, name: &str| {
             if call == "renamed" && name == CLAIM {
