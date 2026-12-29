@@ -121,3 +121,24 @@ vocabulary! {
         Simulation = "simulation",
     }
 }
+
+vocabulary! {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    EvaluationKind {
+        Acceptance = "acceptance",
+        Verification = "verification",
+    }
+}
+
+vocabulary! {
+    /// What shows that a lost review or job holds nothing any more. A row can also have `recorded-before-reservations`,
+    /// which only the upgrade of a store writes.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    ReleaseEvidence {
+        ProcessAbsent = "process-absent",
+        OutcomeRecordedLate = "outcome-recorded-late",
+        OperatorDeclaredEnded = "operator-declared-ended",
+    }
+}

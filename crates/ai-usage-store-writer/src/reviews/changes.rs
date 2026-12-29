@@ -1,6 +1,7 @@
 //! Guarded state changes shared by the two tables. Only the columns below can be patched.
 
 use super::invalid;
+pub use ai_usage_domain::review::ReleaseEvidence as Evidence;
 use ai_usage_domain::{
     json_output::stringify,
     review::{AttemptState, JobState},
@@ -22,24 +23,6 @@ use serde_json::{Value, json};
 pub(crate) enum Family {
     Review,
     Job,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Evidence {
-    ProcessAbsent,
-    OutcomeRecordedLate,
-    OperatorDeclaredEnded,
-}
-
-impl Evidence {
-    fn text(self) -> &'static str {
-        match self {
-            Self::ProcessAbsent => "process-absent",
-            Self::OutcomeRecordedLate => "outcome-recorded-late",
-            Self::OperatorDeclaredEnded => "operator-declared-ended",
-        }
-    }
 }
 
 /// A missing field leaves the column unchanged. Only nullable columns accept Set(None).
@@ -287,7 +270,7 @@ pub(crate) fn release(
     );
     update
         .values
-        .extend([Sql::Text(at.to_owned()), Sql::Text(evidence.text().to_owned())]);
+        .extend([Sql::Text(at.to_owned()), Sql::Text(evidence.as_str().to_owned())]);
     if let Some(patch) = outcome {
         patch.apply(&mut update);
     }
