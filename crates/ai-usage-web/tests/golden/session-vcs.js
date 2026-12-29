@@ -177,6 +177,9 @@ const main = async () => {
     'long model among several': update(
       `json_set(source_row_json, '$.model', '${long}', '$.models', json('["${long}","o3"]'))`,
     ),
+    'half of a character in the longest model': update(
+      `replace(source_row_json, '"model":"${used.model}"', '"model":"${long.slice(2)}\\ud800"')`,
+    ),
     'segments out of order': segmentsOf('o3', 'gpt-5'),
   })) {
     await record(name, { change, stdout: '[]' });
@@ -194,6 +197,9 @@ const main = async () => {
     'long model': update(`json_set(source_row_json, '$.model', '${long}')`),
     'long model of a segment': segmentsOf('o3', long),
     'models that sort as one': segmentsOf('caf\u00e9', 'cafe\u0301'),
+    // The local machine stays as these two leave it.
+    'half of a character in the machine identity': `UPDATE usage_local_machine SET machine_id = 'machine-a' || char(65533);
+      ${update(`replace(source_row_json, '"machineId":"machine-a"', '"machineId":"machine-a\\ud800"')`)}`,
     'missing local machine': 'DELETE FROM usage_local_machine',
   })) {
     await record(name, { change });
