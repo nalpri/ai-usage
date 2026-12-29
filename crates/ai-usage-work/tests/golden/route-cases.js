@@ -572,6 +572,7 @@ const left = (remainingPercent, reservePercent) =>
   });
 const preferring = (nearResetMinutes) =>
   question({ settings: { ...SETTINGS, preferences: { ...SETTINGS.preferences, nearResetMinutes } } });
+const FAR = '+010000-01-01T00:00:00.000Z';
 const changedAt = (...moments) =>
   question({
     accountChanges: moments.map((moment) => ({ changedAt: moment, harness: 'claude-code', machineId: MACHINE })),
@@ -644,6 +645,7 @@ export const questions = [
     [at(0), at(-60)],
     [at(-3), null],
     [at(-3), at(0)],
+    [at(-3), FAR],
   ].map(([observedAt, changed]) => ({
     ...changedAt(changed),
     executors: [
@@ -651,6 +653,26 @@ export const questions = [
       { ...SEEN, observedAt },
     ],
   })),
+
+  // The dates are compared as they are written. One after the year 9999 comes before the others.
+  question({
+    executors: [
+      { ...SEEN, observedAt: at(-35) },
+      { ...SEEN, observedAt: FAR },
+    ],
+  }),
+  question({
+    executors: [
+      { ...SEEN, observedAt: FAR },
+      { ...SEEN, observedAt: at(-25) },
+    ],
+  }),
+  question({
+    executors: [
+      { ...SEEN, observedAt: at(-3) },
+      { ...SEEN, accountFingerprint: FINGERPRINTS[1], observedAt: FAR },
+    ],
+  }),
 
   // What it rests on is old, or begins anew, before the time that the settings give.
   question({ executors: [{ ...SEEN, observedAt: at(-25) }] }),
@@ -729,6 +751,8 @@ export const decisions = [
   decision({ now: LATE }),
   decision({ fresh: { now: LATE } }),
   decision({ fresh: { now: LATE }, now: LATE }),
+  // Its end is after the year 9999, and is compared as it is written.
+  decision({ cited: question({ now: '9999-12-31T23:59:00.000Z' }), now: '9999-12-31T23:59:30.000Z' }),
 
   // What it was, and what it is by now.
   decision({ selection: { ...CHOICE, routeId: 'none' } }),
