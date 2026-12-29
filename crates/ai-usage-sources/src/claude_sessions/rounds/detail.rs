@@ -66,15 +66,17 @@ pub(crate) fn read(home: &Path, id: &str, cancel: &CancellationToken) -> Analysi
                 if !meta.is_file() {
                     return Err(Error::Unreadable);
                 }
+                // Listed before the transcript is opened: an agent that starts from now on is not shown without its launch.
+                // The detail checks existence directly. A dangling link can only be seen by the collection walk.
+                let has_agents = path.with_extension("").join("subagents").exists();
+                let beside = has_agents.then(|| files_beside(&path, &order));
                 let mut snapshot = Snapshot::open(&path, budget.limits())?;
                 let mut reader = TranscriptReader::new(id, &zone);
                 let mut detail = Detail::default();
                 let whole = snapshot.read(&path, cancel, |line| reader.visit(line))?;
-                // The detail checks existence directly. A dangling link can only be seen by the collection walk.
-                let sidecars = if path.with_extension("").join("subagents").exists() {
-                    files_beside(&path, &order).read(cancel).ok_or(Error::Cancelled)?
-                } else {
-                    Sidecars::default()
+                let sidecars = match beside {
+                    Some(files) => files.read(cancel).ok_or(Error::Cancelled)?,
+                    None => Sidecars::default(),
                 };
                 check(cancel)?;
                 let transcript = reader.finish_with(whole.oversized, &sidecars, &order, Some(&mut detail));

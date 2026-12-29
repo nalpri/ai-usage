@@ -5,11 +5,12 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { readLocalSessionAnalysis } from '../../../../packages/local-machine/src/session-detail';
-import { parseSessionDetail } from '../../../../packages/report-core/src/session-detail';
 import { answer, ask, at, budgetTranscripts, calls, lines, result, uses } from './claude-fixed-transcripts';
 import { LIVE } from './opencode-records';
 
+const reference = (name) => import(path.resolve(import.meta.dir, '../../../..', 'packages', name));
+const { readLocalSessionAnalysis } = await reference('local-machine/src/session-detail');
+const { parseSessionDetail } = await reference('report-core/src/session-detail');
 const OVER_BUDGET = /phases exceeds|intervals must be a bounded array/u;
 const rows = [];
 const text = (records) => [1, lines(records)];

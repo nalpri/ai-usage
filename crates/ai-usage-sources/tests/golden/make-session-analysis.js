@@ -2,12 +2,14 @@
 import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { readLocalSessionAnalysis } from '../../../../packages/local-machine/src/session-detail';
 import { apply as applyDatabase, closeAll } from './database-changes';
 import { apply, homeOf as claudeHome } from './make-claude-homes';
 import { homeOf as codexHome, writeHome } from './make-codex-sessions';
 import { databaseOf, idsOf, LIVE } from './opencode-records';
 
+const { readLocalSessionAnalysis } = await import(
+  path.resolve(import.meta.dir, '../../../..', 'packages/local-machine/src/session-detail')
+);
 const [, count, root] = process.argv.slice(2);
 const golden = async (name) => await Bun.file(path.join(import.meta.dir, name)).json();
 const cases = [];

@@ -18,6 +18,8 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     pub(crate) fn open(path: &Path, limits: ReadLimits) -> Result<Self, HistoryError> {
         let source = OpenFile::open(path, limits.file_bytes).map_err(|e| e.at(path))?;
+        #[cfg(test)]
+        AFTER_OPEN.with(|hook| change(hook, path));
         Ok(Self {
             source,
             limits,
@@ -43,11 +45,7 @@ impl Snapshot {
         let source = &mut self.source;
         if self.digest.is_some() {
             #[cfg(test)]
-            BEFORE_REPLAY.with(|hook| {
-                if let Some(change) = hook.take() {
-                    change(path);
-                }
-            });
+            BEFORE_REPLAY.with(|hook| change(hook, path));
             source.is_still_at(path)?;
             source.file.rewind()?;
         }
@@ -77,9 +75,21 @@ impl Snapshot {
     }
 }
 
+/// What a test does to the files at that moment.
+#[cfg(test)]
+type Change = std::cell::Cell<Option<fn(&Path)>>;
+
 #[cfg(test)]
 thread_local! {
-    pub(crate) static BEFORE_REPLAY: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    pub(crate) static AFTER_OPEN: Change = const { Change::new(None) };
+    pub(crate) static BEFORE_REPLAY: Change = const { Change::new(None) };
+}
+
+#[cfg(test)]
+fn change(hook: &Change, path: &Path) {
+    if let Some(change) = hook.take() {
+        change(path);
+    }
 }
 
 #[cfg(test)]
