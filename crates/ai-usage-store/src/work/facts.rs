@@ -19,9 +19,10 @@ use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 
 use super::record::Record;
-use super::threads::each;
+use super::threads::each_in;
 use super::{MAX_PAGE, json_list};
 use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
+use ai_usage_platform::time_zone;
 
 /// The things of one kind that are asked for at once: all links of a page.
 const MAX_THINGS: usize = MAX_PAGE * MAX_LINKS;
@@ -107,6 +108,7 @@ impl Things {
         &self,
         snapshot: &StoreSnapshot,
         wanted: &[Value],
+        page: Option<(Option<&str>, &TimeZone)>,
         name_of: impl Fn(&T) -> (String, String),
         of: impl Fn(Record<'_>) -> Option<T>,
     ) -> Result<Facts<T>, StoreError> {
@@ -123,8 +125,20 @@ impl Things {
                 let message = format!("{} is out of bounds", self.operation);
                 return Err(StoreFailure::stated(StoreErrorReason::InvalidInput, message));
             }
-            let Self { table, identity, .. } = self;
-            let parts = (0..identity.split(", ").count()).map(|at| format!("json_extract(value, '$[{at}]')"));
+            let Self { table, identity, .. } = *self;
+            // Tasks name a machine with each link. Attention asks about the same names across machines.
+            let identity = if page.is_some() && table == PULL_REQUESTS.table {
+                "machine_id, host, repository, number"
+            } else {
+                identity
+            };
+            let names = if page.is_some() {
+                identity.trim_start_matches("machine_id, ")
+            } else {
+                identity
+            };
+            let bound = if page.is_some() { PAGE } else { self.most };
+            let parts = (0..names.split(", ").count()).map(|at| format!("json_extract(value, '$[{at}]')"));
             let sql = format!(
                 "WITH ranked AS (
                    SELECT *,
@@ -133,16 +147,23 @@ impl Things {
                        PARTITION BY {identity}, outcome = 'observed' ORDER BY observed_at DESC, id DESC
                      ) AS rank_outcome,
                      MAX(observed_at) OVER (PARTITION BY {identity}) AS key_latest
-                   FROM {table} WHERE ({identity}) IN (SELECT {} FROM json_each(?))
+                   FROM {table} WHERE (?2 IS NULL OR machine_id=?2) AND ({names}) IN (SELECT {} FROM json_each(?1))
                  )
                  SELECT * FROM ranked WHERE rank_all = 1 OR (outcome = 'observed' AND rank_outcome = 1)
-                 ORDER BY key_latest DESC, {identity}, rank_all",
+                 ORDER BY key_latest DESC, {identity}, rank_all LIMIT ?3",
                 parts.collect::<Vec<_>>().join(", ")
             );
-            let looks = each(store, &sql, [json_list(wanted)?], |columns, zone| {
-                let record = Record::of(columns, zone);
-                Ok((record.count("rank_all") == Some(1), of(record)))
-            })?;
+            let zone = page.map_or_else(time_zone::of_host, |(_, zone)| zone.clone());
+            let looks = each_in(
+                store,
+                &sql,
+                rusqlite::params![json_list(wanted)?, page.and_then(|(m, _)| m), 2 * (bound + 1)],
+                &zone,
+                |columns, zone| {
+                    let record = Record::of(columns, zone);
+                    Ok((record.count("rank_all") == Some(1), of(record)))
+                },
+            )?;
             let mut facts = Facts::default();
             let mut places: HashMap<(String, String), usize> = HashMap::new();
             for (is_last, look) in looks {
@@ -162,6 +183,7 @@ impl Things {
                     item.observed.get_or_insert(look);
                 }
             }
+            facts.items.truncate(bound);
             Ok(facts)
         })
     }
@@ -182,6 +204,7 @@ pub fn pull_requests(
     PULL_REQUESTS.latest(
         snapshot,
         &wanted,
+        None,
         |look| (look.machine_id.clone(), look.name()),
         pull_request_of,
     )
@@ -193,6 +216,7 @@ pub fn checkouts(snapshot: &StoreSnapshot, wanted: &[(&str, &str)]) -> Result<Fa
     CHECKOUTS.latest(
         snapshot,
         &wanted,
+        None,
         |look| (look.machine_id.clone(), look.path.clone()),
         checkout_of,
     )
@@ -207,6 +231,7 @@ pub fn jira_issues(
     JIRA_ISSUES.latest(
         snapshot,
         &wanted,
+        None,
         |look| (look.machine_id.clone(), look.key.clone()),
         jira_issue_of,
     )
@@ -334,11 +359,16 @@ fn person(record: Record<'_>, name: &str) -> Option<String> {
 
 /// How the sources of facts did when they last ran, in the order of their names, and how many of those cannot be read.
 pub fn runs(snapshot: &StoreSnapshot) -> Result<(Vec<Run>, u64), StoreError> {
+    runs_in(snapshot, &time_zone::of_host())
+}
+
+pub fn runs_in(snapshot: &StoreSnapshot, zone: &TimeZone) -> Result<(Vec<Run>, u64), StoreError> {
     snapshot.read("queryWorkFactRunStates", |store| {
-        let read = each(
+        let read = each_in(
             store,
             "SELECT * FROM work_fact_run_state ORDER BY source_id",
             [],
+            zone,
             |columns, zone| Ok(run_of(columns, zone)),
         )?;
         let all = read.len();
@@ -369,4 +399,87 @@ fn run_of(columns: &Map<String, Value>, zone: &TimeZone) -> Option<Run> {
         failed: record.count("failed")?,
         message: record.maybe_text("message", usize::MAX)?,
     })
+}
+
+const PAGE: usize = 500;
+
+/// The exact names read from both registries, in first appearance order.
+pub struct Names<'a> {
+    pub requests: Vec<(&'a str, &'a str, u64)>,
+    pub paths: Vec<&'a str>,
+    pub issues: Vec<&'a str>,
+}
+#[derive(Default)]
+pub struct External {
+    pub requests: Vec<Latest<PullRequestObservation>>,
+    pub checkouts: Vec<Latest<CheckoutObservation>>,
+    pub issues: Vec<Latest<JiraIssueObservation>>,
+}
+
+pub fn external(
+    snapshot: &StoreSnapshot,
+    machine: Option<&str>,
+    names: &Names<'_>,
+    zone: &TimeZone,
+) -> Result<External, StoreError> {
+    let mut result = External::default();
+    let page = Some((machine, zone));
+    for chunk in names.requests.chunks(PAGE) {
+        let keys: Vec<_> = chunk.iter().map(|k| json!(k)).collect();
+        result.requests.extend(
+            PULL_REQUESTS
+                .latest(
+                    snapshot,
+                    &keys,
+                    page,
+                    |o| {
+                        (
+                            o.machine_id.clone(),
+                            json!([o.host, o.repository, o.number]).to_string(),
+                        )
+                    },
+                    pull_request_of,
+                )?
+                .items,
+        );
+    }
+    for chunk in names.paths.chunks(PAGE) {
+        if chunk.contains(&"") {
+            return Err(StoreError::reading(
+                CHECKOUTS.operation,
+                snapshot.path(),
+                StoreFailure::stated(
+                    StoreErrorReason::InvalidInput,
+                    "Checkout status observation query is out of bounds",
+                ),
+            ));
+        }
+        let keys: Vec<_> = chunk.iter().map(|k| json!([k])).collect();
+        result.checkouts.extend(
+            CHECKOUTS
+                .latest(
+                    snapshot,
+                    &keys,
+                    page,
+                    |o| (o.machine_id.clone(), o.path.clone()),
+                    checkout_of,
+                )?
+                .items,
+        );
+    }
+    for chunk in names.issues.chunks(PAGE) {
+        let keys: Vec<_> = chunk.iter().map(|k| json!([k])).collect();
+        result.issues.extend(
+            JIRA_ISSUES
+                .latest(
+                    snapshot,
+                    &keys,
+                    page,
+                    |o| (o.machine_id.clone(), o.key.clone()),
+                    jira_issue_of,
+                )?
+                .items,
+        );
+    }
+    Ok(result)
 }
