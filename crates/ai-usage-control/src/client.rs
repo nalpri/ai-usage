@@ -13,6 +13,8 @@ use reqwest::redirect::Policy;
 use reqwest::{Method, RequestBuilder, Response};
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
+/// What [`Client::complete`] is told to stop with, for a program that has no other use for its crate.
+pub use tokio_util::sync::CancellationToken;
 
 use crate::changes::Changes;
 use crate::command::Command;
