@@ -256,12 +256,7 @@ async fn the_skills_are_shown_and_changed_as_by_the_typescript_application() {
             assert_eq!(json!(status.as_u16()), step["status"], "{context}: {answer:#}");
             assert_eq!(answer, expected, "{context}");
             let after = place.listing();
-            let disk = json!({
-                "gone": before.difference(&after).collect::<Vec<_>>(),
-                "new": after.difference(&before).collect::<Vec<_>>(),
-            });
-            let unchanged = json!({ "gone": [], "new": [] });
-            assert_eq!(disk, *step.get("disk").unwrap_or(&unchanged), "{context}");
+            assert_disk(step, [&before, &after], &context);
             before = after;
             server
                 .told
@@ -269,6 +264,16 @@ async fn the_skills_are_shown_and_changed_as_by_the_typescript_application() {
         }
     }
     assert_eq!(asked.len(), 13, "{asked:?}");
+}
+
+/// What a step did to the files, against what the golden file has of it.
+fn assert_disk(step: &Value, [before, after]: [&BTreeSet<String>; 2], context: &str) {
+    let disk = json!({
+        "gone": before.difference(after).collect::<Vec<_>>(),
+        "new": after.difference(before).collect::<Vec<_>>(),
+    });
+    let unchanged = json!({ "gone": [], "new": [] });
+    assert_eq!(disk, *step.get("disk").unwrap_or(&unchanged), "{context}");
 }
 
 /// The answers are compared as they are written, with the order of their members.
@@ -289,10 +294,12 @@ async fn how_the_skills_are_used_is_told_in_the_bytes_of_the_typescript_applicat
             connection
         });
         let server = place.server_at(database, Clock::frozen(moment)).await;
+        let mut before = place.listing();
         let steps = course["steps"].as_array().unwrap();
         for (index, step) in steps.iter().enumerate() {
             if !step["change"].is_null() {
                 place.plant(&step["change"]);
+                before = place.listing();
                 continue;
             }
             let procedure = step["ask"].as_str().unwrap();
@@ -316,6 +323,9 @@ async fn how_the_skills_are_used_is_told_in_the_bytes_of_the_typescript_applicat
                 let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
                 assert_eq!(read(&answer), read(&expected), "{context}");
             }
+            let after = place.listing();
+            assert_disk(step, [&before, &after], &context);
+            before = after;
             server
                 .told
                 .assert(&format!("/api/v1/skills/{procedure}"), step, &context);

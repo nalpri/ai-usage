@@ -356,6 +356,8 @@ const OBSERVED = [
   ...PROJECTS,
   link(`${CLAUDE}/write-notes`, '<root>/library/skills/write-notes'),
   link(`${CLAUDE}/plan-work`, '<root>/library/skills/plan-work'),
+  // Everywhere and never used, but first of all wrong.
+  link(`${CLAUDE}/misnamed`, '<root>/library/skills/misnamed'),
   file(`${CLAUDE}/installed/SKILL.md`, markdown('installed', 'be installed')),
 ];
 const BROKEN = configured({ sourceRepoPath: 7 });
@@ -595,6 +597,16 @@ const COURSES = {
       change(json(SETTINGS, '{')),
       OBSERVATIONS,
     ],
+  },
+  // An edit that was interrupted is finished by whoever reads the library next.
+  'observations after an edit': {
+    store: 'observed',
+    entries: [
+      ...configured(INSTALLED),
+      ...edited('announced', 'prepared', { isThere: true }),
+      ...edited('taken', 'claimed', { isTaken: true, isWritten: true }),
+    ],
+    steps: [OBSERVATIONS],
   },
   'observations without a store': { steps: [OBSERVATIONS, SHOW] },
   'a broken inventory': { store: 'sessions', entries: BROKEN, steps: [OBSERVATIONS] },

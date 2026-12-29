@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import { createStore, publishReport, storeSessions, upgradeStore } from './report-fixture';
+import { passProducers } from './skills-fixture';
 import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
 import { type CommandRecord, followTasks, recordOf, type TaskOf } from './work-fixture';
 
@@ -160,6 +161,11 @@ export class Machine {
   /** A store that has no report yet. */
   async createStore(): Promise<void> {
     await createStore(this.#storePath, new Date());
+  }
+
+  /** Each producer has just read every history, and found no use of a Skill. */
+  async passProducers(): Promise<void> {
+    await passProducers(this.#storePath, new Date());
   }
 
   /** The store as a later version of the application leaves it. */

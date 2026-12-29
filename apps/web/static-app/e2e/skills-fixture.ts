@@ -1,5 +1,9 @@
 import { mkdir, readdir, readlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { SKILL_OBSERVATION_OBSERVABLE_HARNESS_KEYS } from '@ai-usage/report-core/skill-observation-evidence';
+import { importSkillObservations } from '@ai-usage/usage-store/testing';
+import { runPromise } from 'effect/Effect';
+import { LOCAL_MACHINE } from './report-fixture';
 
 /** A library of Skills in the home of a person who uses Claude Code. */
 export interface SkillLibrary {
@@ -32,4 +36,20 @@ export const makeSkillLibrary = async (
     );
   };
   return { directory, fileOf, linked };
+};
+
+/** Stores that each producer has read every history of the machine, and found no use of a Skill. */
+export const passProducers = async (dbPath: string, now: Date): Promise<void> => {
+  const complete = { rejected: 0, truncated: false };
+  for (const harnessKey of SKILL_OBSERVATION_OBSERVABLE_HARNESS_KEYS) {
+    await runPromise(
+      importSkillObservations({
+        collection: { completeness: { exposure: complete, invocation: complete }, harnessKey },
+        dbPath,
+        importedAt: now,
+        machineId: LOCAL_MACHINE.id,
+        observations: [],
+      }),
+    );
+  }
 };
