@@ -30,6 +30,10 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Day(#[from] NoSuchDay),
     #[error(transparent)]
+    Delegation(#[from] crate::delegation::DelegationError),
+    #[error("{0}")]
+    Work(String),
+    #[error(transparent)]
     Engine(#[from] EngineError),
     #[error(transparent)]
     Export(#[from] ExportError),

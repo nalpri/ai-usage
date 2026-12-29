@@ -161,7 +161,7 @@ impl Length {
 }
 
 /// A number that JavaScript would write as it is written here.
-fn count_of(option: &str, next: Option<&str>) -> Result<f64, ArgumentError> {
+pub(crate) fn count_of(option: &str, next: Option<&str>) -> Result<f64, ArgumentError> {
     let written = value_of(option, next)?;
     let count = Some(written).filter(|written| is_digits(written));
     count

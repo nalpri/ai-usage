@@ -1,33 +1,32 @@
 //! What the person asked for.
 
 use crate::cursor::arguments::CursorArguments;
+use crate::delegation::arguments::DelegationArguments;
 use crate::machine::arguments::MachineArguments;
 use crate::merge::arguments::MergeArguments;
 use crate::projects::arguments::ProjectsArguments;
 use crate::quota::arguments::QuotaArguments;
 use crate::report::arguments::ReportArguments;
 use crate::snapshot::arguments::SnapshotArguments;
+use crate::work::WorkArguments;
 
 /// A line that says something else than a command. The text says what, in one sentence.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{0}")]
 pub(crate) struct ArgumentError(pub(crate) String);
 
-/// The command families that this program does not have yet. Each port takes its line away.
-const NOT_PORTED: [&str; 2] = ["work", "delegation"];
-
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     Cursor(CursorArguments),
+    Delegation(DelegationArguments),
     Help,
     Machine(MachineArguments),
     Merge(MergeArguments),
-    /// One of [`NOT_PORTED`].
-    NotPorted(&'static str),
     Projects(ProjectsArguments),
     Quota(QuotaArguments),
     Report(ReportArguments),
     Snapshot(SnapshotArguments),
+    Work(WorkArguments),
 }
 
 impl Command {
@@ -64,8 +63,11 @@ impl Command {
         if named == "snapshot" {
             return SnapshotArguments::parse(options).map(Self::Snapshot);
         }
-        if let Some(family) = NOT_PORTED.into_iter().find(|family| *family == named) {
-            return Ok(Self::NotPorted(family));
+        if named == "delegation" {
+            return DelegationArguments::parse(options).map(Self::Delegation);
+        }
+        if named == "work" {
+            return WorkArguments::parse(options).map(Self::Work);
         }
         // Whatever names no command is an option of the report, as it is in the reference.
         let options = if named == "report" { options } else { arguments };
@@ -77,6 +79,23 @@ impl Command {
 pub(crate) fn value_of<'a>(option: &str, next: Option<&'a str>) -> Result<&'a str, ArgumentError> {
     next.filter(|value| !value.is_empty() && !value.starts_with("--"))
         .ok_or_else(|| ArgumentError(format!("{option} expects a value")))
+}
+
+/// JavaScript Number for the two bounded numeric options. A radix prefix is allowed only without a sign.
+pub(crate) fn number(value: &str) -> Option<f64> {
+    let value = ai_usage_domain::text::trimmed(value);
+    if value.is_empty() {
+        return Some(0.0);
+    }
+    let radix = match value.get(..2) {
+        Some("0x" | "0X") => 16,
+        Some("0o" | "0O") => 8,
+        Some("0b" | "0B") => 2,
+        _ => return value.parse().ok(),
+    };
+    u32::from_str_radix(value.get(2..).filter(|digits| !digits.starts_with('+'))?, radix)
+        .ok()
+        .map(f64::from)
 }
 
 #[cfg(test)]
@@ -98,13 +117,6 @@ mod tests {
             "analyses --help",
         ] {
             assert_eq!(parse(line), Ok(Command::Help), "{line}");
-        }
-    }
-
-    #[test]
-    fn the_other_families_say_that_they_are_not_ported() {
-        for (line, family) in [("work context --checkout .", "work"), ("delegation list", "delegation")] {
-            assert_eq!(parse(line), Ok(Command::NotPorted(family)), "{line}");
         }
     }
 }
