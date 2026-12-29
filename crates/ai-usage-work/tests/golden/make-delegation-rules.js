@@ -418,6 +418,13 @@ if (seed === undefined) {
     ...eachAltered(ABSTENTION, SELECTION_VALUES),
   );
   documents.settings.push(null, [], {}, SETTINGS, { more: 1 });
+  // A digest has no member of this name, however deep it is. It is an unknown one all the same.
+  const withPrototype = (value) => Object.fromEntries([...Object.entries(value), ['__proto__', { one: 1 }]]);
+  documents.settings.push(
+    withPrototype(SETTINGS),
+    { defaults: withPrototype(SETTINGS.defaults) },
+    { models: SETTINGS.models.map(withPrototype) },
+  );
   // Each part by itself, since a part is read the same whatever the others hold.
   for (const [part, value] of Object.entries(SETTINGS)) {
     const values = Object.entries(SETTINGS_VALUES).filter(([place]) => place.split('.')[0] === part);
