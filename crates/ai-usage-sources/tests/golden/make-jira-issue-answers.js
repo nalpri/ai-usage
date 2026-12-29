@@ -176,6 +176,28 @@ const VIEWS = [
   { ...VIEW, fields: { ...FIELDS, comment: null, comments: [{ createdAt: '2026-07-14T10:00:00Z' }] } },
   ...[null, [], 'x', 1].map((fields) => ({ ...flat, fields })),
 ];
+/** What no JavaScript program writes: lists in lists, deeper than a reader may go, and a number that no double holds. */
+const deep = (depth) => `${'['.repeat(depth)}${']'.repeat(depth)}`;
+const VIEW_TEXTS = [
+  ...[127, 128, 5000].flatMap((depth) => [
+    `{"key":"KEY-7","fields":{"status":"Done","description":${deep(depth)}}}`,
+    `{"key":"KEY-7","fields":{"status":"Done"},"names":${deep(depth)}}`,
+    `{"key":"KEY-7","fields":{"status":"Done","sprint":${deep(depth)}}}`,
+    `{"key":"KEY-7","fields":{"comment":[{"created":"2026-07-14T10:00:00Z","body":[{"text":"a"},${deep(depth)}]}]}}`,
+  ]),
+  ...['assignee', 'comment', 'parent', 'sprint', 'status', 'summary', 'updated'].flatMap((name) => [
+    `{"key":"KEY-7","fields":{"summary":"Water","${name}":1e400}}`,
+    `{"key":"KEY-7","summary":"Water","${name}":1e400}`,
+  ]),
+  '{"key":"KEY-7","status":"Done","fields":1e400}',
+  '{"key":1e400,"status":"Done"}',
+  '{"key":"KEY-7","fields":{"status":{"name":"Done","statusCategory":1e400}}}',
+  '{"key":"KEY-7","fields":{"parent":{"key":1e400}}}',
+  '{"key":"KEY-7","fields":{"assignee":{"name":1e400}}}',
+  '{"key":"KEY-7","fields":{"comment":{"comments":[],"total":1e400}}}',
+  '{"key":"KEY-7","fields":{"comment":[{"created":"2026-07-14T10:00:00Z","author":1e400,"body":1e400}]}}',
+  '{"key":"KEY-7","self":1e400,"fields":{"status":"Done"}}',
+];
 const ROW = { fields: { summary: 'Water the pond' }, key: 'KEY-7' };
 const rows = (count) => Array.from({ length: count }, (_, index) => ({ key: `KEY-${index + 1}` }));
 const SEARCHES = [
@@ -316,7 +338,7 @@ const answers = answersOf({
   refusals: await linesOf([...textsOf(refusals), ...(seed === undefined ? REFUSED_TEXTS : [])], refused),
   searches: await linesOf(textsOf(searches), found),
   sites: await linesOf([...new Set(sites)], parseJiraAuthSite),
-  views: await linesOf(textsOf(views), told),
+  views: await linesOf([...textsOf(views), ...(seed === undefined ? VIEW_TEXTS : [])], told),
 });
 await (seed === undefined
   ? Bun.write(path.join(import.meta.dir, 'jira-issue-answers.json'), answers)

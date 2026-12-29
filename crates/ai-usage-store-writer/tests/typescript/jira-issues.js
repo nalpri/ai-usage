@@ -219,6 +219,9 @@ const RULES = {
       db.run('DELETE FROM claude_desktop_sessions');
       lists(db, 'all', between(1, 500));
     },
+    // The 480 that wait go on waiting, but for the next twenty.
+    () => ({ now: START + MINUTE }),
+    () => ({ now: START + 2 * MINUTE }),
   ],
   'a run looks at twenty, and the next ones at the rest': [
     () => ({ answers: { 'KEY-3': UNREADABLE, 'KEY-7': refused(404) }, assigned: between(1, 25) }),

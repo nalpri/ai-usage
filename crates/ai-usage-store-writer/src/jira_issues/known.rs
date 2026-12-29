@@ -2,6 +2,7 @@
 //! or a Session of Claude Desktop. And what the last look at each of them came to.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 use ai_usage_domain::desktop_session::MAX_ID;
 use ai_usage_domain::instant::Instant;
@@ -36,16 +37,13 @@ pub struct Named {
 }
 
 impl Named {
-    fn add(&mut self, key: IssueKey) {
-        if !self.keys.contains(&key) {
-            self.keys.push(key);
-        }
-    }
-
-    /// Those that a branch names.
-    fn add_branch(&mut self, branch: &str) {
-        for key in jira_issues_in(branch).into_iter().filter_map(IssueKey::new) {
-            self.add(key);
+    /// Those that these branches name, which may be thousands.
+    fn by_branches<'a>(branches: impl Iterator<Item = &'a str>, is_truncated: bool) -> Self {
+        let mut seen = HashSet::new();
+        let keys = branches.flat_map(jira_issues_in).filter_map(IssueKey::new);
+        Self {
+            keys: keys.filter(|key| seen.insert(key.clone())).collect(),
+            is_truncated,
         }
     }
 }
@@ -76,14 +74,8 @@ pub fn branch_issues(writer: &mut StoreWriter, machine_id: &str, most: usize) ->
             }
         }
         heads.sort();
-        let mut named = Named {
-            is_truncated,
-            ..Named::default()
-        };
-        for head in heads.iter().filter_map(|(.., head)| head.as_deref()) {
-            named.add_branch(head);
-        }
-        Ok(named)
+        let branches = heads.iter().filter_map(|(.., head)| head.as_deref());
+        Ok(Named::by_branches(branches, is_truncated))
     })
 }
 
@@ -92,14 +84,8 @@ pub fn desktop_issues(writer: &mut StoreWriter, machine_id: &str, now: Timestamp
     let since = Instant::from(now.checked_sub(LATELY).unwrap_or(Timestamp::MIN));
     writer.transaction(READ_DESKTOP, |store| {
         let (sessions, are_all) = sessions_since(store, machine_id, since)?;
-        let mut named = Named {
-            is_truncated: !are_all,
-            ..Named::default()
-        };
-        for branch in sessions.iter().flat_map(|session| &session.branches) {
-            named.add_branch(branch);
-        }
-        Ok(named)
+        let branches = sessions.iter().flat_map(|session| &session.branches);
+        Ok(Named::by_branches(branches.map(|branch| &**branch), !are_all))
     })
 }
 
