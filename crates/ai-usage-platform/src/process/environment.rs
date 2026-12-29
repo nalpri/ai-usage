@@ -28,11 +28,23 @@ impl Environment {
         let is_bounded = |name: &OsStr| {
             BOUNDED_NAMES.iter().any(|bounded| name == *bounded) || name.as_encoded_bytes().starts_with(BOUNDED_PREFIX)
         };
-        self.0
+        let bounded: Self = self
+            .0
             .iter()
             .filter(|(name, value)| is_bounded(name) && !value.is_empty())
             .map(|(name, value)| (name.clone(), value.clone()))
-            .collect()
+            .collect();
+        // A shebang using env searches again after the change of working directory. The TypeScript application keeps the
+        // relative entries, so there it can find a program of the checkout.
+        if let Some(path) = bounded.get("PATH") {
+            let entries = std::env::split_paths(path).filter(|entry| entry.is_absolute());
+            let absolute = std::env::join_paths(entries).unwrap_or_default();
+            if absolute.is_empty() {
+                return bounded.without("PATH");
+            }
+            return bounded.with("PATH", absolute);
+        }
+        bounded
     }
 
     #[must_use]
@@ -127,6 +139,18 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(whole.bounded().with("CODEX_HOME", "/codex"), expected);
+    }
+
+    #[test]
+    fn only_absolute_search_directories_survive_a_change_of_directory() {
+        let path = |value: &str| Environment::default().with("PATH", value).bounded();
+        let absolute = "/usr//bin/:/opt/tools:/usr//bin/";
+        assert_eq!(path(absolute).get("PATH"), Some(OsStr::new(absolute)));
+        assert_eq!(
+            path(":.:bin:/usr/bin::../bin:/bin:").get("PATH"),
+            Some(OsStr::new("/usr/bin:/bin"))
+        );
+        assert_eq!(path("bin:.:").get("PATH"), None);
     }
 
     #[test]

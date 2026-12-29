@@ -25,6 +25,7 @@ pub mod opencode_sessions;
 mod pattern;
 pub mod pull_requests;
 pub mod quota;
+pub mod reviews;
 pub mod rtk_savings;
 mod session_label;
 mod session_vcs;
