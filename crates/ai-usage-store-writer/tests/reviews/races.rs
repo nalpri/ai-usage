@@ -126,3 +126,199 @@ fn two_processes_race_for_the_last_slot_and_for_the_target() {
         );
     }
 }
+
+#[test]
+fn waiting_admission_sees_the_holder_committed_while_it_waited() {
+    for job_waits in [false, true] {
+        let (_temp, mut first) = store();
+        let mut second = open(first.path());
+        let barrier = Barrier::new(2);
+        let mut a = attempt("waiting", "/a");
+        a.idempotency_key = "waiting".into();
+        let j = job("waiting", "/a");
+        std::thread::scope(|scope| {
+            let waiting = first
+                .transaction("fixture", |db| {
+                    let start = &barrier;
+                    let handle = scope.spawn(move || {
+                        start.wait();
+                        if job_waits {
+                            json!(request_delegation_job(&mut second, &j, LIMITS).unwrap())
+                        } else {
+                            json!(request_review_attempt(&mut second, &a).unwrap())
+                        }
+                    });
+                    barrier.wait();
+                    std::thread::sleep(Duration::from_millis(50));
+                    assert!(!handle.is_finished());
+                    db.execute(
+                        "INSERT INTO review_attempts (
+                        attempt_id,machine_id,idempotency_key,action,target_harness,source_session_id,checkout_path,
+                        candidate_id,executor_harness,state,requested_at,updated_at,base_sha,head_sha
+                    ) VALUES ('holder','desk','holder','read-only-review','claude','one','/a',
+                        'candidate','claude-code','requested',?1,?1,?2,?3)",
+                        (super::AT, "a".repeat(40), "b".repeat(40)),
+                    )?;
+                    Ok(handle)
+                })
+                .unwrap();
+            let result = waiting.join().unwrap();
+            assert_eq!(result["kind"], "target-reserved");
+            assert_eq!(result["holder"]["id"], "holder");
+        });
+    }
+}
+
+fn race_input(side: &str, is_job: bool, path: &str) -> serde_json::Value {
+    if is_job {
+        let mut j = super::sample("job");
+        j["jobId"] = json!(side);
+        j["idempotencyKey"] = json!(format!("race-key-{side}"));
+        j["checkoutPath"] = json!(path);
+        j["request"]["checkout"]["path"] = json!(path);
+        json!({"job":j,"limits":{"maxAttempts":2,"maxConcurrent":1}})
+    } else {
+        let mut a = super::sample("attempt");
+        a["attemptId"] = json!(side);
+        a["idempotencyKey"] = json!(format!("race-key-{side}"));
+        a["target"]["checkoutPath"] = json!(path);
+        json!({"attempt":a})
+    }
+}
+
+fn admit(w: &mut StoreWriter, input: &serde_json::Value) -> serde_json::Value {
+    if let Some(j) = input.get("job") {
+        json!(request_delegation_job(w, &super::decode(j), super::decode(&input["limits"])).unwrap())
+    } else {
+        json!(request_review_attempt(w, &super::decode(&input["attempt"])).unwrap())
+    }
+}
+
+struct Participant(std::process::Child);
+impl Drop for Participant {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_until(deadline: Instant, mut ready: impl FnMut() -> bool) {
+    while !ready() {
+        assert!(Instant::now() < deadline, "TypeScript/Rust race timed out");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn cross_process_race(deadline: Instant, rust_job: bool, bun_job: bool, pool: bool) {
+    let (temp, mut w) = store();
+    let dir = temp.path();
+    let rust = race_input("rust", rust_job, "/a");
+    let bun = race_input("bun", bun_job, if pool { "/b" } else { "/a" });
+    let spawn = |cmd: &mut Command, input: &serde_json::Value| {
+        Participant(
+            cmd.current_dir(dir)
+                .env("HOME", dir)
+                .env("REVIEW_RACE_REQUEST", input.to_string())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let mut native = spawn(
+        Command::new(std::env::current_exe().unwrap()).args([
+            "--ignored",
+            "--nocapture",
+            "--exact",
+            "races::typescript_and_rust_replay_after_commit",
+        ]),
+        &rust,
+    );
+    let mut reference = spawn(
+        Command::new("bun")
+            .arg("--no-env-file")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/typescript/review-race.js")),
+        &bun,
+    );
+    wait_until(deadline, || {
+        assert!(native.0.try_wait().unwrap().is_none());
+        assert!(reference.0.try_wait().unwrap().is_none());
+        dir.join("bun.ready").exists() && dir.join("rust.ready").exists()
+    });
+    std::fs::write(dir.join("start"), "").unwrap();
+    wait_until(deadline, || {
+        for (name, child) in [("rust", &mut native), ("bun", &mut reference)] {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(
+                    status.success(),
+                    "{name} exited with {status} (rust_job {rust_job}, bun_job {bun_job}, pool {pool})"
+                );
+            }
+        }
+        ["rust", "bun"]
+            .iter()
+            .all(|side| dir.join(format!("{side}.committed")).exists() || dir.join(format!("{side}.reply")).exists())
+    });
+    assert_ne!(
+        dir.join("rust.committed").exists(),
+        dir.join("bun.committed").exists(),
+        "exactly one writer must commit"
+    );
+    let (winner, loser, request, process, other) = if dir.join("rust.committed").exists() {
+        ("rust", "bun", &rust, &mut native, &mut reference)
+    } else {
+        ("bun", "rust", &bun, &mut reference, &mut native)
+    };
+    assert!(dir.join(format!("{winner}.committed")).exists());
+    process.0.kill().unwrap();
+    wait_until(deadline, || {
+        process.0.try_wait().unwrap().is_some() && other.0.try_wait().unwrap().is_some()
+    });
+    assert!(other.0.wait().unwrap().success());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(format!("{loser}.reply"))).unwrap(),
+        if pool { "pool-busy" } else { "target-reserved" }
+    );
+    for replay in [false, true] {
+        if replay {
+            let answer = admit(&mut w, request);
+            assert_eq!(answer["kind"], "reused");
+            let id = if request.get("job").is_some() {
+                &answer["job"]["jobId"]
+            } else {
+                &answer["attempt"]["attemptId"]
+            };
+            assert_eq!(id, winner);
+        }
+        let held = query_review_reservations(&snapshot(&w), "desk").unwrap();
+        assert_eq!(held.holders.len(), 1);
+        assert_eq!(held.holders[0].id, winner);
+    }
+}
+
+#[test]
+#[ignore = "needs Bun and the TypeScript dependencies"]
+fn typescript_and_rust_replay_after_commit() {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    if let Ok(input) = std::env::var("REVIEW_RACE_REQUEST") {
+        let directory = std::env::current_dir().unwrap();
+        assert!(directory.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        assert!(directory.join("store.sqlite").is_file());
+        let mut w = open(&directory.join("store.sqlite"));
+        let request = serde_json::from_str(&input).unwrap();
+        std::fs::write("rust.ready", "").unwrap();
+        wait_until(deadline, || Path::new("start").exists());
+        let reply = admit(&mut w, &request);
+        if reply["kind"] == "inserted" {
+            std::fs::write("rust.committed", "").unwrap();
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            panic!("Winner was never stopped");
+        }
+        std::fs::write("rust.reply", reply["kind"].as_str().unwrap()).unwrap();
+        return;
+    }
+    for (rust_job, bun_job) in [(false, false), (true, true), (false, true), (true, false)] {
+        for pool in [false, true] {
+            cross_process_race(deadline, rust_job, bun_job, pool);
+        }
+    }
+}

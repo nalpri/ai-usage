@@ -23,6 +23,7 @@ pub mod provenance;
 pub mod provider;
 pub mod pull_request;
 pub mod quota;
+pub mod review;
 pub mod served_row;
 pub mod skill_observation;
 pub mod source_turn;

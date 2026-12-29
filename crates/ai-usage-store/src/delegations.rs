@@ -2,7 +2,7 @@
 
 mod contract;
 mod tally;
-pub use crate::reviews::{LIVE_SQL, RESERVING_SQL};
+pub use crate::reviews::LIVE_SQL;
 pub use tally::{
     CatalogEntry, MAX_CATALOG_ENTRIES, MAX_ENTRY_HARNESSES, MAX_GROUPS, query_delegation_catalog_tally,
     query_delegation_model_tally,
@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub const DELEGATION_TABLES: [&str; 3] = ["delegation_jobs", "delegation_evaluations", "delegation_qualifications"];
+pub(crate) const DELEGATION_TABLES: [&str; 3] =
+    ["delegation_jobs", "delegation_evaluations", "delegation_qualifications"];
 pub const MAX_LIST_LIMIT: usize = 200;
 pub const MAX_EVALUATION_JOB_IDS: usize = 200;
 pub const MAX_RETRY_CHAIN_DEPTH: usize = 16;
@@ -30,7 +31,7 @@ const JOB_COLUMNS: &str = "job_id, machine_id, idempotency_key, request_digest, 
   launch_marker, pid, native_session_id, exit_code, result_kind, result_json, usage_json, guarantee_json, scope_json,
   executed_scope_json, released_at, release_evidence, trace_version";
 
-pub fn assert_delegation_tables(db: &Connection) -> Result<(), StoreFailure> {
+pub(crate) fn assert_delegation_tables(db: &Connection) -> Result<(), StoreFailure> {
     let mut missing = Vec::new();
     for name in DELEGATION_TABLES {
         if !has_table(db, name)? {
@@ -107,14 +108,26 @@ pub struct Jobs {
     pub truncated: bool,
 }
 
+fn list_limit(q: &Query) -> Result<usize, StoreFailure> {
+    let limit = q.limit.unwrap_or(50);
+    if !(1..=MAX_LIST_LIMIT).contains(&limit) {
+        return Err(invalid(format!(
+            "Delegation job limit must be between 1 and {MAX_LIST_LIMIT}"
+        )));
+    }
+    Ok(limit)
+}
+
 pub fn query_delegation_jobs(store: &StoreSnapshot, q: &Query) -> Result<Jobs, StoreError> {
+    query_page(
+        store,
+        q,
+        list_limit(q).map_err(|e| StoreError::reading("queryDelegationJobs", store.path(), e))?,
+    )
+}
+
+fn query_page(store: &StoreSnapshot, q: &Query, limit: usize) -> Result<Jobs, StoreError> {
     store.read("queryDelegationJobs", |db| {
-        let limit = q.limit.unwrap_or(50);
-        if !(1..=MAX_LIST_LIMIT).contains(&limit) {
-            return Err(invalid(format!(
-                "Delegation job limit must be between 1 and {MAX_LIST_LIMIT}"
-            )));
-        }
         assert_delegation_tables(db)?;
         let mut filter = Filter::default();
         filter.add("machine_id = ?", q.machine_id.as_deref());
@@ -197,7 +210,7 @@ pub fn read_delegation_qualification(store: &StoreSnapshot, machine: &str, id: &
         let Some(row) = rows.next()? else { return Ok(json!({"record":null,"skipped":0})) };
         let q = stored_json(row, "qualification_json", "delegation_qualifications", "readDelegationQualification")?;
         let purpose: String = row.get("purpose")?;
-        if q["schemaVersion"].as_f64() != Some(1.0) || q["qualificationId"] != id || !matches!(purpose.as_str(), "delegation" | "simulation") {
+        if q["schemaVersion"].as_f64() != Some(1.0) || q["qualificationId"] != id || ai_usage_domain::review::QualificationPurpose::parse(&purpose).is_none() {
             return Ok(json!({"record":null,"skipped":1}));
         }
         Ok(json!({"skipped":0,"record":{"qualification":q,"purpose":purpose,"requestDigest":row.get::<_,String>(0)?,
@@ -258,16 +271,7 @@ pub fn count_delegation_retry_chain(store: &StoreSnapshot, retry_of: Option<&str
 }
 
 fn failure(error: &StoreError) -> Value {
-    let message = match error.operation() {
-        "decodeDelegationJob" | "decodeDelegationEvaluation" => {
-            use std::error::Error as _;
-            error.source().map_or_else(
-                || error.to_string(),
-                |source| format!("{}: {source}", error.operation()),
-            )
-        }
-        _ => error.to_string(),
-    };
+    let message = error.to_string();
     let reason = error.reason().as_str();
     match error.reason() {
         StoreErrorReason::StoreMissing => json!({"kind":"store-missing"}),
@@ -289,8 +293,9 @@ fn failure(error: &StoreError) -> Value {
 }
 
 fn combined(path: &Path, q: &Query, single: bool) -> Result<Value, StoreError> {
+    let limit = list_limit(q).map_err(|e| StoreError::reading("queryDelegationJobs", path, e))?;
     let store = StoreSnapshot::open(path)?;
-    let page = query_delegation_jobs(&store, q)?;
+    let page = query_page(&store, q, limit)?;
     let ids: Vec<_> = page.jobs.iter().filter_map(|j| j["jobId"].as_str()).collect();
     let evaluations = query_delegation_evaluations(&store, &ids)?;
     let skipped = page.skipped + evaluations.skipped;

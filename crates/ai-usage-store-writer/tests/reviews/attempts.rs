@@ -1,4 +1,5 @@
 use super::{AT, LATER, attempt, change, decode, edit, reason, snapshot, store};
+use ai_usage_domain::review::AttemptState;
 use ai_usage_store::reviews::{
     Query, query_review_attempts, query_review_target_resolution,
     reservations::{Pool, Provenance, Scope, count_review_reservations_by_pool, query_review_reservations},
@@ -86,14 +87,10 @@ fn forbidden_moves_and_heartbeats_do_not_free_a_lost_row() {
     let (_temp, mut w) = store();
     let a = attempt("a", "/a");
     insert(&mut w, &a);
-    let mut step = change(json!({"state":"starting"}));
-    step.from_states = Some(vec!["running".into()]);
+    let mut step: ai_usage_store_writer::reviews::Transition = change(json!({"state":"starting"}));
+    step.from_states = Some(vec![AttemptState::Running]);
     assert_eq!(reason(transition_review_attempt(&mut w, "a", &step)), "invalid-input");
-    for patch in [
-        json!({"state":"refused"}),
-        json!({"state":"cancelled"}),
-        json!({"state":"requested"}),
-    ] {
+    for patch in [json!({"state":"refused"}), json!({"state":"requested"})] {
         assert_eq!(
             transition_review_attempt(&mut w, "a", &change(patch)).unwrap()["applied"],
             false
@@ -113,8 +110,8 @@ fn forbidden_moves_and_heartbeats_do_not_free_a_lost_row() {
         transition_review_attempt(&mut w, "a", &change(json!({}))).unwrap()["applied"],
         false
     );
-    let mut heartbeat = change(json!({}));
-    heartbeat.from_states = Some(vec!["lost".into()]);
+    let mut heartbeat: ai_usage_store_writer::reviews::Transition = change(json!({}));
+    heartbeat.from_states = Some(vec![AttemptState::Lost]);
     assert_eq!(
         transition_review_attempt(&mut w, "a", &heartbeat).unwrap()["applied"],
         true
@@ -133,7 +130,7 @@ fn forbidden_moves_and_heartbeats_do_not_free_a_lost_row() {
         json!({"applied":true,"recorded":true,"releasedAt":AT,"releaseEvidence":"process-absent"})
     );
     edit(&mut w, "UPDATE review_attempts SET release_evidence=NULL");
-    let outcome = json!({"state":"running","startedAt":LATER,"scope":{},"guarantee":{},"exitCode":0});
+    let outcome = decode(&json!({"exitCode":0}));
     let second =
         release_review_attempt_reservation(&mut w, "a", LATER, Evidence::OutcomeRecordedLate, Some(&outcome)).unwrap();
     assert_eq!(second["releasedAt"], AT);

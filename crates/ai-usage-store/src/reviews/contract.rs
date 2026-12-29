@@ -3,6 +3,7 @@
 use ai_usage_domain::{
     executor::{ExecutorHarness, is_fingerprint},
     quota::instant::{instant_ms, instant_text},
+    review::{AttemptResultKind, AttemptState},
     text::{is_longer, trimmed},
 };
 use serde_json::{Value, json};
@@ -305,23 +306,18 @@ fn guarantee(g: &Value) -> bool {
         && g["tools"].get(0).is_some()
 }
 
-pub(crate) fn releasable(v: &Value, id: &str, states: &[&str]) -> bool {
+pub(crate) fn word<T: ai_usage_domain::vocabulary::Vocabulary>(v: &Value) -> bool {
+    v.as_str().and_then(T::from_text).is_some()
+}
+
+pub(crate) fn releasable<T: ai_usage_domain::vocabulary::Vocabulary>(v: &Value, id: &str) -> bool {
     line(&v[id], 512)
-        && one(&v["state"], states)
+        && word::<T>(&v["state"])
         && (v["releasedAt"].is_null() || (v["state"] == "lost" && instant(&v["releasedAt"]).is_some()))
 }
 
-const STATES: &[&str] = &[
-    "requested",
-    "starting",
-    "running",
-    "finished",
-    "failed",
-    "lost",
-    "refused",
-];
 pub(super) fn unreadable(v: &Value) -> Option<Value> {
-    if !releasable(v, "attemptId", STATES) {
+    if !releasable::<AttemptState>(v, "attemptId") {
         return None;
     }
     let known = harness(&v["executorHarness"]);
@@ -361,7 +357,7 @@ fn target(t: &mut Value) -> bool {
     true
 }
 pub(super) fn valid(v: &mut Value) -> bool {
-    releasable(v, "attemptId", STATES)
+    releasable::<AttemptState>(v, "attemptId")
         && v["releasedAt"].is_null() == v["releaseEvidence"].is_null()
         && nullable(&v["releaseEvidence"], |e| {
             one(
@@ -388,7 +384,7 @@ pub(super) fn valid(v: &mut Value) -> bool {
         && nullable(&v["exitCode"], integer)
         && nullable(&v["failureReason"], |s| lines(s, 512))
         && nullable(&v["resultExcerpt"], |s| lines(s, 4000))
-        && nullable(&v["resultKind"], |k| one(k, &["review", "timeout", "error"]))
+        && nullable(&v["resultKind"], word::<AttemptResultKind>)
         && list(&v["validations"], 32, |s| line(s, 512))
         && nullable(&v["scope"], scope)
         && nullable(&v["guarantee"], guarantee)

@@ -10,8 +10,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const LIVE_SQL: &str = "state IN ('requested', 'starting', 'running')";
-pub const RESERVING_SQL: &str =
+pub(crate) const RESERVING_SQL: &str =
     "(state IN ('requested', 'starting', 'running') OR (state = 'lost' AND released_at IS NULL))";
+/// The writer checks for a replay inside its admission transaction.
+pub fn reserving_attempt_id(db: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        &format!("SELECT attempt_id FROM review_attempts WHERE idempotency_key=? AND {RESERVING_SQL} LIMIT 1"),
+        [key],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 pub const MAX_LIST_LIMIT: usize = 50;
 /// Defensive ceiling for reads that must return every match or fail, including recovery.
 pub const MAX_RECORDS: usize = 16_384;
