@@ -141,7 +141,7 @@ Linux x64 and nobody here waits for it.
 | C3 | The work of a delegation in a program of its own, on top of #396 | In progress |
 | C3 | The view of a delegation and the strict reading of a qualification, on top of #385 and #388 | Reviewed, draft #392 |
 | C3 | The attention of the work and the context of a directory, on top of #385 | Reviewed, draft #391 |
-| C3 | The tool server and its registration | In progress |
+| C3 | The tool server and its registration | Reviewed, draft #398 |
 | C3 | Delegations and the context of a directory on the command line, on top of #391 and #392 | Reviewed, draft #395 |
 | C1 | The pull requests of a Session, asked from the web server | Reviewed, draft #389 |
 | C1 | The course of a Session, read from the local histories | Reviewed, draft #394 |
