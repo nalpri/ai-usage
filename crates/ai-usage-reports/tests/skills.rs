@@ -115,6 +115,7 @@ fn a_machine_that_nobody_can_name_proves_nothing() {
         ("'one'", "x'01'", true),
         ("x'01'", "x'01'", true),
         ("x'01'", "''", true),
+        ("''", "x'01'", true),
     ] {
         let home = TempDir::new().unwrap();
         let sql = format!(
