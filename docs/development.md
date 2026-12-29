@@ -277,6 +277,14 @@ bun crates/ai-usage-store-writer/tests/typescript/pull-request-tasks.js golden
 cargo test --package ai-usage-store-writer --test pull_request_tasks -- --include-ignored
 ```
 
+And after a change to `jira-sync.ts`, `work-fact-store.ts`, `work-thread-waits.ts` or `work-thread-jira-intake.ts`, which say
+which tickets a run looks at, what is left for the next one, and which tasks go on:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/jira-issues.js golden
+cargo test --package ai-usage-store-writer --test jira_issues -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
@@ -423,6 +431,14 @@ bun crates/ai-usage-sources/tests/golden/make-pull-request-answers.js
 bun crates/ai-usage-store-writer/tests/golden/make-pull-request-stores.js
 cargo test -p ai-usage-sources --lib pull_requests -- --include-ignored
 cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
+```
+
+What `acli` answers about tickets is read as `packages/local-collectors/src/jira-issues.ts` and
+`jira-issue-discovery.ts` read it:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-jira-issue-answers.js
+cargo test -p ai-usage-sources --lib jira_issues -- --include-ignored
 ```
 
 And the sentences that the state of a source says of a warning, from

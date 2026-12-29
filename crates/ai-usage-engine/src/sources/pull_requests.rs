@@ -10,15 +10,19 @@ use std::sync::Arc;
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::sections::github::{GithubAccount, GithubSettings};
 use ai_usage_control::source_control::{Availability, Progress, ProgressPhase, Reason, ReasonCode, Warning};
-use ai_usage_domain::pull_request::{GITHUB, MAX_LINKS, PullRequestLink, PullRequestLook, Role, Unseen};
+use ai_usage_domain::pull_request::{GITHUB, MAX_LINKS, PullRequestLink, PullRequestLook, Role};
+use ai_usage_domain::unseen::Unseen;
 use ai_usage_platform::clock::Clock;
-use ai_usage_sources::pull_requests::{GH, SearchFailure, SearchOutcome, look_at, search};
+use ai_usage_sources::client_answers::{SearchFailure, SearchOutcome};
+use ai_usage_sources::pull_requests::{GH, look_at, search};
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::pull_requests::{
     Declared, declared_in_both, desktop_links, import_looks, reported_links, task_links, without_merged,
 };
-use ai_usage_store_writer::work::{Declarations, Waiting, attach_sessions, end_waits, follow, waiting_for_reviews};
+use ai_usage_store_writer::work::{
+    Declarations, Waiting, attach_sessions, end_waits_for_reviews, follow, waiting_for_reviews,
+};
 use ai_usage_store_writer::work_runs::{WorkFactRun, record_run};
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
@@ -202,7 +206,7 @@ impl Found {
     fn store(self, writer: &mut StoreWriter) -> Result<Vec<Warning>, StoreError> {
         let (machine_id, looks) = (&*self.machine_id, &*self.looks);
         import_looks(writer, looks)?;
-        let unproven = end_waits(writer, machine_id, &self.waiting, looks, self.clock.now())?;
+        let unproven = end_waits_for_reviews(writer, machine_id, &self.waiting, looks, self.clock.now())?;
         let declarations = Declarations {
             declared: &self.declared,
             is_truncated: !self.are_all_declared,

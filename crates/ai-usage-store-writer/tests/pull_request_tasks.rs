@@ -17,7 +17,7 @@ use ai_usage_domain::pull_request::{PullRequestLink, PullRequestLook};
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::pull_requests::{Declared, import_looks};
-use ai_usage_store_writer::work::{Declarations, attach_sessions, end_waits, follow, waiting_for_reviews};
+use ai_usage_store_writer::work::{Declarations, attach_sessions, end_waits_for_reviews, follow, waiting_for_reviews};
 use jiff::Timestamp;
 use pull_request_looks::Observation;
 use rusqlite::Connection;
@@ -66,7 +66,7 @@ fn follow_up(writer: &mut StoreWriter, path: &Path, facts: &Facts) -> Result<Val
     }
     import_looks(writer, &looks)?;
     Ok(json!({
-        "unproven": end_waits(writer, MACHINE, &waiting, &looks, facts.now)?,
+        "unproven": end_waits_for_reviews(writer, MACHINE, &waiting, &looks, facts.now)?,
         "uncertain": follow(writer, MACHINE, &looks, declarations, facts.now)?,
         "hasMore": attach_sessions(writer, MACHINE, &declared, facts.now)?,
         "hasMoreWaits": has_more_waits,
