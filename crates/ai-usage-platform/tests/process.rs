@@ -472,3 +472,34 @@ async fn a_stubborn_program_is_killed_with_its_descendants() {
     drop(process);
     assert!(are_gone(&pids, 2).await, "a dropped conversation left its program");
 }
+
+/// The writer can fill every pipe while the shell waits for the question independently.
+#[tokio::test]
+async fn a_continuous_writer_still_receives_a_question() {
+    let home = tempfile::tempdir().unwrap();
+    let mut command = shell(
+        r#"yes x &
+        writer=$!
+        read -r question
+        kill "$writer"
+        wait "$writer" 2>/dev/null
+        echo "answer $question""#,
+    );
+    command.environment = Environment::default()
+        .with("HOME", home.path())
+        .with("PATH", "/usr/bin:/bin");
+    command.directory = Some(home.path().to_owned());
+    let exchange = async {
+        let mut process = InteractiveProcess::start(&command, 4 * 1024 * 1024).unwrap();
+        assert_eq!(process.next_line().await.unwrap(), Some(b"x".to_vec()));
+        process.send("hello");
+        while let Some(line) = process.next_line().await.unwrap() {
+            if line.ends_with(b"answer hello") {
+                process.stop(Duration::ZERO, Duration::ZERO).await;
+                return;
+            }
+        }
+        panic!("no answer");
+    };
+    tokio::time::timeout(Duration::from_secs(60), exchange).await.unwrap();
+}

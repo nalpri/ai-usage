@@ -1,0 +1,28 @@
+#!/bin/bash
+# Give the writer its own process group. Only the test can let it write again.
+set -m
+await_file() {
+  until [ -e "$HOME/$1" ]; do
+    [ -d "$HOME" ] || exit
+    sleep 0.01
+  done
+}
+if [ "$(cat "$HOME/mode")" = late ]; then
+  (
+    await_file late
+    echo result
+    echo yes > "$HOME/written"
+  ) 2>/dev/null &
+  printf %s "$!" > "$HOME/pid"
+  echo init
+  await_file go
+else
+  (
+    for n in 1 2 3 4; do
+      printf '%s\nrest of ' "$n" || exit
+      echo yes > "$HOME/written-$n"
+      if [ "$n" != 4 ]; then await_file "told-$n"; fi
+    done
+  ) 2>/dev/null &
+  printf %s "$!" > "$HOME/pid"
+fi

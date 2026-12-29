@@ -472,6 +472,12 @@
       }
     },
     "codex": {
+      "closed": {
+        "exitCode": null,
+        "failureReason": "Codex turn launch acknowledgement was lost; reservation retained",
+        "kind": "lost",
+        "resultKind": "error"
+      },
       "dead": {
         "exitCode": null,
         "failureReason": "Codex app-server contact lost before a terminal turn; reservation retained",
@@ -483,6 +489,24 @@
         "failureReason": "Codex turn failed; partial result retained; no automatic retry",
         "kind": "failed",
         "resultKind": "error"
+      },
+      "init-bad": {
+        "exitCode": null,
+        "failureReason": "Codex turn launch acknowledgement was lost; reservation retained",
+        "kind": "lost",
+        "resultKind": "error"
+      },
+      "init-long": {
+        "exitCode": null,
+        "failureReason": "Codex turn launch acknowledgement was lost; reservation retained",
+        "kind": "lost",
+        "resultKind": "error"
+      },
+      "init-quota": {
+        "exitCode": null,
+        "failureReason": null,
+        "kind": "finished",
+        "resultKind": "review"
       },
       "gone": {
         "exitCode": null,
@@ -531,6 +555,12 @@
         "failureReason": "Codex rerouted the selected model; interruption requested, no retry or fallback authorized",
         "kind": "failed",
         "resultKind": "error"
+      },
+      "stale": {
+        "exitCode": null,
+        "failureReason": null,
+        "kind": "finished",
+        "resultKind": "review"
       },
       "stop-lost": {
         "exitCode": null,

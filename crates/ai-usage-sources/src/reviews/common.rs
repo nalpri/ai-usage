@@ -9,11 +9,10 @@ use ai_usage_platform::process::{
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use regex::Regex;
 use rustix::process::Signal;
-use std::{
-    ffi::OsStr, os::unix::process::ExitStatusExt as _, pin::pin, process::Stdio, sync::LazyLock, time::Duration,
-};
+use std::{ffi::OsStr, os::unix::process::ExitStatusExt as _, process::Stdio, sync::LazyLock, time::Duration};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::oneshot,
     time::{Instant, interval_at, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
@@ -122,19 +121,6 @@ pub(super) trait Lines {
     async fn line(&mut self, text: &str);
 }
 
-/// Tells a line while a beat is being recorded. The two may wait for the same writer, so neither can hold the other up.
-async fn tell(lines: &mut impl Lines, line: &[u8], beats: &mut FuturesUnordered<impl Future<Output = bool>>) {
-    let text = String::from_utf8_lossy(line);
-    let mut told = pin!(lines.line(&text));
-    loop {
-        tokio::select! {
-            biased;
-            () = &mut told => return,
-            Some(_) = beats.next(), if !beats.is_empty() => {}
-        }
-    }
-}
-
 pub(super) struct Process {
     group: ProcessGroup,
     started: Instant,
@@ -162,106 +148,147 @@ impl Process {
         lines: &mut impl Lines,
         events: &impl super::Events,
     ) -> End {
-        let mut stdin = self.group.take_input();
+        // Keep the pipe open until KILL on overflow. Closing it first could cause SIGPIPE.
         let mut stdout = self.group.take_output();
-        let write = async move {
-            if let Some(mut pipe) = stdin.take() {
-                let _written = pipe.write_all(input.as_bytes()).await;
-            }
+        let (exit, exited) = oneshot::channel();
+        let (done, delivered) = oneshot::channel();
+        let delivery = async {
+            let overflow = deliver(stdout.as_mut(), limits.output_bytes, lines, exited).await;
+            let _sent = done.send(overflow);
         };
-        tokio::pin!(write);
-        let mut writing = true;
-        let mut reading = true;
-        let mut chunk = vec![0; 64 * 1024];
-        let mut pending = Vec::new();
-        let mut left = limits.output_bytes;
-        let mut reason = None;
-        let mut deadline = self.started + limits.timeout;
-        let mut heartbeat = interval_at(self.started + limits.heartbeat, limits.heartbeat);
-        let mut beats = FuturesUnordered::new();
-        let mut exited = None;
-        loop {
-            if exited.is_some() && !reading {
-                break;
-            }
-            let read = async {
-                match &mut stdout {
-                    Some(pipe) => pipe.read(&mut chunk).await.unwrap_or_default(),
-                    None => 0,
-                }
-            };
-            let size = tokio::select! {
-                biased;
-                () = self.group.ended(), if exited.is_none() => {
-                    // Hold the leader until the final signal. A descendant cannot hold the pipe open.
-                    self.group.signal(Signal::KILL);
-                    exited = Some(Instant::now());
-                    deadline = Instant::now() + Duration::from_secs(2);
-                    continue;
-                }
-                () = sleep_until(deadline) => {
-                    if exited.is_some() || reason.is_some() { break; }
-                    reason = Some(Stop::Deadline);
-                    self.group.signal(Signal::TERM);
-                    deadline = Instant::now() + limits.stop_grace;
-                    continue;
-                }
-                () = stop.cancelled(), if reason.is_none() && exited.is_none() => {
-                    reason = Some(Stop::Shutdown);
-                    self.group.signal(Signal::TERM);
-                    deadline = Instant::now() + limits.stop_grace;
-                    continue;
-                }
-                () = &mut write, if writing => {
-                    writing = false;
-                    continue;
-                }
-                Some(_) = beats.next(), if !beats.is_empty() => continue,
-                _ = heartbeat.tick(), if beats.is_empty() && exited.is_none() && reason.is_none() => {
-                    beats.push(events.record(super::Event::Heartbeat));
-                    continue;
-                }
-                size = read, if reading => size,
-            };
-            if size == 0 {
-                if !pending.is_empty() {
-                    tell(lines, &pending, &mut beats).await;
-                    pending.clear();
-                }
-                reading = false;
-                continue;
-            }
-            if size > left {
-                pending.clear();
-                if exited.is_none() {
-                    reason.get_or_insert(Stop::Overflow);
-                }
-                break;
-            }
-            left -= size;
-            for part in chunk.get(..size).unwrap_or_default().split_inclusive(|b| *b == b'\n') {
-                if let Some(last) = part.strip_suffix(b"\n") {
-                    pending.extend_from_slice(last);
-                    tell(lines, &pending, &mut beats).await;
-                    pending.clear();
-                } else {
-                    pending.extend_from_slice(part);
-                }
-            }
-            if let Some(at) = exited {
-                deadline = (at + Duration::from_secs(10)).min(Instant::now() + Duration::from_secs(2));
-            }
-        }
+        let watch = self.watch(input, limits, stop, events, exit, delivered);
+        let (reason, ()) = tokio::join!(biased; watch, delivery);
+        // Keep the leader unreaped until delivery ends, so its group number cannot be reused.
         let status = self.group.kill().await;
         let exit_code = status.and_then(|s| s.code().or_else(|| s.signal().map(|n| 128 + n)));
-        // The idle limit only bounds a read. An unterminated line already received is still owed.
-        if !pending.is_empty() {
-            tell(lines, &pending, &mut beats).await;
-        }
         End {
             exit_code,
             stop: reason,
             wall_ms: milliseconds(self.started.elapsed()),
         }
     }
+
+    async fn watch(
+        &mut self,
+        input: &str,
+        limits: Limits,
+        stop: &CancellationToken,
+        events: &impl super::Events,
+        exit: oneshot::Sender<Instant>,
+        mut delivered: oneshot::Receiver<bool>,
+    ) -> Option<Stop> {
+        let stdin = self.group.take_input();
+        let write = async move {
+            if let Some(mut pipe) = stdin {
+                let _written = pipe.write_all(input.as_bytes()).await;
+            }
+        };
+        tokio::pin!(write);
+        let mut writing = true;
+        let mut reading = true;
+        let mut exit = Some(exit);
+        let mut reason = None;
+        let mut deadline = Some(self.started + limits.timeout);
+        let mut heartbeat = interval_at(self.started + limits.heartbeat, limits.heartbeat);
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut beats = FuturesUnordered::new();
+        while exit.is_some() || reading {
+            tokio::select! {
+                biased;
+                () = self.group.ended(), if exit.is_some() => {
+                    let at = Instant::now();
+                    self.group.signal(Signal::KILL);
+                    if let Some(sender) = exit.take() {
+                        let _sent = sender.send(at);
+                    }
+                }
+                overflow = &mut delivered, if reading => {
+                    reading = false;
+                    if overflow == Ok(true) && exit.is_some() {
+                        reason.get_or_insert(Stop::Overflow);
+                        self.group.signal(Signal::KILL);
+                        deadline = None;
+                    }
+                }
+                () = sleep_until(deadline.unwrap_or(self.started)), if exit.is_some() && deadline.is_some() => {
+                    if reason.is_some() {
+                        self.group.signal(Signal::KILL);
+                        deadline = None;
+                    } else {
+                        reason = Some(Stop::Deadline);
+                        self.group.signal(Signal::TERM);
+                        deadline = Some(Instant::now() + limits.stop_grace);
+                    }
+                }
+                () = stop.cancelled(), if reason.is_none() && exit.is_some() => {
+                    reason = Some(Stop::Shutdown);
+                    self.group.signal(Signal::TERM);
+                    deadline = Some(Instant::now() + limits.stop_grace);
+                }
+                () = &mut write, if writing && exit.is_some() => writing = false,
+                Some(_) = beats.next(), if !beats.is_empty() => {}
+                _ = heartbeat.tick(), if beats.is_empty() => beats.push(events.record(super::Event::Heartbeat)),
+            }
+        }
+        reason
+    }
+}
+
+/// Returns true on overflow. Only a read may time out. Once handed off, a line is always finished.
+async fn deliver(
+    stdout: Option<&mut tokio::process::ChildStdout>,
+    mut left: usize,
+    lines: &mut impl Lines,
+    mut exited: oneshot::Receiver<Instant>,
+) -> bool {
+    let Some(stdout) = stdout else {
+        return false;
+    };
+    let mut chunk = vec![0; 64 * 1024];
+    let mut pending = Vec::new();
+    let mut ceiling: Option<Instant> = None;
+    loop {
+        let size = if let Some(end) = ceiling {
+            let now = Instant::now();
+            if now >= end {
+                break;
+            }
+            tokio::select! {
+                biased;
+                () = sleep_until(end.min(now + Duration::from_secs(2))) => break,
+                size = stdout.read(&mut chunk) => size,
+            }
+        } else {
+            tokio::select! {
+                biased;
+                at = &mut exited => {
+                    let Ok(at) = at else { break };
+                    ceiling = Some(at + Duration::from_secs(10));
+                    continue;
+                }
+                size = stdout.read(&mut chunk) => size,
+            }
+        };
+        let size = size.unwrap_or_default();
+        if size == 0 {
+            break;
+        }
+        if size > left {
+            return true;
+        }
+        left -= size;
+        for part in chunk.get(..size).unwrap_or_default().split_inclusive(|b| *b == b'\n') {
+            if let Some(last) = part.strip_suffix(b"\n") {
+                pending.extend_from_slice(last);
+                lines.line(&String::from_utf8_lossy(&pending)).await;
+                pending.clear();
+            } else {
+                pending.extend_from_slice(part);
+            }
+        }
+    }
+    if !pending.is_empty() {
+        lines.line(&String::from_utf8_lossy(&pending)).await;
+    }
+    false
 }

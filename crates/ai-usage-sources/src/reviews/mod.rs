@@ -180,6 +180,13 @@ impl std::fmt::Display for SpawnFailure {
             Some(Errno::NFILE) => "ENFILE",
             Some(Errno::TOOBIG) => "E2BIG",
             Some(Errno::IO) => "EIO",
+            Some(Errno::BADF) => "EBADF",
+            Some(Errno::ISDIR) => "EISDIR",
+            Some(Errno::FAULT) => "EFAULT",
+            Some(Errno::INTR) => "EINTR",
+            Some(Errno::NOSYS) => "ENOSYS",
+            #[cfg(target_os = "linux")]
+            Some(Errno::LIBBAD) => "ELIBBAD",
             Some(Errno::INVAL) => "EINVAL",
             _ => return Ok(()),
         };

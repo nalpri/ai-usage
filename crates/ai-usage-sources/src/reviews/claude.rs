@@ -4,7 +4,6 @@ use ai_usage_domain::{json_input::from_str, text::trimmed};
 use ai_usage_platform::process::environment::Environment;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use super::common::{self, End, Lines, Process, Stop};
@@ -147,8 +146,6 @@ pub(super) async fn start(
             events: &events,
             session: None,
             result: None,
-            deadline: Instant::now() + limits.timeout,
-            stop: cancellation.clone(),
         };
         let end = process.run(&input, limits, &cancellation, &mut state, &events).await;
         state.finish(end, limits)
@@ -168,8 +165,6 @@ struct Stream<'a, E> {
     events: &'a E,
     session: Option<String>,
     result: Option<Value>,
-    deadline: Instant,
-    stop: CancellationToken,
 }
 impl<E: Events> Lines for Stream<'_, E> {
     async fn line(&mut self, text: &str) {
@@ -188,7 +183,7 @@ impl<E: Events> Lines for Stream<'_, E> {
                 if let Some(id) = session {
                     self.session = Some(id.to_owned());
                     let record = self.events.record(Event::Init(id.to_owned()));
-                    let _recorded = self.stop.run_until_cancelled(timeout_at(self.deadline, record)).await;
+                    let _recorded = record.await;
                 }
             }
             Some("result") => {
