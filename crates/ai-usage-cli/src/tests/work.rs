@@ -69,6 +69,28 @@ fn stored_work_and_delegation_match_the_reference() {
     assert_eq!(compared, 216);
 }
 
+/// The exit code is the one of the signal: see `main.rs`.
+#[test]
+fn a_stopped_read_says_so() {
+    let home = private_place();
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let program = program_at(home.path(), Timestamp::UNIX_EPOCH, "UTC", &cancelled);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (line, told) in [
+        ("delegation list", "The delegation command was cancelled."),
+        (
+            "delegation status 10000000-0000-4000-8000-000000000001",
+            "The delegation command was cancelled.",
+        ),
+        ("work context --checkout .", "The Work context read was cancelled."),
+    ] {
+        let arguments: Vec<_> = line.split(' ').map(str::to_owned).collect();
+        let (_, said) = runtime.block_on(run(&program, &arguments));
+        assert_eq!(said, [String::new(), format!("Error: {told}\n")], "{line}");
+    }
+}
+
 /// Replay the completion through the control contract. No listener or installed provider is required.
 #[test]
 fn engine_commands_and_answers_match_the_reference() {

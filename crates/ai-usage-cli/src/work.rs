@@ -112,7 +112,10 @@ impl Program<'_> {
                     Ok(render::text(value))
                 }
             })
-            .await?;
+            .await
+            .map_err(|error| {
+                error.or_if_interrupted(CliError::Work("The Work context read was cancelled.".to_owned()))
+            })?;
         output.deliver(text + "\n").await.map_err(OutputError::from)?;
         Ok(())
     }

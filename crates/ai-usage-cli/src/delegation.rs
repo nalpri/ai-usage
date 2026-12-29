@@ -90,9 +90,10 @@ impl Program<'_> {
                 }
             })
         };
+        let stopped = |error: CliError| error.or_if_interrupted(DelegationError::Cancelled);
         let document = match args.action {
-            Action::List { limit, live } => {
-                self.unless_cancelled(move || {
+            Action::List { limit, live } => self
+                .unless_cancelled(move || {
                     let mut query = Query {
                         limit: Some(limit),
                         ..Query::default()
@@ -103,15 +104,15 @@ impl Program<'_> {
                     let page = read_delegation_jobs(&path, &query);
                     Ok(project(&page, clock.now().into())?)
                 })
-                .await?
-            }
-            Action::Status(id) => {
-                self.unless_cancelled(move || {
+                .await
+                .map_err(stopped)?,
+            Action::Status(id) => self
+                .unless_cancelled(move || {
                     let page = read_delegation_job(&path, &id);
                     Ok(project(&page, clock.now().into())?)
                 })
-                .await?
-            }
+                .await
+                .map_err(stopped)?,
             Action::Cancel(job_id) => checked(ask(Command::CancelDelegation { job_id }).await?)?,
             Action::Qualify { source, purpose } => {
                 let request = self.request(source).await?;
@@ -142,14 +143,8 @@ impl Program<'_> {
         let read = self
             .unless_cancelled(move || Ok(request::read(&directory, &source)?))
             .await;
-        // TypeScript says it too, but waits for the end of a pipe first.
-        read.map_err(|error| {
-            if matches!(error, CliError::Interrupted) {
-                DelegationError::Cancelled.into()
-            } else {
-                error
-            }
-        })
+        // TypeScript waits for the end of a pipe first, and may find something else to say about it.
+        read.map_err(|error| error.or_if_interrupted(DelegationError::Cancelled))
     }
 
     async fn ask(&self, command: Command) -> Result<Answer, DelegationError> {
