@@ -24,6 +24,12 @@ const words = {
   jobRefusals: jobWords.DELEGATION_REFUSAL_REASONS,
   jobResults: jobWords.DELEGATION_RESULT_KINDS,
   evaluationAuthors: jobWords.DELEGATION_EVALUATION_AUTHORS,
+  evaluationKinds: jobWords.DELEGATION_EVALUATION_KINDS,
+  jobEvidence: jobWords.DELEGATION_RELEASE_EVIDENCE,
+  // The upgrade of a store writes one more, which is no evidence that anybody can give.
+  reviewEvidence: reviewWords.REVIEW_RESERVATION_RELEASE_EVIDENCE.filter(
+    (evidence) => evidence !== 'recorded-before-reservations',
+  ),
   verificationVerdicts: jobWords.DELEGATION_VERIFICATION_VERDICTS,
   acceptanceVerdicts: jobWords.DELEGATION_ACCEPTANCE_VERDICTS,
   qualificationPurposes: jobWords.DELEGATION_QUALIFICATION_PURPOSES,

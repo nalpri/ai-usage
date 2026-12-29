@@ -271,10 +271,14 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
     { jobId: refused.jobId, at: later, fromStates: ['refused'], patch: { refusalReason: 'scope-changed' } },
   ];
   yield ['readDelegationJob', { jobId: refused.jobId }];
-  // Nothing leaves this state, so no reason of a refusal is ever emptied.
+  // Nothing leaves this state. Without its reason the row cannot be read any more.
   yield [
     'transitionDelegationJob',
     { jobId: refused.jobId, at: later, fromStates: ['refused'], patch: { state: 'failed', refusalReason: null } },
+  ];
+  yield [
+    'transitionDelegationJob',
+    { jobId: refused.jobId, at: later, fromStates: ['refused'], patch: { refusalReason: null } },
   ];
   yield ['readDelegationJob', { jobId: refused.jobId }];
   // Its row was written before it is found unreadable, and must not stay.
@@ -326,6 +330,7 @@ function* emptiedWrites(given, [reviewGuarantee, jobGuarantee]) {
   yield move(32, { ...emptied(reviewStart), ...emptied(reviewOutcome), validations: [] });
   yield ['queryReviewAttempts', { machineId }];
   yield move(33, { ...reviewOutcome, validations: ['emptied validation'] });
+  yield ['queryReviewAttempts', { machineId }];
   yield ['markReviewAttemptsLost', { machineId, at: instant(34), reason: 'review restart' }];
   const reviewEnd = { ...emptied(reviewOutcome), validations: [] };
   yield ['releaseReviewAttemptReservation', { attemptId, at: later, evidence: 'process-absent', outcome: reviewEnd }];
@@ -352,6 +357,7 @@ function* emptiedWrites(given, [reviewGuarantee, jobGuarantee]) {
   yield change(43, { ...emptied(jobStart), ...emptied(jobOutcome) });
   yield ['readDelegationJob', { jobId }];
   yield change(44, jobOutcome);
+  yield ['readDelegationJob', { jobId }];
   yield ['markDelegationJobsLost', { machineId, at: instant(45), reason: 'job restart' }];
   const jobEnd = { jobId, at: later, evidence: 'outcome-recorded-late', outcome: emptied(jobOutcome) };
   yield ['releaseDelegationJobReservation', jobEnd];

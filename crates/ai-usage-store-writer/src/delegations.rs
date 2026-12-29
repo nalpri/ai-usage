@@ -7,6 +7,7 @@ use crate::{
         transition,
     },
 };
+pub use ai_usage_domain::review::EvaluationKind;
 use ai_usage_domain::{
     json_output::stringify,
     quota::instant::{instant_ms, instant_text},
@@ -302,13 +303,6 @@ pub fn request_delegation_cancel(writer: &mut StoreWriter, id: &str, at: &str) -
     })
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum EvaluationKind {
-    Acceptance,
-    Verification,
-}
-
 #[derive(Clone, Copy, Deserialize)]
 #[serde(untagged)]
 pub enum Verdict {
@@ -335,10 +329,7 @@ pub fn record_delegation_evaluation(writer: &mut StoreWriter, e: &NewEvaluation)
         let Some(state) = job_state(db, &e.job_id)? else { return Ok(json!({"kind":"job-not-found"})) };
         let ended = matches!(state.as_str(), "cancelled" | "failed" | "finished");
         let automated = e.author == EvaluationAuthor::AutomatedCheck;
-        let kind = match e.kind {
-            EvaluationKind::Acceptance => "acceptance",
-            EvaluationKind::Verification => "verification",
-        };
+        let kind = e.kind.as_str();
         let verdict = match e.verdict {
             Verdict::Acceptance(v) => v.as_str(),
             Verdict::Verification(v) => v.as_str(),

@@ -3,7 +3,7 @@
 use ai_usage_domain::{
     executor::{ExecutorHarness, is_fingerprint},
     quota::instant::{instant_ms, instant_text},
-    review::{AttemptResultKind, AttemptState},
+    review::{AttemptResultKind, AttemptState, ReleaseEvidence},
     text::{is_longer, trimmed},
 };
 use serde_json::{Value, json};
@@ -360,15 +360,7 @@ pub(super) fn valid(v: &mut Value) -> bool {
     releasable::<AttemptState>(v, "attemptId")
         && v["releasedAt"].is_null() == v["releaseEvidence"].is_null()
         && nullable(&v["releaseEvidence"], |e| {
-            one(
-                e,
-                &[
-                    "process-absent",
-                    "outcome-recorded-late",
-                    "operator-declared-ended",
-                    "recorded-before-reservations",
-                ],
-            )
+            word::<ReleaseEvidence>(e) || e == "recorded-before-reservations"
         })
         && v["action"] == "read-only-review"
         && one(&v["acceptance"], &["pending", "accepted", "rejected"])

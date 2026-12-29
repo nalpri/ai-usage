@@ -6,7 +6,7 @@ use crate::reviews::contract::{
     revision, uuid, word,
 };
 use ai_usage_domain::review::{
-    AcceptanceVerdict, EvaluationAuthor, JobRefusal, JobResultKind, JobState, VerificationVerdict,
+    AcceptanceVerdict, EvaluationAuthor, JobRefusal, JobResultKind, JobState, ReleaseEvidence, VerificationVerdict,
 };
 use ai_usage_domain::text::trimmed;
 use serde_json::{Value, json};
@@ -256,12 +256,7 @@ pub(super) fn valid(v: &mut Value) -> bool {
         && (v["state"] == "refused") != v["refusalReason"].is_null()
         && nullable(&v["refusalReason"], word::<JobRefusal>)
         && v["releasedAt"].is_null() == v["releaseEvidence"].is_null()
-        && nullable(&v["releaseEvidence"], |e| {
-            one(
-                e,
-                &["process-absent", "outcome-recorded-late", "operator-declared-ended"],
-            )
-        })
+        && nullable(&v["releaseEvidence"], word::<ReleaseEvidence>)
         && nullable(&v["qualification"], |q| {
             q["schemaVersion"].as_f64() == Some(1.0) && id(&q["qualificationId"])
         })
