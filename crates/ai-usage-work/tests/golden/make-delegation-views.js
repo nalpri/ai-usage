@@ -1,24 +1,23 @@
 /** Synthetic stored rows, proposed evaluations and qualifications for delegation/views.rs.
  * With a seed and count, print fresh cases instead of replacing the fixed answers. */
 import assert from 'node:assert/strict';
-import {
+import path from 'node:path';
+import { at, OTHER_UUID, REQUEST, SCOPE, UUID } from './route-cases.js';
+import { writeVectors } from './vectors.js';
+
+const root = path.resolve(import.meta.dir, '../../../..');
+const reference = (name) => import(path.join(root, 'packages/report-core/src', name));
+const {
   DelegationJobViewBoundError,
   parseDelegationEvaluation,
   parseDelegationEvaluationInput,
   parseDelegationJob,
   projectDelegationJobView,
   summarizeDelegationJobView,
-} from '../../../../packages/report-core/src/delegation-job.ts';
-import {
-  DELEGATION_QUALIFICATION_BOUNDS,
-  parseDelegationQualification,
-} from '../../../../packages/report-core/src/delegation-qualification.ts';
-import {
-  DELEGATION_BOUNDS,
-  DELEGATION_ROUTE_BLOCKERS,
-} from '../../../../packages/report-core/src/delegation-vocabulary.ts';
-import { at, OTHER_UUID, REQUEST, SCOPE, UUID } from './route-cases.js';
-import { writeVectors } from './vectors.js';
+} = await reference('delegation-job.ts');
+const { DELEGATION_QUALIFICATION_BOUNDS, parseDelegationQualification } =
+  await reference('delegation-qualification.ts');
+const { DELEGATION_BOUNDS, DELEGATION_ROUTE_BLOCKERS } = await reference('delegation-vocabulary.ts');
 
 const [, , seed, count] = process.argv;
 const max = DELEGATION_BOUNDS.maxJobViewBytes;
