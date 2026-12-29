@@ -13,6 +13,7 @@ use ai_usage_store::served::ServedRevision;
 use ai_usage_store::source_row::SourceRow;
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::{StoreError, StoreSnapshot};
+use serde_json::Value;
 
 use crate::operation::{Answer, Encoded, Failure};
 use crate::services::Services;
@@ -66,15 +67,29 @@ fn head_of(
             return Ok(None);
         };
         let authority: String = row.get(1)?;
-        let source = SourceRow::parse(
-            row.get(0)?,
-            request.row_id.clone(),
-            &row.get::<_, String>(2)?,
-            &TextOrder::new()?,
-        )?;
-        Ok(rows.next()?.is_none().then_some((authority, source)))
+        let order = TextOrder::new()?;
+        let source = SourceRow::parse(row.get(0)?, request.row_id.clone(), &row.get::<_, String>(2)?, &order)?;
+        let is_told = rows.next()?.is_none() && can_tell_models(&source, &order);
+        Ok(is_told.then_some((authority, source)))
     })?;
     Ok(local_head(snapshot, anchor))
+}
+
+/// The TypeScript application reads the whole anchor of the page first, and refuses one whose models it cannot tell: a name
+/// that is too long, or two that sort as one. Nothing is told of several models without a segment for each.
+fn can_tell_models(row: &SourceRow, order: &TextOrder) -> bool {
+    let list = |name: &str| row.member(name).and_then(Value::as_array);
+    let mut models: Vec<&str> = match list("modelSegments") {
+        Some(segments) => segments
+            .iter()
+            .filter_map(|segment| segment.get("model")?.as_str())
+            .collect(),
+        None if list("models").is_some_and(|models| models.len() > 1) => Vec::new(),
+        None => row.member("model").and_then(Value::as_str).into_iter().collect(),
+    };
+    models.sort_by(|left, right| order.compare(left, right));
+    models.iter().all(|model| model.encode_utf16().count() <= 256)
+        && models.windows(2).all(|pair| order.compare(pair[0], pair[1]).is_lt())
 }
 
 fn local_head(snapshot: &StoreSnapshot, anchor: Option<(String, SourceRow)>) -> Result<Head, Reason> {

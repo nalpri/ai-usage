@@ -25,6 +25,7 @@ use super::Head;
 
 const MAX_PULL_REQUESTS: usize = 16;
 const MAX_OUTPUT: usize = 256 * 1024;
+/// At once. The next one waits for its turn. The TypeScript application starts as many as it is asked for.
 const MAX_LOOKUPS: usize = 4;
 
 pub(crate) struct PullRequests {
@@ -54,7 +55,8 @@ impl PullRequests {
         stopping: &CancellationToken,
     ) -> Result<SessionVcsAvailable, Reason> {
         let unavailable = Reason::ResolverUnavailable;
-        let _turn = self.turns.try_acquire().map_err(|_| unavailable)?;
+        let turn = stopping.run_until_cancelled(self.turns.acquire()).await;
+        let _turn = turn.and_then(Result::ok).ok_or(unavailable)?;
         let program = self.environment.find("gh").ok_or(unavailable)?;
         let limit = MAX_PULL_REQUESTS.to_string();
         let arguments = [
@@ -120,6 +122,10 @@ fn answers(output: &str, repository: &Url, owner_path: &str) -> Option<Vec<VcsPu
     }
     let mut pull_requests = Vec::new();
     for entry in entries {
+        // serde also takes a list, of the values of the members in their order.
+        if !entry.is_object() {
+            return None;
+        }
         let Entry { number, url } = serde_json::from_value(entry).ok()?;
         let url = Url::parse(&url).ok()?;
         if number.get() == 0

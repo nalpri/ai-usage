@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncWriteExt as _, DuplexStream, duplex};
 use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
 use super::{Parts, Store, Told, places};
@@ -35,6 +36,7 @@ struct Fixture {
     told: Told,
     home: TempDir,
     question: String,
+    stopping: CancellationToken,
 }
 
 impl Fixture {
@@ -61,6 +63,7 @@ impl Fixture {
         let golden = golden();
         let store = Store::new(&golden, "local");
         let parts = Parts::default();
+        let stopping = parts.stopping.clone();
         let told = Told::default();
         let mut services = Services::new(
             places(store.path()),
@@ -81,6 +84,7 @@ impl Fixture {
             told,
             home,
             question: golden["question"].to_string(),
+            stopping,
         }
     }
 
@@ -293,7 +297,7 @@ impl axum::serve::Listener for OnePage {
 }
 
 #[tokio::test]
-async fn leaving_the_page_stops_the_group_and_releases_a_turn() {
+async fn leaving_the_page_stops_the_group_and_the_one_that_waits_has_its_turn() {
     let fixture = Fixture::new(FAMILY, PLENTY);
     let mut pages = Vec::new();
     for _ in 0..4 {
@@ -310,11 +314,28 @@ async fn leaving_the_page_stops_the_group_and_releases_a_turn() {
     }
     let descendants = fixture.started(4).await;
     assert_eq!(descendants.len(), 8);
-    fixture.unavailable("resolver-unavailable").await;
+    // A shell reads its script as it goes, so the four that run keep theirs.
+    let next = fixture.home.path().join("next");
+    fs::write(&next, "#!/bin/sh\necho called > \"$HOME/called\"\necho '[]'").unwrap();
+    fs::set_permissions(&next, Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&next, fixture.home.path().join("gh")).unwrap();
+    let mut fifth = Box::pin(fixture.unavailable("not-found"));
+    assert!(timeout(Duration::from_millis(200), &mut fifth).await.is_err());
+    assert!(!fixture.home.path().join("called").exists());
     drop(pages);
     gone(&descendants).await;
-    fs::write(fixture.home.path().join("gh"), "#!/bin/sh\necho '[]'").unwrap();
-    fixture.unavailable("not-found").await;
+    fifth.await;
+}
+
+#[tokio::test]
+async fn a_server_that_stops_ends_the_group() {
+    let fixture = Fixture::new(FAMILY, PLENTY);
+    let stop = async {
+        let descendants = fixture.started(1).await;
+        fixture.stopping.cancel();
+        gone(&descendants).await;
+    };
+    tokio::join!(fixture.unavailable("resolver-unavailable"), stop);
 }
 
 #[tokio::test]
