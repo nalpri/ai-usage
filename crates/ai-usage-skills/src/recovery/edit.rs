@@ -147,20 +147,48 @@ pub(crate) fn edit(directory: &Directory, owner: Uuid, base: &Digest, text: &[u8
 
 /// A failed rename or link may have taken effect. Only the names on disk tell which text was published.
 fn after_failure(directory: &Directory, seen: &mut Seen, error: io::Error) -> io::Error {
-    let restored = recover(directory, &Directory::sync).and_then(|state| {
-        // If a name is already in place, keep the evidence of a possible publication.
-        if state == Recovery::Blocked && directory.entry(MARKDOWN)?.is_none() {
-            rollback(directory, seen)?;
-        }
-        Ok(())
-    });
-    match restored {
+    match finish_own_edit(directory, seen) {
         Ok(()) => error,
         Err(restore) => io::Error::new(
             error.kind(),
             format!("{error}. Restoring SKILL.md also failed: {restore}"),
         ),
     }
+}
+
+/// A journal rename may have succeeded. A different operation may even have taken over the lock.
+fn finish_own_edit(directory: &Directory, previous: &mut Seen) -> io::Result<()> {
+    let record = directory.read(JOURNAL, super::MOST_JOURNAL_BYTES);
+    let Some((journal, identity)) = super::journal_in(&record) else {
+        // A readable replacement belongs to someone else. Leave it and return the displaced file.
+        // An unreadable journal may still be valid. The next reader will try again.
+        if matches!(record, Contents::Whole { .. } | Contents::Longer(_)) && directory.entry(MARKDOWN)?.is_none() {
+            rollback(directory, previous)?;
+        }
+        return Ok(());
+    };
+    if journal.operation != previous.journal.operation
+        || journal.base != previous.journal.base
+        || journal.new != previous.journal.new
+    {
+        return Ok(());
+    }
+    let mut seen = Seen::on_disk(directory, journal, identity);
+    if super::recover_seen(directory, &seen, &Directory::sync)? == Recovery::Ready {
+        return Ok(());
+    }
+    // A save or deletion just before a failed claim leaves only our prepared journal.
+    if seen.journal.phase == Phase::Prepared && seen.temporary == Rest::Missing && directory.entry(CLAIM)?.is_none() {
+        directory.remove_if(JOURNAL, || {
+            Ok(is_unchanged(directory, &seen)
+                && directory.entry(CLAIM)?.is_none()
+                && directory.entry(&seen.journal.temporary())?.is_none())
+        })?;
+    } else if seen.temporary != Rest::Foreign && directory.entry(MARKDOWN)?.is_none() && is_unchanged(directory, &seen)
+    {
+        rollback(directory, &mut seen)?;
+    }
+    Ok(())
 }
 
 /// A writer holding the old file can change it even after the rename. Both readers need its actual digest
@@ -217,9 +245,14 @@ fn rollback(directory: &Directory, seen: &mut Seen) -> io::Result<()> {
     }
     // Even a replaced journal or an oversized claim must not strand the only copy.
     if !directory.publish_if(CLAIM, MARKDOWN, false, || {
-        Ok(directory.entry(CLAIM)?.is_some_and(|stat| Identity::of(&stat) == claim))
+        let record = directory.read(JOURNAL, super::MOST_JOURNAL_BYTES);
+        let still_ours = matches!(record, Contents::Whole { .. } | Contents::Longer(_))
+            && super::journal_in(&record).is_none_or(|(journal, id)| journal == seen.journal && id == seen.identity);
+        Ok(still_ours && directory.entry(CLAIM)?.is_some_and(|stat| Identity::of(&stat) == claim))
     })? {
-        return Err(io::Error::other("skill markdown claim changed during rollback"));
+        return Err(io::Error::other(
+            "skill markdown claim or journal changed during rollback",
+        ));
     }
     directory.sync()?;
     clean(directory, seen)?;
@@ -287,19 +320,12 @@ fn scratch(directory: &Directory, digest: &Digest) -> io::Result<String> {
 
 /// A directory may allow access by name only. The journal and the claim are still reachable.
 pub(super) fn pending_files(directory: &Directory) -> io::Result<Vec<(String, Digest)>> {
-    let entries = match directory.entries() {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
     let prefix = prefix(directory)?;
     let mut files = Vec::new();
-    for entry in entries.take(crate::source::MOST_FILES) {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => break,
-            Err(error) => return Err(error.into()),
-        };
+    for entry in directory.entries()?.take(crate::source::MOST_FILES) {
+        #[cfg(test)]
+        let entry = crate::directory::moment::at_call("list entry", &directory.path).and(entry);
+        let entry = entry?;
         if let Ok(name) = entry.file_name().to_str()
             && let Some(suffix) = name
                 .strip_prefix(&prefix)
@@ -399,6 +425,20 @@ mod tests {
             })
         }
 
+        fn failed_save(&self, hook: impl FnMut(&str, &str) -> Result<(), Errno> + 'static) {
+            let Err(SkillsError::Io(error)) = moment::intercept(hook, || self.save()) else {
+                panic!("expected the original I/O error");
+            };
+            assert_eq!(error.raw_os_error(), Some(Errno::IO.raw_os_error()), "{error}");
+        }
+
+        fn only_text(&self, expected: &[u8]) {
+            assert_eq!(fs::read(self.path.join(MARKDOWN)).unwrap(), expected);
+            assert_eq!(fs::read_dir(&self.path).unwrap().count(), 1);
+            assert_eq!(self.read_again(), expected);
+            assert_eq!(fs::read_dir(&self.path).unwrap().count(), 1);
+        }
+
         fn read_again(&self) -> Vec<u8> {
             // Even a writer killed before signing its lock can now be replaced.
             let now = Clock::from_environment().unwrap().now();
@@ -445,6 +485,161 @@ mod tests {
     }
 
     #[test]
+    fn failure_while_listing_does_not_prevent_restoring_the_claim() {
+        for error in [Errno::MFILE, Errno::IO] {
+            let place = Place::new();
+            let mut failed = false;
+            place.failed_save(move |call, name| {
+                if call == "renamed" && name == CLAIM {
+                    failed = true;
+                    return Err(Errno::IO);
+                }
+                if failed && call == "list" {
+                    return Err(error);
+                }
+                Ok(())
+            });
+            place.only_text(OLD);
+        }
+    }
+
+    #[test]
+    fn failure_while_claiming_after_an_external_save_or_deletion_leaves_no_journal() {
+        for delete in [false, true] {
+            let place = Place::new();
+            let file = place.path.join(MARKDOWN);
+            place.failed_save(move |call, name| {
+                if call == "rename" && name == MARKDOWN {
+                    if delete {
+                        fs::remove_file(&file).unwrap();
+                    } else {
+                        fs::write(&file, THEIRS).unwrap();
+                    }
+                    return Err(Errno::IO);
+                }
+                Ok(())
+            });
+            if delete {
+                assert_eq!(fs::read_dir(&place.path).unwrap().count(), 0);
+                assert_eq!(recover(&place.directory, &Directory::sync).unwrap(), Recovery::Ready);
+            } else {
+                place.only_text(THEIRS);
+            }
+        }
+    }
+
+    fn failure_with_changed_claim(destination: &'static str) {
+        let place = Place::new();
+        let mut open = fs::File::options().write(true).open(place.path.join(MARKDOWN)).unwrap();
+        let path = place.path.clone();
+        place.failed_save(move |call, name| {
+            if call == "renamed" && name.ends_with(destination) && path.join(CLAIM).exists() {
+                open.set_len(0).unwrap();
+                open.write_all(THEIRS).unwrap();
+                return Err(Errno::IO);
+            }
+            Ok(())
+        });
+        place.only_text(THEIRS);
+    }
+
+    #[test]
+    fn failure_while_advancing_the_journal_and_an_open_writer_changes_the_claim() {
+        failure_with_changed_claim(JOURNAL);
+    }
+
+    #[test]
+    fn failure_while_reading_the_journal_leaves_the_claim_for_the_next_reader() {
+        let place = Place::new();
+        let mut failed = false;
+        place.failed_save(move |call, name| {
+            if call == "renamed" && name.ends_with(".tmp") {
+                failed = true;
+                return Err(Errno::IO);
+            }
+            if failed && call == "read" && name == JOURNAL {
+                return Err(Errno::IO);
+            }
+            Ok(())
+        });
+        assert!(!place.path.join(MARKDOWN).exists());
+        assert_eq!(fs::read(place.path.join(CLAIM)).unwrap(), OLD);
+        assert_eq!(place.read_again(), OLD);
+        assert_eq!(fs::read_dir(place.path).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failure_while_publishing_the_temporary_and_an_open_writer_changes_the_claim() {
+        failure_with_changed_claim(".tmp");
+    }
+
+    #[test]
+    fn failure_while_another_writer_holds_the_lock_leaves_its_journal_alone() {
+        let place = Place::new();
+        let other = Journal {
+            base: Digest::of(OLD),
+            new: Digest::of(NEW),
+            operation: Uuid::new_v4().to_string(),
+            phase: Phase::Claimed,
+        };
+        let path = place.path.clone();
+        let line = other.line();
+        let temporary = other.temporary();
+        place.failed_save(move |call, name| {
+            if call == "renamed" && name == CLAIM {
+                fs::write(path.join("other"), &line).unwrap();
+                fs::rename(path.join("other"), path.join(JOURNAL)).unwrap();
+                fs::write(path.join(&temporary), NEW).unwrap();
+                return Err(Errno::IO);
+            }
+            Ok(())
+        });
+        assert!(!place.path.join(MARKDOWN).exists());
+        assert_eq!(fs::read(place.path.join(CLAIM)).unwrap(), OLD);
+        assert_eq!(fs::read_to_string(place.path.join(JOURNAL)).unwrap(), other.line());
+        assert_eq!(fs::read(place.path.join(other.temporary())).unwrap(), NEW);
+        assert_eq!(place.read_again(), OLD);
+    }
+
+    #[test]
+    fn failure_while_the_journal_changes_again_before_the_last_rename() {
+        let place = Place::new();
+        let other = Journal {
+            base: Digest::of(OLD),
+            new: Digest::of(NEW),
+            operation: Uuid::new_v4().to_string(),
+            phase: Phase::Claimed,
+        };
+        let journal = place.path.join(JOURNAL);
+        let replace = move |call: &str, name: &str| {
+            if call == "renamed" && name == CLAIM {
+                fs::write(&journal, THEIRS).unwrap();
+                return Err(Errno::IO);
+            }
+            Ok(())
+        };
+        let journal = place.path.join(JOURNAL);
+        let record = other.line();
+        let take_over = move |_| {
+            if fs::read(&journal).is_ok_and(|bytes| bytes == THEIRS) {
+                fs::write(&journal, &record)?;
+            }
+            Ok(())
+        };
+        let result = moment::intercept(replace, || moment::before_each(take_over, || place.save()));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains(&io::Error::from(Errno::IO).to_string())
+        );
+        assert_eq!(fs::read_to_string(place.path.join(JOURNAL)).unwrap(), other.line());
+        assert_eq!(fs::read(place.path.join(CLAIM)).unwrap(), OLD);
+        assert!(!place.path.join(MARKDOWN).exists());
+        assert_eq!(place.read_again(), OLD);
+    }
+
+    #[test]
     fn a_completed_call_can_still_report_an_io_error() {
         for (call, destination, expected) in [
             ("linked", MARKDOWN, NEW),
@@ -464,14 +659,8 @@ mod tests {
                 }
                 Ok(())
             };
-            let Err(SkillsError::Io(error)) = moment::intercept(fail, || place.save()) else {
-                panic!("expected an I/O error after {call} {destination}");
-            };
-            assert_eq!(error.raw_os_error(), Some(Errno::IO.raw_os_error()));
-            assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), expected, "{destination}");
-            assert_eq!(fs::read_dir(&place.path).unwrap().count(), 1, "{destination}");
-            assert_eq!(place.read_again(), expected);
-            assert_eq!(fs::read_dir(place.path).unwrap().count(), 1, "{destination}");
+            place.failed_save(fail);
+            place.only_text(expected);
         }
     }
 
@@ -657,24 +846,27 @@ mod tests {
     }
 
     #[test]
-    fn only_permission_denied_makes_the_scratch_listing_optional() {
+    fn neither_opening_nor_reading_the_scratch_listing_is_required() {
         let place = Place::new();
-        for error in [Errno::ACCESS, Errno::IO, Errno::MFILE] {
-            let fail = move |call: &str, _: &str| if call == "list" { Err(error) } else { Ok(()) };
-            let (needed, recovered) = moment::intercept(fail, || {
-                (
-                    crate::recovery::is_needed(&place.directory),
-                    recover(&place.directory, &Directory::sync),
-                )
-            });
-            if error == Errno::ACCESS {
-                assert!(!needed.unwrap());
-                assert_eq!(recovered.unwrap(), Recovery::Ready);
-            } else {
-                assert_eq!(needed.unwrap_err().raw_os_error(), Some(error.raw_os_error()));
-                assert_eq!(recovered.unwrap_err().raw_os_error(), Some(error.raw_os_error()));
+        let file = place.path.join(scratch(&place.directory, &Digest::of(OLD)).unwrap());
+        fs::write(&file, OLD).unwrap();
+        for operation in ["list", "list entry"] {
+            for error in [Errno::ACCESS, Errno::IO, Errno::MFILE] {
+                let fail = move |call: &str, _: &str| if call == operation { Err(error) } else { Ok(()) };
+                moment::intercept(fail, || {
+                    assert!(!crate::recovery::is_needed(&place.directory).unwrap());
+                    assert_eq!(recover(&place.directory, &Directory::sync).unwrap(), Recovery::Ready);
+                    assert_eq!(fs::read(&file).unwrap(), OLD);
+                });
             }
         }
+        assert_eq!(
+            moment::refused_after(0, || recover(&place.directory, &Directory::sync)).unwrap(),
+            Recovery::Ready
+        );
+        assert!(file.exists());
+        assert_eq!(place.read_again(), OLD);
+        assert!(!file.exists());
     }
 
     #[test]
@@ -714,6 +906,36 @@ mod tests {
             fs::write(&file, bytes).unwrap();
             discard_pending(&place.directory, owner).unwrap();
             assert_eq!(fs::read(&file).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn legacy_scratch_cleanup_checks_the_phase_owner_and_last_contents() {
+        let place = Place::new();
+        let owner = Uuid::new_v4();
+        let file = place.path.join(pending(&owner.to_string()));
+        fs::write(&file, NEW).unwrap();
+        for (phase, id) in [
+            (Phase::Prepared, owner),
+            (Phase::Claimed, Uuid::new_v4()),
+            (Phase::Claimed, owner),
+        ] {
+            let journal = Journal {
+                phase,
+                operation: id.to_string(),
+                base: Digest::of(OLD),
+                new: Digest::of(NEW),
+            };
+            fs::write(place.path.join(JOURNAL), journal.line()).unwrap();
+            let path = file.clone();
+            let (result, acted) = moment::meanwhile(
+                0,
+                move || fs::write(path, THEIRS).unwrap(),
+                || discard_pending(&place.directory, owner),
+            );
+            result.unwrap();
+            assert_eq!(acted, phase == Phase::Claimed && id == owner);
+            assert_eq!(fs::read(&file).unwrap(), if acted { THEIRS } else { NEW });
         }
     }
 
