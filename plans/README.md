@@ -143,7 +143,7 @@ Linux x64 and nobody here waits for it.
 | C3 | Delegations and the context of a directory on the command line | In progress |
 | C1 | The pull requests of a Session, asked from the web server | Reviewed, draft #389 |
 | C1 | The course of a Session, read from the local histories | In progress |
-| C1 | A Codex Session called whole when a part is missing, a defect of main | In progress |
+| C1 | A Codex Session called whole when a part is missing, a defect of main | Reviewed, draft #393 |
 | C4 | The page of the Skills, through the web server | In progress |
 | C3 | What the pages of Work, routing and delegation read, through the web server | In progress |
 
