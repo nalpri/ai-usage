@@ -228,7 +228,7 @@ async fn a_look_that_is_stopped_leaves_no_git_behind() {
     let (stop, environment, paths) = (CancellationToken::new(), machine.environment(), [first, second]);
     let looking = look_at(&paths, &environment, "machine-one", &clock, &stop);
     let stopping = async {
-        clients::silence(machine.0.path()).await;
+        clients::silence(machine.0.path(), 1).await;
         stop.cancel();
     };
     let (looks, ()) = tokio::join!(looking, stopping);

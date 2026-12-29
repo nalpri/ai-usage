@@ -2,9 +2,10 @@
 
 use ai_usage_domain::json_input;
 use ai_usage_domain::pull_request::{
-    GITHUB, MAX_LINKS, MAX_MESSAGE, PullRequest, PullRequestLink, PullRequestLook, Role, Unseen,
+    GITHUB, MAX_LINKS, MAX_MESSAGE, PullRequest, PullRequestLink, PullRequestLook, Role,
 };
 use ai_usage_domain::text::{cut, trimmed};
+use ai_usage_domain::unseen::Unseen;
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::ProcessError;
 use ai_usage_platform::process::environment::Environment;
@@ -13,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::answers::{DETAIL_QUERY, Detail, FIELDS, View};
 use super::{Gh, SIGNED_OUT, TOKEN, trouble};
+use crate::client_answers::Failure;
 
 /// Looks at these pull requests with a login of `gh`, or with the active one: at each one once, and at no more than the
 /// first [`MAX_LINKS`]. A link that can name none has no look.
@@ -51,10 +53,7 @@ pub async fn look_at(
         let mut look = look(named);
         let seen = match &signed_in {
             Ok(gh) => see(gh, &look.link).await,
-            Err(failure) => Err(Failure {
-                message: format!("not attempted: {}", failure.message),
-                ..failure.clone()
-            }),
+            Err(failure) => Err(failure.passed_on()),
         };
         if cancellation.is_cancelled() {
             return None;
@@ -86,31 +85,6 @@ fn each_once(links: &[(PullRequestLink, Option<Role>)]) -> Vec<(PullRequestLink,
         }
     }
     each
-}
-
-#[derive(Clone)]
-struct Failure {
-    unseen: Unseen,
-    message: String,
-    /// Whether the next ones would meet it too.
-    is_for_all: bool,
-}
-
-impl Failure {
-    fn of_one(unseen: Unseen, message: impl Into<String>) -> Self {
-        Self {
-            unseen,
-            message: message.into(),
-            is_for_all: false,
-        }
-    }
-
-    fn of_all(unseen: Unseen, message: impl Into<String>) -> Self {
-        Self {
-            is_for_all: true,
-            ..Self::of_one(unseen, message)
-        }
-    }
 }
 
 async fn token(gh: &Gh<'_>, login: Option<&str>) -> Result<String, Failure> {
