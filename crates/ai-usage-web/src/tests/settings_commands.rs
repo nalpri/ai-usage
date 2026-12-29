@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use tokio::time::timeout;
 
 use super::campaign::{save, text_of};
-use super::engine::{Engine, SHORT, succeeded};
+use super::engine::{Engine, succeeded};
 use super::{Server, answer_of};
 
 const NAMING: &str = "/api/v1/campaign/setLabelOverride";
@@ -192,10 +192,9 @@ async fn a_change_whose_page_left_is_taken_back() {
 
             if is_early {
                 engine.is_silent.send_replace(false);
-                timeout(SHORT * 2, under_way.wait_for(Option::is_some))
-                    .await
-                    .unwrap_err();
-                assert_eq!(sent(&engine), Vec::<Value>::new(), "{path}");
+                // Whoever would still send it listens to the engine first.
+                timeout(LONGEST, engine.is_left.cancelled()).await.unwrap();
+                assert_eq!(engine.asked(), [], "{path}");
             } else {
                 let mut taken_back = engine.taken_back.subscribe();
                 let taken_back = timeout(LONGEST, taken_back.wait_for(Option::is_some)).await;
