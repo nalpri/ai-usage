@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
 use ai_usage_domain::quota::codex_rollout::RolloutLimits;
 use ai_usage_sources::codex_sessions::limits::{FoundLimits, LimitsPass, LimitsReading};
@@ -226,5 +227,6 @@ fn other_rollouts_are_read_as_the_typescript_application_does() {
         .output()
         .unwrap();
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-    compare(&serde_json::from_slice(&made.stdout).unwrap());
+    // A text that was cut may end in half of a character.
+    compare(&json_input::from_str(std::str::from_utf8(&made.stdout).unwrap()).unwrap());
 }
