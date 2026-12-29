@@ -4,6 +4,7 @@
  *
  * - `bun make-delegation-routes.js` writes `delegation-routes.json`: a sound document of each kind and what is changed of
  *   it, each rule against a route by itself among that, then documents with random values.
+ *   It also writes `delegation-launches.json` for the same choices after reading back the cited qualification.
  * - `bun make-delegation-routes.js <seed> <documents>` prints random ones only.
  *
  * Synthetic data only.
@@ -44,7 +45,7 @@ const load = (file) => import(path.join(root, 'packages/report-core/src', file))
 const [
   { delegationRequestDigest, parseDelegationRequest, parseDelegationSelection },
   { parseDelegationConfig },
-  { decideDelegationLaunch, qualifyDelegation },
+  { decideDelegationLaunch, parseDelegationQualification, qualifyDelegation },
   { buildDelegationPrompt, DELEGATION_OUTPUT_JSON_SCHEMA, parseDelegationWorkerOutput },
   { parseExecutorDeclarations },
   {
@@ -647,19 +648,63 @@ const outputs = [
   ...eachAltered(REVIEW, REVIEW_VALUES).map((review) => JSON.stringify(review)),
 ];
 
+const launch = async ({ cited, fresh, now, request, selection }) =>
+  decideDelegationLaunch({
+    cited,
+    fresh: await qualify(fresh),
+    now,
+    requestDigest: await delegationRequestDigest(parseDelegationRequest(request).request),
+    selection: parseDelegationSelection(selection).selection,
+  });
+
+// Store the actual snapshot, so each reader has to validate it before the launch decision.
+async function storedLaunches() {
+  const stored = await Promise.all(
+    decisions.map(async (d) => ({
+      ...d,
+      cited: d.cited === null ? null : await qualify(d.cited),
+    })),
+  );
+  const first = stored[0];
+  const { cited } = first;
+  const change = (fields) => ({ ...first, cited: { ...cited, ...fields } });
+  const negative = '-000001-01-01T00:00:00.000Z';
+  const earlier = '-000002-01-01T00:00:00.000Z';
+  const expiry = [
+    change({ validUntil: '+275760-09-13T00:00:00.000Z' }),
+    change({ validUntil: negative }),
+    { ...change({ validUntil: negative }), now: earlier },
+    { ...change({ validUntil: earlier }), now: negative },
+    { ...first, now: cited.validUntil },
+    { ...first, now: new Date(Date.parse(cited.validUntil) + 1).toISOString() },
+  ];
+  stored.push(
+    change({ purpose: 'simulation' }),
+    change({ qualificationId: OTHER_UUID }),
+    change({ request: { ...cited.request, digest: '0'.repeat(64) } }),
+    change({ versions: { ...cited.versions, policyRevision: '0'.repeat(16) } }),
+    change({ scope: null }),
+    change({ scope: { ...cited.scope, baseSha: '0'.repeat(40) } }),
+    change({ scope: { ...cited.scope, headSha: '0'.repeat(40) } }),
+    // A changed list alone breaks the snapshot. A consistent change leaves a readable but unoffered choice.
+    change({ admissibleRouteIds: ['other'] }),
+    change({ admissibleRouteIds: ['other'], routes: [{ ...cited.routes[0], routeId: 'other' }] }),
+  );
+  const { DELEGATION_REFUSAL_REASONS } = await load('delegation-vocabulary.ts');
+  for (const failure of DELEGATION_REFUSAL_REASONS) {
+    const checkout = { failure, message: `Fresh refusal: ${failure}` };
+    stored.push({ ...first, fresh: { ...first.fresh, checkout } });
+  }
+  const readStored = (d) => launch({ ...d, cited: parseDelegationQualification(d.cited) });
+  await writeVectors({ expiry, stored }, { expiry: readStored, stored: readStored }, 'delegation-launches.json');
+}
+
 const read = {
   declaration: (entry) => {
     const { declarations, issues } = parseExecutorDeclarations({ executors: [entry] }, { defaultMachineId: MACHINE });
     return { declarations, issues };
   },
-  decision: async ({ cited, fresh, now, request, selection }) =>
-    decideDelegationLaunch({
-      cited: cited === null ? null : await qualify(cited),
-      fresh: await qualify(fresh),
-      now,
-      requestDigest: await delegationRequestDigest(parseDelegationRequest(request).request),
-      selection: parseDelegationSelection(selection).selection,
-    }),
+  decision: async (d) => launch({ ...d, cited: d.cited === null ? null : await qualify(d.cited) }),
   evaluation: ({ altered, asked, target, ...rest }) => {
     const candidates = qualifyReviewCandidates({ ...known(rest), target });
     const request = {
@@ -711,3 +756,6 @@ for (let made = 0; made < Number(count); made += 1) {
   documents.routing.push(random() < 0.5 ? randomRouting() : { ...randomRouting(), ...soundlyKnown() });
 }
 await writeVectors(documents, read, seed === undefined ? 'delegation-routes.json' : undefined);
+if (seed === undefined) {
+  await storedLaunches();
+}
