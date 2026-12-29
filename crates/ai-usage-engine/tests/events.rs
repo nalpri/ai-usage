@@ -7,7 +7,7 @@ mod story;
 mod support;
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -168,13 +168,15 @@ async fn an_engine_waits_for_its_last_events() {
 async fn a_second_signal_ends_an_engine_that_waits_for_its_log() {
     let machine = machine();
     let mut engine = machine.serve().await;
+    let lease = machine.path("store/usage.sqlite.engine.lock");
+    assert!(lease.exists());
     machine.ran(SourceId::CodexUsageLimits).await;
-    // The engine may still be writing. It removes its lock when it finishes.
+    // The engine may still be writing, or not have begun to. It removes its lock when it finishes.
     let lock = machine.path("logs/wide-events.lock");
     until(&machine, &mut engine, || {
         let mut file = match std::fs::File::create_new(&lock) {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return false,
+            Err(error) if matches!(error.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) => return false,
             Err(error) => panic!("cannot take the log lock: {error}"),
         };
         writeln!(file, "{}\n0", std::process::id()).unwrap();
@@ -186,10 +188,9 @@ async fn a_second_signal_ends_an_engine_that_waits_for_its_log() {
         .complete(&Execution::new(Command::Publish, 5), &CancellationToken::new())
         .await;
     assert!(publish.is_ok());
-    let rendezvous = machine.paths().rendezvous;
     engine.signal(Signal::TERM);
-    // What the engine takes away at its very end.
-    until(&machine, &mut engine, || !rendezvous.exists()).await;
+    // It gives its lease back when all else is done, and then waits for its log alone.
+    until(&machine, &mut engine, || !lease.exists()).await;
     let since = Instant::now();
     tokio::time::sleep(Duration::from_millis(100)).await;
     engine.signal(Signal::TERM);
