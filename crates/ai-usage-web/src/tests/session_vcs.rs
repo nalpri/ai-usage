@@ -267,8 +267,8 @@ async fn the_deadline_stops_the_whole_group() {
     tokio::time::pause();
     let (began, asked) = (Instant::now(), tokio::time::Instant::now());
     let ((status, body), descendants) = tokio::join!(fixture.answer(&fixture.question), fixture.started(1));
-    assert!(asked.elapsed() >= DEADLINE);
-    // Nobody waited for a program to end by itself.
+    // The deadline is all that was waited for: the group gets no time after it, and nobody waited for it to end by itself.
+    assert!((DEADLINE..DEADLINE + PATIENCE).contains(&asked.elapsed()));
     assert!(began.elapsed() < PATIENCE);
     tokio::time::resume();
     let expected = &golden()["timedOut"];
