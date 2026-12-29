@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use rusqlite::Connection;
 use serde_json::Value;
 
 use super::work_threads::{self, check_each};
@@ -36,7 +37,8 @@ fn endless_store() -> Store {
 #[tokio::test]
 async fn open_work_that_nobody_waits_for_is_given_up() {
     let store = endless_store();
-    let server = Server::start_with(store.path(), reader("http://127.0.0.1:1/", || 0), 10 * LONG_ENOUGH).await;
+    let path = store.path();
+    let server = Server::start_with(path.clone(), reader("http://127.0.0.1:1/", || 0), 10 * LONG_ENOUGH).await;
     let server = server.keeping(store);
     let ask = || server.post(ATTENTION, "{}").timeout(Duration::from_millis(500)).send();
     let asked_and_left = async {
@@ -53,6 +55,13 @@ async fn open_work_that_nobody_waits_for_is_given_up() {
         }
     };
     tokio::time::timeout(LONG_ENOUGH, asked_and_left).await.unwrap();
+    // One of the four is enough for the other reads. This lock is only given once none of them reads any more.
+    let all_ended = tokio::task::spawn_blocking(move || {
+        let connection = Connection::open(path).unwrap();
+        connection.busy_timeout(LONG_ENOUGH).unwrap();
+        connection.execute_batch("BEGIN EXCLUSIVE; ROLLBACK")
+    });
+    all_ended.await.unwrap().unwrap();
 }
 
 #[tokio::test]
