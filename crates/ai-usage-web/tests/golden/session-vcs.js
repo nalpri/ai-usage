@@ -37,6 +37,7 @@ const cases = {
   'missing url': [{ number: 9 }],
   'missing number': [{ url: pr(9).url }],
   'wrong entry': [null],
+  'list entry': [[9, pr(9).url]],
   'no output': '',
   'null output': null,
   'escaped field': [{ ...pr(9), constructor: 0 }],
@@ -158,6 +159,28 @@ const main = async () => {
   );
   await writeFile(file('gh'), '#!/bin/sh\necho "[]"\n');
   const update = (expression) => `UPDATE served_report_rows SET source_row_json = ${expression}`;
+  const used = JSON.parse(original);
+  const nothing = { costApprox: 0, costKnown: true, tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 };
+  /** Segments of these models. The first one has all of the usage. */
+  const segmentsOf = (...models) => {
+    const segments = models.map((model, index) => {
+      const { costApprox, costKnown, tokCr, tokCw, tokIn, tokOut } = index === 0 ? used : nothing;
+      return { costApprox, costKnown, model, tokCr, tokCw, tokIn, tokOut };
+    });
+    const text = JSON.stringify(segments);
+    return update(`json_set(source_row_json, '$.model', '${models[0]}', '$.modelSegments', json('${text}'))`);
+  };
+  const long = 'm'.repeat(257);
+  // Whoever has these models is asked about.
+  for (const [name, change] of Object.entries({
+    'longest model': update(`json_set(source_row_json, '$.model', '${long.slice(1)}')`),
+    'long model among several': update(
+      `json_set(source_row_json, '$.model', '${long}', '$.models', json('["${long}","o3"]'))`,
+    ),
+    'segments out of order': segmentsOf('o3', 'gpt-5'),
+  })) {
+    await record(name, { change, stdout: '[]' });
+  }
   for (const [name, change] of Object.entries({
     portable: "UPDATE served_report_rows SET source_authority = 'portable-opaque'",
     'other machine': update("json_set(source_row_json, '$.source.machineId', 'machine-b')"),
@@ -168,6 +191,9 @@ const main = async () => {
     'no branch': update("json_set(source_row_json, '$.source.vcs.branches', json('[]'))"),
     unsupported: update("replace(source_row_json, 'github.com', 'gitlab.com')"),
     'malformed context': update("json_set(source_row_json, '$.source.vcs.extra', 1)"),
+    'long model': update(`json_set(source_row_json, '$.model', '${long}')`),
+    'long model of a segment': segmentsOf('o3', long),
+    'models that sort as one': segmentsOf('caf\u00e9', 'cafe\u0301'),
     'missing local machine': 'DELETE FROM usage_local_machine',
   })) {
     await record(name, { change });
