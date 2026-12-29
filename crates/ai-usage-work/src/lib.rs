@@ -3,4 +3,7 @@
 //!
 //! The engine alone starts, stops and records a worker.
 
+pub mod delegation;
+pub mod issues;
+pub mod routing;
 pub mod threads;

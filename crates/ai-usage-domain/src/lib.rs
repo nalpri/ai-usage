@@ -8,6 +8,7 @@
 
 pub mod campaigns;
 pub mod checkout;
+pub mod delegation;
 pub mod desktop_session;
 pub mod executor;
 pub mod instant;
