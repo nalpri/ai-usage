@@ -95,22 +95,35 @@ pub(super) async fn start(
         .ok()
         .is_none_or(|id| id.to_string() != spec.launch_session_id)
     {
-        return Err(LaunchError::SpawnFailed);
+        return Err(LaunchError::InvalidSession);
     }
     let limits = spec.limits;
-    let version = common::probe(&mut command, "--version", 256 * 1024, limits.request).await?;
-    let version = common::version(trimmed(&version))?;
-    let help = common::probe(&mut command, "--help", 256 * 1024, limits.request).await?;
+    let version = common::probe(&mut command, "--version", 256 * 1024, limits.request)
+        .await
+        .map_err(|reason| LaunchError::Probe {
+            flag: "--version",
+            reason,
+        })?;
+    let version = common::version(trimmed(&version)).ok_or(LaunchError::ClaudeVersion)?;
+    let help = common::probe(&mut command, "--help", 256 * 1024, limits.request)
+        .await
+        .map_err(|reason| LaunchError::Probe { flag: "--help", reason })?;
     let flags: std::collections::HashSet<_> = common::flags(&help).collect();
-    if !REQUIRED.iter().all(|flag| flags.contains(flag)) {
-        return Err(LaunchError::CliUnqualified);
-    }
+    let mut required = REQUIRED.to_vec();
     for (flag, value) in [("--model", &spec.model), ("--effort", &spec.effort)] {
-        if let Some(value) = value
-            && (!flags.contains(flag) || value.starts_with('-'))
-        {
-            return Err(LaunchError::CliUnqualified);
+        if let Some(value) = value {
+            if value.starts_with('-') {
+                return Err(LaunchError::InvalidOptions);
+            }
+            required.push(flag);
         }
+    }
+    required.retain(|flag| !flags.contains(flag));
+    if !required.is_empty() {
+        return Err(LaunchError::MissingFlags {
+            version: version.to_owned(),
+            flags: required,
+        });
     }
     let prepared = prepare_scope(&spec.checkout, env, spec.revision.as_ref(), limits.patch).await?;
     let guarantee = json!({
@@ -131,13 +144,13 @@ pub(super) async fn start(
     let cancellation = stop.clone();
     let task = tokio::spawn(async move {
         let mut state = Stream {
-            events,
+            events: &events,
             session: None,
             result: None,
             deadline: Instant::now() + limits.timeout,
             stop: cancellation.clone(),
         };
-        let end = process.run(&input, limits, &cancellation, &mut state).await;
+        let end = process.run(&input, limits, &cancellation, &mut state, &events).await;
         state.finish(end, limits)
     });
     Ok(Launch {
@@ -151,17 +164,14 @@ pub(super) async fn start(
     })
 }
 
-struct Stream<E> {
-    events: E,
+struct Stream<'a, E> {
+    events: &'a E,
     session: Option<String>,
     result: Option<Value>,
     deadline: Instant,
     stop: CancellationToken,
 }
-impl<E: Events> Lines for Stream<E> {
-    async fn heartbeat(&self) {
-        self.events.record(Event::Heartbeat).await;
-    }
+impl<E: Events> Lines for Stream<'_, E> {
     async fn line(&mut self, text: &str) {
         let text = trimmed(text);
         if text.is_empty() {
@@ -200,7 +210,7 @@ fn count(value: &Value) -> Option<u64> {
     format!("{n:.0}").parse().ok()
 }
 
-impl<E> Stream<E> {
+impl<E> Stream<'_, E> {
     fn finish(self, end: End, limits: Limits) -> Outcome {
         let result = self.result.as_ref().unwrap_or(&Value::Null);
         let exit = end.exit_code.map_or_else(|| "null".to_owned(), |code| code.to_string());
@@ -216,17 +226,12 @@ impl<E> Stream<E> {
             Some(Stop::Shutdown) => Some("terminated by the engine".into()),
             None if self.result.is_none() => Some(format!("exit {exit} without a result message")),
             None if result["is_error"] == true => {
-                // Subtype is untrusted. Only known protocol constants may enter diagnostics.
-                let suffix = match result["subtype"].as_str() {
-                    Some(
-                        name @ ("error_max_turns"
-                        | "error_during_execution"
-                        | "error_max_budget_usd"
-                        | "error_max_structured_output_retries"
-                        | "success"),
-                    ) => format!(" ({name})"),
-                    _ => String::new(),
-                };
+                // Only the protocol subtype is part of the reason. Never append result or errors.
+                let suffix = result["subtype"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" ({})", ai_usage_domain::text::cut(s, 256)))
+                    .unwrap_or_default();
                 Some(format!("the harness reported an error result{suffix}"))
             }
             None if end.exit_code != Some(0) => Some(format!("exit {exit} after a result")),

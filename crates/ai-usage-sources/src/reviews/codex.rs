@@ -8,7 +8,7 @@ use ai_usage_platform::{
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
-use tokio::time::{Instant, interval_at, sleep_until, timeout};
+use tokio::time::{Instant, interval_at, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -16,7 +16,6 @@ use super::{
     milliseconds, prepare_scope,
 };
 use crate::quota::account_scope;
-use LaunchError::CliUnqualified as Unqualified;
 
 const DISABLED: [&str; 10] = [
     "apps",
@@ -88,10 +87,11 @@ impl Server {
     }
 
     fn parse(&mut self, line: &[u8]) -> Result<Value, LaunchError> {
-        let text = std::str::from_utf8(line).map_err(|_| Unqualified)?;
-        let message: Value = from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).map_err(|_| Unqualified)?;
+        let text = std::str::from_utf8(line).map_err(|_| LaunchError::AppServer)?;
+        let message: Value =
+            from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).map_err(|_| LaunchError::AppServer)?;
         if !message.is_object() {
-            return Err(Unqualified);
+            return Err(LaunchError::AppServer);
         }
         if message["method"].is_string()
             && let Some(id) = message.get("id")
@@ -103,14 +103,13 @@ impl Server {
         Ok(message)
     }
 
-    async fn next(&mut self) -> Result<Value, LaunchError> {
-        let line = self
-            .process
+    async fn next(&mut self) -> Result<Option<Value>, LaunchError> {
+        self.process
             .next_line()
             .await
-            .map_err(|_| Unqualified)?
-            .ok_or(Unqualified)?;
-        self.parse(&line)
+            .map_err(|_| LaunchError::AppServer)?
+            .map(|line| self.parse(&line))
+            .transpose()
     }
 
     async fn ask(&mut self, method: &str, params: Value) -> Result<Value, LaunchError> {
@@ -122,10 +121,11 @@ impl Server {
         loop {
             let mut message = tokio::time::timeout_at(request.deadline, self.next())
                 .await
-                .map_err(|_| Unqualified)??;
+                .map_err(|_| LaunchError::AppServer)??
+                .ok_or(LaunchError::AppServer)?;
             if request.matches(&message, &self.process) {
                 if message.get("error").is_some() {
-                    return Err(Unqualified);
+                    return Err(LaunchError::AppServer);
                 }
                 return Ok(message["result"].take());
             }
@@ -153,7 +153,10 @@ impl Server {
         .await?;
         self.process.send(r#"{"method":"initialized"}"#);
         let answer = self.ask("account/read", json!({"refreshToken":false})).await?;
-        let account = &answer["account"];
+        let account = answer
+            .get("account")
+            .filter(|v| v.is_null() || v.is_object())
+            .ok_or(LaunchError::AppServer)?;
         if account["type"] != "chatgpt" {
             return Err(LaunchError::IdentityChanged);
         }
@@ -179,27 +182,27 @@ impl Server {
             "developerInstructions": INSTRUCTIONS,
         });
         let started = self.ask("thread/start", thread).await?;
-        let id = started["thread"]["id"].as_str().ok_or(Unqualified)?;
+        let id = started["thread"]["id"].as_str().ok_or(LaunchError::ThreadIdentity)?;
         if started["model"] != model
             || started["modelProvider"] != "openai"
             || started["approvalPolicy"] != "never"
             || started["sandbox"]["type"] != "readOnly"
             || started["sandbox"]["networkAccess"] != false
-            || spec.effort.as_ref().is_some_and(|e| started["reasoningEffort"] != *e)
         {
-            return Err(Unqualified);
+            return Err(LaunchError::Policy);
+        }
+        if spec.effort.as_ref().is_some_and(|e| started["reasoningEffort"] != *e) {
+            return Err(LaunchError::Effort);
         }
         let mcp = self
             .ask("mcpServerStatus/list", json!({"threadId":id,"limit":100}))
             .await?;
         if !mcp["data"].as_array().is_some_and(Vec::is_empty) || mcp.get("nextCursor") != Some(&Value::Null) {
-            return Err(Unqualified);
+            return Err(LaunchError::McpActive);
         }
-        if !timeout(self.limits.request, events.record(Event::Init(id.to_owned())))
-            .await
-            .unwrap_or(false)
-        {
-            return Err(Unqualified);
+        // This is the engine's writer, not a request to the client. The launch token still cancels it.
+        if !events.record(Event::Init(id.to_owned())).await {
+            return Err(LaunchError::RecordFailed);
         }
         capacity::check(&quota, model, clock)?;
         Ok(id.to_owned())
@@ -207,12 +210,20 @@ impl Server {
 }
 
 fn thread_config(config: &Value, effort: Option<&str>) -> Result<Value, LaunchError> {
-    if !(config["model_provider"].is_null() || config["model_provider"] == "openai")
-        || !DISABLED.iter().all(|feature| config["features"][*feature] == false)
-        || config["web_search"] != "disabled"
-        || config["project_doc_max_bytes"].as_f64() != Some(0.0)
-    {
-        return Err(Unqualified);
+    if !config.is_object() {
+        return Err(LaunchError::Config);
+    }
+    if !(config["model_provider"].is_null() || config["model_provider"] == "openai") {
+        return Err(LaunchError::Provider);
+    }
+    if !DISABLED.iter().all(|feature| config["features"][*feature] == false) {
+        return Err(LaunchError::Capabilities);
+    }
+    if config["web_search"] != "disabled" {
+        return Err(LaunchError::WebSearch);
+    }
+    if config["project_doc_max_bytes"].as_f64() != Some(0.0) {
+        return Err(LaunchError::ProjectInstructions);
     }
     let mut result = json!({});
     if let Some(effort) = effort {
@@ -220,7 +231,7 @@ fn thread_config(config: &Value, effort: Option<&str>) -> Result<Value, LaunchEr
     }
     if let Some(servers) = config["mcp_servers"].as_object() {
         if servers.len() > 64 {
-            return Err(Unqualified);
+            return Err(LaunchError::McpLimit);
         }
         for name in servers.keys() {
             if !(1..=128).contains(&name.len())
@@ -228,7 +239,7 @@ fn thread_config(config: &Value, effort: Option<&str>) -> Result<Value, LaunchEr
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             {
-                return Err(Unqualified);
+                return Err(LaunchError::McpIdentifier);
             }
             result[format!("mcp_servers.{name}.enabled")] = json!(false);
         }
@@ -244,19 +255,34 @@ pub(super) async fn start(
     pin: &str,
     clock: &Clock,
 ) -> Result<Launch, LaunchError> {
-    let model = spec.model.as_deref().filter(|s| !s.is_empty()).ok_or(Unqualified)?;
+    let model = spec
+        .model
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or(LaunchError::ModelRequired)?;
     refuse_project_config(&spec.checkout)?;
     let mut command = common::command(env, true)?;
     let limits = spec.limits;
-    let version = common::probe(&mut command, "--version", 4096, limits.request).await?;
-    let version = common::version(version.strip_prefix("codex-cli ").ok_or(Unqualified)?)?;
+    let version = common::probe(&mut command, "--version", 4096, limits.request)
+        .await
+        .map_err(|error| {
+            if matches!(error, super::ProbeFailure::Exit(_)) {
+                LaunchError::CodexVersion
+            } else {
+                LaunchError::VersionProcess
+            }
+        })?;
+    let version = version
+        .strip_prefix("codex-cli ")
+        .and_then(common::version)
+        .ok_or(LaunchError::CodexVersion)?;
     let prepared = prepare_scope(&spec.checkout, env, spec.revision.as_ref(), limits.patch).await?;
     let prompt = format!("{PREFIX}\n\n{}", prepared.prompt(spec.session_title.as_deref()));
     refuse_project_config(&spec.checkout)?;
     command.directory = Some(spec.checkout.clone());
     command.arguments = arguments();
-    let process = InteractiveProcess::start(&command, limits.output_bytes).map_err(|_| LaunchError::SpawnFailed)?;
-    let pid = process.pid().ok_or(LaunchError::SpawnFailed)?;
+    let process = InteractiveProcess::start(&command, limits.output_bytes).map_err(|_| LaunchError::AppServer)?;
+    let pid = process.pid().ok_or(LaunchError::AppServer)?;
     let mut server = Server { process, limits, id: 0 };
     let session = match server.qualify(spec, pin, model, clock, &events).await {
         Ok(id) => id,
@@ -454,14 +480,13 @@ impl State {
                 }
                 message = server.next() => message,
             };
-            let Ok(message) = message else {
-                return if interrupt.is_some() {
-                    STOP_LOST
-                } else if self.turn.is_none() {
-                    START_LOST
-                } else {
-                    CONTACT_LOST
-                };
+            let message = match message {
+                Ok(Some(message)) => message,
+                _ if interrupt.is_some() => return STOP_LOST,
+                // On close, the app-server's closed handler settles before turn/start's rejection.
+                Ok(None) => return CONTACT_LOST,
+                Err(_) if self.turn.is_none() => return START_LOST,
+                Err(_) => return CONTACT_LOST,
             };
             if let Some(method) = message["method"].as_str() {
                 if let Some(end) = self.notification(method, &message["params"]) {

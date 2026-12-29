@@ -6,7 +6,7 @@ use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeSet, path::Path};
 
-use super::git::{Git, SMALL, empty_tree, object_id};
+use super::git::{Git, Reviewed, SMALL, empty_tree, object_id};
 use super::{Base, FrozenRevision, ScopeError, printable};
 
 #[derive(Clone, Copy)]
@@ -74,22 +74,23 @@ pub async fn prepare_scope(
             || !object_id(&frozen.base_sha)
             || frozen.head_sha.len() != frozen.base_sha.len()
         {
-            return Err(ScopeError::GitFailed);
+            return Err(ScopeError::InvalidPair);
         }
         frozen.head_sha.clone()
     } else {
-        git.resolve("HEAD").await?
+        git.head().await?
     };
-    let prefix = git.text(&["rev-parse", "--show-prefix"], 8192).await?;
-    let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
-    if !prefix.is_empty()
-        && (!printable(prefix, 4096)
-            || !prefix.ends_with('/')
-            || prefix.split_terminator('/').any(|p| matches!(p, "" | "." | "..")))
-    {
-        return Err(ScopeError::GitFailed);
+    let answer = git.scope_read("rev-parse", &["--show-prefix"], 8192).await?;
+    if answer.exit_code != 0 {
+        return Err(ScopeError::Prefix);
     }
-    let commit = git.text(&["cat-file", "commit", &head_sha], SMALL).await?;
+    let prefix = answer.output;
+    let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+    let answer = git.scope_read("cat-file", &["commit", &head_sha], SMALL).await?;
+    if answer.exit_code != 0 {
+        return Err(ScopeError::Commit(head_sha));
+    }
+    let commit = answer.output;
     let (header, message) = commit.split_once("\n\n").unwrap_or((&commit, ""));
     let parents: Vec<_> = header
         .lines()
@@ -103,11 +104,13 @@ pub async fn prepare_scope(
         .filter(|s| printable(s, 256));
     let first = parents.first().copied().unwrap_or_else(|| empty_tree(&head_sha));
     if !object_id(first) || first.len() != head_sha.len() {
-        return Err(ScopeError::GitFailed);
+        return Err(ScopeError::Parent(head_sha));
     }
     let (base, base_sha) = match revision {
         Some(frozen) if frozen.base == Base::RangeBase => (Base::RangeBase, frozen.base_sha.clone()),
-        Some(frozen) if frozen.base_sha != first => return Err(ScopeError::GitFailed),
+        Some(frozen) if frozen.base_sha != first => {
+            return Err(ScopeError::WrongBase(frozen.base_sha.clone(), head_sha));
+        }
         _ => (
             if parents.is_empty() {
                 Base::EmptyTree
@@ -117,8 +120,12 @@ pub async fn prepare_scope(
             first.to_owned(),
         ),
     };
+    let reviewed = if base == Base::RangeBase {
+        Reviewed::Range(base_sha.clone(), head_sha.clone())
+    } else {
+        Reviewed::Commit(head_sha.clone())
+    };
     let args = [
-        "diff-tree",
         "-r",
         "-p",
         "-M",
@@ -135,19 +142,42 @@ pub async fn prepare_scope(
         &base_sha,
         &head_sha,
     ];
-    let patch = match git.text(&args, limits.read_bytes).await {
-        Err(ScopeError::GitFailed) if missing_objects(&git, &base_sha, &head_sha).await => {
-            return Err(ScopeError::BlobNotLocal);
-        }
-        result => result?,
-    };
-    if patch.contains('\0') {
-        return Err(ScopeError::NotText);
+    let answer = git
+        .scope_read("diff-tree", &args, limits.read_bytes)
+        .await
+        .map_err(|error| {
+            if matches!(error, ScopeError::OutputLimit(..)) {
+                ScopeError::TooLarge(reviewed.clone(), limits.read_bytes)
+            } else {
+                error
+            }
+        })?;
+    if answer.exit_code != 0 {
+        let count = missing_objects(&git, &base_sha, &head_sha).await;
+        return Err(if count > 0 {
+            ScopeError::BlobNotLocal { reviewed, count }
+        } else {
+            ScopeError::Compare(base_sha, head_sha)
+        });
     }
-    let bounded = bound(&patch, limits)?;
+    let patch = answer.output;
+    if patch.contains('\0') {
+        return Err(ScopeError::Nul(reviewed));
+    }
+    let bounded = bound(&patch, limits, &reviewed)?;
     let working_tree_dirty = git.dirty().await?;
-    if revision.is_none() && git.resolve("HEAD").await? != head_sha {
-        return Err(ScopeError::Moved);
+    if revision.is_none() {
+        let after = git.head().await?;
+        if after != head_sha {
+            return Err(ScopeError::Moved(head_sha, after));
+        }
+    }
+    if !prefix.is_empty()
+        && (!printable(prefix, 4096)
+            || !prefix.ends_with('/')
+            || prefix.split_terminator('/').any(|p| matches!(p, "" | "." | "..")))
+    {
+        return Err(ScopeError::Contract(reviewed));
     }
     let scope = Scope {
         base,
@@ -173,8 +203,8 @@ pub async fn prepare_scope(
     })
 }
 
-async fn missing_objects(git: &Git<'_>, base: &str, head: &str) -> bool {
-    let Ok(raw) = git
+async fn missing_objects(git: &Git<'_>, base: &str, head: &str) -> usize {
+    let Some(raw) = git
         .text(
             &[
                 "diff-tree",
@@ -190,7 +220,7 @@ async fn missing_objects(git: &Git<'_>, base: &str, head: &str) -> bool {
         )
         .await
     else {
-        return false;
+        return 0;
     };
     let mut blobs = BTreeSet::new();
     for id in raw
@@ -207,12 +237,12 @@ async fn missing_objects(git: &Git<'_>, base: &str, head: &str) -> bool {
     }
     let mut args = vec!["rev-list", "--objects", "--missing=print", "--no-walk"];
     if blobs.is_empty() {
-        return false;
+        return 0;
     }
     args.extend(blobs);
     git.text(&args, SMALL)
         .await
-        .is_ok_and(|s| s.lines().any(|l| l.starts_with('?')))
+        .map_or(0, |s| s.lines().filter(|l| l.starts_with('?')).count())
 }
 
 // Git quotes paths with C escapes. Decode the bytes before deciding whether a path can be displayed.
@@ -284,7 +314,7 @@ struct Bounded {
     lines: usize,
     bytes: usize,
 }
-fn bound(patch: &str, limits: PatchLimits) -> Result<Bounded, ScopeError> {
+fn bound(patch: &str, limits: PatchLimits, reviewed: &Reviewed) -> Result<Bounded, ScopeError> {
     let mut result = Bounded::default();
     let mut textual = false;
     let mut lines = patch.split_inclusive('\n').peekable();
@@ -363,16 +393,16 @@ fn bound(patch: &str, limits: PatchLimits) -> Result<Bounded, ScopeError> {
         };
         if printable(&file.path, 1024) && file.previous_path.as_ref().is_none_or(|p| printable(p, 1024)) {
             if matches!(file.status, "renamed" | "copied") != file.previous_path.is_some() {
-                return Err(ScopeError::GitFailed);
+                return Err(ScopeError::Contract(reviewed.clone()));
             }
             result.files.push(file);
         }
     }
     if result.count == 0 {
-        return Err(ScopeError::Empty);
+        return Err(ScopeError::Empty(reviewed.clone()));
     }
     if !textual {
-        return Err(ScopeError::BinaryOnly);
+        return Err(ScopeError::BinaryOnly(reviewed.clone()));
     }
     Ok(result)
 }

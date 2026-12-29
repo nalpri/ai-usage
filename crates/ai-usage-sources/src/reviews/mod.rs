@@ -16,7 +16,7 @@ mod tests;
 pub use checkout::{
     Base, Checkout, CheckoutFacts, Fact, FrozenRevision, Revision, checkout_facts, freeze, resolve_checkout,
 };
-pub use git::ScopeError;
+pub use git::{Reviewed, ScopeError};
 pub use scan::{ProcessScan, find_processes};
 pub use scope::{File, PatchLimits, Prepared, Scope, prepare_scope};
 
@@ -86,28 +86,170 @@ pub trait Events: Send + Sync + 'static {
     fn record(&self, event: Event) -> impl Future<Output = bool> + Send;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LaunchError {
-    #[error("the executable must be an absolute path or a name on PATH")]
-    ExecutableInvalid,
-    #[error("the executable is unavailable")]
-    ExecutableMissing,
+    #[error("AI_USAGE_CLAUDE_EXECUTABLE must be an absolute path or a bare command name; got \"{0}\"")]
+    ExecutableInvalid(String),
+    #[error("{0} was not found on the allow-listed PATH")]
+    ExecutableMissing(String),
+    #[error("the launch session id must be a lowercase UUID")]
+    InvalidSession,
+    #[error("claude {flag} {reason}; the CLI cannot be qualified")]
+    Probe { flag: &'static str, reason: ProbeFailure },
+    #[error("claude --version did not answer a version number")]
+    ClaudeVersion,
+    #[error("claude {version} does not offer {}; a read-only review needs every one of them", flags.join(", "))]
+    MissingFlags { version: String, flags: Vec<&'static str> },
     #[error("the installed client could not be qualified for a read-only review")]
-    CliUnqualified,
-    #[error("the review scope is unavailable: {0}")]
+    InvalidOptions,
+    #[error("Codex review requires the selected model")]
+    ModelRequired,
+    #[error("Codex version could not be qualified")]
+    CodexVersion,
+    #[error("Codex effective config could not be read")]
+    Config,
+    #[error("Codex uses an unsupported model provider")]
+    Provider,
+    #[error("Codex did not confirm every external capability disabled")]
+    Capabilities,
+    #[error("Codex web search is not disabled")]
+    WebSearch,
+    #[error("Codex did not confirm project instruction files disabled")]
+    ProjectInstructions,
+    #[error("Codex MCP configuration exceeds the qualification bound")]
+    McpLimit,
+    #[error("Codex MCP configuration contains an unsupported identifier")]
+    McpIdentifier,
+    #[error("Codex did not return a native thread identity")]
+    ThreadIdentity,
+    #[error("Codex did not confirm the selected model and read-only policy")]
+    Policy,
+    #[error("Codex did not confirm the selected reasoning effort")]
+    Effort,
+    #[error("Codex still exposes an MCP server; external-tool isolation could not be qualified")]
+    McpActive,
+    #[error("CodexAppServerError")]
+    AppServer,
+    #[error("BoundedProcessError")]
+    VersionProcess,
+    #[error("Error")]
+    RecordFailed,
+    #[error(transparent)]
     ScopeUnavailable(#[from] ScopeError),
-    #[error("the review could not be started")]
-    SpawnFailed,
-    #[error("the Codex ChatGPT account differs from the qualified route")]
+    #[error("claude could not be started in the checkout: {0}")]
+    SpawnFailed(SpawnFailure),
+    #[error("Codex ChatGPT account differs from the qualified route; qualify again")]
     IdentityChanged,
-    #[error("Codex included capacity without credits could not be established")]
-    CapacityUnavailable,
-    #[error("the checkout carries .codex/config.toml")]
+    #[error(
+        "Codex credits are enabled or unknown. This CLI exposes no per-turn no-credit guarantee; review was not generated. No account setting was changed."
+    )]
+    Credits,
+    #[error(
+        "Codex included usage is denied, unknown, stale or not attributable to the selected model ({0}); review was not generated; no credits or retry used"
+    )]
+    CapacityUnavailable(CapacityReason),
+    #[error(
+        "the checkout carries .codex/config.toml, which Codex would load beneath the read-only overrides; remove or rename it before reviewing with Codex"
+    )]
     ProjectConfigPresent,
     #[error("launch was cancelled before generation")]
     Cancelled,
     #[error("the process supervisor stopped unexpectedly")]
     SupervisorLost,
+}
+
+/// Only the OS code enters a stored reason. There is no message or argument vector here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnFailure(Option<rustix::io::Errno>);
+impl std::fmt::Display for SpawnFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use rustix::io::Errno;
+        f.write_str("Error")?;
+        let code = match self.0 {
+            Some(Errno::NOENT) => "ENOENT",
+            Some(Errno::ACCESS) => "EACCES",
+            Some(Errno::PERM) => "EPERM",
+            Some(Errno::NOEXEC) => "ENOEXEC",
+            Some(Errno::NOTDIR) => "ENOTDIR",
+            Some(Errno::LOOP) => "ELOOP",
+            Some(Errno::NAMETOOLONG) => "ENAMETOOLONG",
+            Some(Errno::AGAIN) => "EAGAIN",
+            Some(Errno::NOMEM) => "ENOMEM",
+            Some(Errno::TXTBSY) => "ETXTBSY",
+            Some(Errno::MFILE) => "EMFILE",
+            Some(Errno::NFILE) => "ENFILE",
+            Some(Errno::TOOBIG) => "E2BIG",
+            Some(Errno::IO) => "EIO",
+            Some(Errno::INVAL) => "EINVAL",
+            _ => return Ok(()),
+        };
+        write!(f, " {code}")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProbeFailure {
+    #[error("unavailable")]
+    Unavailable,
+    #[error("timed-out")]
+    TimedOut,
+    #[error("output-limit")]
+    OutputLimit,
+    #[error("failed")]
+    Failed,
+    #[error("exited {0}")]
+    Exit(i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CapacityReason {
+    #[error("included-usage")]
+    IncludedUsage,
+    #[error("unknown-alias")]
+    UnknownAlias,
+    #[error("unknown-capacity")]
+    UnknownCapacity,
+    #[error("denied")]
+    Denied,
+}
+
+impl LaunchError {
+    /// The reason stored by the engine, including its harness-specific prefix.
+    pub fn failure_reason(&self) -> String {
+        let kind = match self {
+            Self::ScopeUnavailable(_) => "scope-unavailable",
+            Self::IdentityChanged => "identity-changed",
+            Self::Credits | Self::CapacityUnavailable(_) => "capacity-unavailable",
+            Self::ProjectConfigPresent => "project-config-present",
+            Self::ModelRequired
+            | Self::CodexVersion
+            | Self::Config
+            | Self::Provider
+            | Self::Capabilities
+            | Self::WebSearch
+            | Self::ProjectInstructions
+            | Self::McpLimit
+            | Self::McpIdentifier
+            | Self::ThreadIdentity
+            | Self::Policy
+            | Self::Effort
+            | Self::McpActive => "cli-unqualified",
+            Self::ExecutableInvalid(_)
+            | Self::ExecutableMissing(_)
+            | Self::InvalidSession
+            | Self::Probe { .. }
+            | Self::ClaudeVersion
+            | Self::MissingFlags { .. }
+            | Self::InvalidOptions
+            | Self::AppServer
+            | Self::VersionProcess
+            | Self::RecordFailed
+            | Self::SpawnFailed(_)
+            | Self::Cancelled
+            | Self::SupervisorLost => "executor-unavailable",
+        };
+        format!("{kind}: {self}")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -148,6 +290,8 @@ pub struct Turn {
     pub stop_confirmed: bool,
 }
 
+/// Owns the client. Dropping this handle or its outcome future kills the client's process group.
+/// The launch token controls the entire review. Keep it independent of the HTTP request.
 pub struct Launch {
     pub pid: u32,
     pub args: Vec<String>,
@@ -173,6 +317,8 @@ impl Drop for Launch {
     }
 }
 
+/// The cancellation token covers startup and the whole run. Never use an HTTP request token.
+/// Keep the returned handle until settlement. Dropping it kills the client.
 pub async fn launch(
     spec: &Spec,
     harness: Harness<'_>,
@@ -181,7 +327,7 @@ pub async fn launch(
     cancellation: &CancellationToken,
 ) -> Result<Launch, LaunchError> {
     if spec.limits.heartbeat.is_zero() || spec.limits.turns == 0 {
-        return Err(LaunchError::CliUnqualified);
+        return Err(LaunchError::InvalidOptions);
     }
     let stop = cancellation.child_token();
     let start = async {
