@@ -241,7 +241,8 @@ impl Lines<'_> {
 /// What JavaScript makes of a text that is no whole date. The last one of a file may be cut, and in a line that was cut a
 /// count, a cost or a model may stand in its place. A year or a month is in UTC. In another text the numbers are a day of
 /// `zone`: its month, day and year, or its year first when the first one is no day. What is missing is a one, which for the
-/// year is 2001. Words may only stand before the numbers. Names of months, times, offsets and parentheses are not read.
+/// year is 2001. Words may only stand before the numbers. JavaScript also reads times, offsets, names of months, years with
+/// a sign and comments in parentheses there. This takes a text with one of them for no date.
 fn loose_date(text: &str, zone: &TimeZone) -> Option<i64> {
     static NUMBERS: LazyLock<Regex> = LazyLock::new(|| {
         // What may follow a number. Any character from `A` on is one of a word.
@@ -250,30 +251,33 @@ fn loose_date(text: &str, zone: &TimeZone) -> Option<i64> {
             r"^(?:[^(\d]*[^(\dA-\u{{10ffff}}])?(\d+){marks}(?:(\d+){marks}(?:(\d+){marks})?)?$"
         ))
     });
-    let rest = match text.len() {
-        4 => "-01-01",
-        7 => "-01",
-        _ => "",
+    static YEAR_OR_MONTH: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?i)^[+-]\d{6}(?:[^\d]|$)|(?:^|[^a-z])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)")
+    });
+    let whole = |rest| instant_ms(&format!("{text}{rest}"));
+    if let Some(at) = whole("-01-01").or_else(|| whole("-01")) {
+        return Some(at);
+    }
+    if YEAR_OR_MONTH.is_match(text) {
+        return None;
+    }
+    let found = NUMBERS.captures(text)?;
+    let number = |place| found.get(place).map_or(Some(1), |number| number.as_str().parse().ok());
+    let (first, second, third): (i64, i64, i64) = (number(1)?, number(2)?, number(3)?);
+    let (year, month, day) = if (1..=31).contains(&first) {
+        (third, first, second)
+    } else {
+        (first, second, third)
     };
-    instant_ms(&format!("{text}{rest}")).or_else(|| {
-        let found = NUMBERS.captures(text)?;
-        let number = |place| found.get(place).map_or(Some(1), |number| number.as_str().parse().ok());
-        let (first, second, third): (i64, i64, i64) = (number(1)?, number(2)?, number(3)?);
-        let (year, month, day) = if (1..=31).contains(&first) {
-            (third, first, second)
-        } else {
-            (first, second, third)
-        };
-        let year = match year {
-            0..=49 => 2000 + year,
-            50..=99 => 1900 + year,
-            _ => year,
-        };
-        // The one of a zone ends in 9999, and every calendar repeats itself after 400 years.
-        let repeated = (year - 9600).max(0) / 400;
-        let day = format!("{:04}-{month:02}-{day:02}T00:00", year - repeated * 400);
-        instant_ms_in(&day, zone)?.checked_add(repeated.checked_mul(146_097 * 86_400_000)?)
-    })
+    let year = match year {
+        0..=49 => 2000 + year,
+        50..=99 => 1900 + year,
+        _ => year,
+    };
+    // The one of a zone ends in 9999, and every calendar repeats itself after 400 years.
+    let repeated = (year - 9600).max(0) / 400;
+    let day = format!("{:04}-{month:02}-{day:02}T00:00", year - repeated * 400);
+    instant_ms_in(&day, zone)?.checked_add(repeated.checked_mul(146_097 * 86_400_000)?)
 }
 
 /// Two exports that tell of one request say the same of it here. Whoever changes this makes every record of the store one
@@ -365,4 +369,26 @@ pub(super) fn merged<'a>(files: impl IntoIterator<Item = &'a [Arc<Turn>]>) -> Ve
         .collect();
     turns.sort_by_key(|turn| turn.source.at);
     turns
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All of them are dates for JavaScript. The kept homes hold what is one here as well.
+    #[test]
+    fn some_dates_of_javascript_are_none() {
+        for text in [
+            "Mar 5",
+            "5 March 2026",
+            "nova-2",
+            "5Z",
+            "1/2/2026 8:30",
+            "-038564,1/7",
+            "1(2",
+            "(1)2",
+        ] {
+            assert_eq!(loose_date(text, &TimeZone::UTC), None, "{text}");
+        }
+    }
 }
