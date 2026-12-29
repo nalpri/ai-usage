@@ -72,7 +72,8 @@ const batch = (harnessKey, observations, changes = {}) => ({
   observations,
 });
 
-// SQLite writes its own literals. The two tables are the entire input of the reader.
+// SQLite writes its own literals. The two tables are the entire input of the reader, and `damage` is done to them on
+// both sides: Bun would read the bytes of a damaged text as another one.
 const inserts = (db, table, order) => {
   const columns = db
     .query(`PRAGMA table_info(${table})`)
@@ -81,6 +82,17 @@ const inserts = (db, table, order) => {
   const rows = db.query(`SELECT ${columns.join(',')} FROM ${table} ORDER BY ${order}`).values();
   return rows.map((row) => `INSERT INTO ${table} VALUES(${row.join(',')});`).join('\n');
 };
+
+/** The bytes of no character. A use counts all the same, for the text is still one. */
+const DAMAGED_TEXTS = [
+  'project_path',
+  'resolved_path',
+  'session_id',
+  'observation_key',
+  'skill_name',
+  'first_observed_at',
+  'last_observed_at',
+].map((column) => `UPDATE skill_observations SET ${column}=CAST(x'2FFF' AS TEXT)||id`);
 
 const plans = [];
 const examples = [];
@@ -93,13 +105,14 @@ const record = async (batches, queries, facts, damage = '') => {
   }
   const db = new Database(dbPath);
   try {
-    if (damage) {
-      db.exec(damage);
-    }
     const sql = [
       inserts(db, 'skill_observations', 'id'),
       inserts(db, 'skill_observation_collection_state', 'machine_id, harness_key'),
+      damage,
     ].join('\n');
+    if (damage) {
+      db.exec(damage);
+    }
     const answers = [];
     for (const options of queries) {
       const query = { ...limits, ...options };
@@ -190,39 +203,76 @@ const fixed = async () => {
     [local, { ...local, harnessKey: 'codex' }],
     { ...inventory, targets: [] },
   );
+  // One loss at a time, for another one would hide it. The first home has none, and only an offer.
+  const others = [batch('codex', []), batch('opencode', [])];
+  for (const [observations, changes, damage] of [
+    [[observation('claude', 'alpha', 'exposed')]],
+    [[], { invocation: { rejected: 1, truncated: false } }],
+    [[], { exposure: { rejected: 0, truncated: true } }],
+    // Nobody can show such a name, and it was used.
+    [[observation('claude', 'a\nb', 'declared')]],
+    [[], {}, 'UPDATE skill_observation_collection_state SET invocation_rejected=0.5'],
+    [[], {}, 'UPDATE skill_observation_collection_state SET invocation_rejected=9e999'],
+    [[], {}, "UPDATE skill_observation_collection_state SET invocation_rejected='none', exposure_rejected=x'00'"],
+    ...DAMAGED_TEXTS.map((statement) => [[observation('claude', 'alpha', 'declared', '/a')], {}, statement]),
+  ]) {
+    await record([batch('claude', observations, changes), ...others], [local], inventory, damage);
+  }
 };
 
-const randomHome = async () => {
-  const names = ['alpha', 'Alpha', 'é', 'é', '🖥', '\ue000', 'quote"', 'bad\u007fkey', 'unknown', 'one', 'two'];
+const NAMES = ['alpha', 'Alpha', 'é', 'é', '🖥', '\ue000', 'quote"', 'unknown', 'one', 'two'];
+const PATHS = [null, '/a/projet', '/a/pro', '/é', ...Array.from({ length: 12 }, (_, index) => `/a/pro/${index}`)];
+const earlier = '2026-02-01T09:59:59.999Z';
+/** One home in two lost nothing, for only such a one shows that a Skill was never used. */
+const randomHome = async (index) => {
+  const isWhole = index % 2 === 0;
+  // Few names have many paths each.
+  const names = some(NAMES).slice(0, 1 + below(NAMES.length));
+  if (!isWhole && below(3) === 0) {
+    names.push('bad\u007fkey');
+  }
   const keys = [...producers, 'new', 'New', 'cursor'];
-  const rows = Array.from({ length: below(45) }, () =>
-    observation(
-      pick(keys),
-      pick(names),
-      pick(tiers),
-      pick([null, '/a/projet', '/a/pro/x', '/a/pro', '/é']),
-      pick([now, later]),
-    ),
+  // In some of these homes, Skills are only offered.
+  const seen = isWhole && below(2) === 0 ? ['exposed'] : tiers;
+  const rows = Array.from({ length: names.length === 0 ? 0 : below(isWhole ? 15 : 45) }, () =>
+    observation(pick(keys), pick(names), pick(seen), pick(PATHS), pick([now, later])),
   );
-  const passes = some(producers).map((key) =>
-    batch(key, [], { [pick(['invocation', 'exposure'])]: { rejected: below(2), truncated: below(5) === 0 } }),
-  );
+  const passes = (isWhole ? producers : producers.filter(() => below(6) > 0)).map((key) => {
+    const lost = { [pick(['invocation', 'exposure'])]: { rejected: below(2), truncated: below(2) === 0 } };
+    return {
+      ...batch(key, [], isWhole || below(3) > 0 ? {} : lost),
+      importedAt: new Date(isWhole ? now : pick([earlier, now, now, now, later])),
+      machineId: isWhole || below(6) > 0 ? 'one' : 'two',
+    };
+  });
   passes.push({ machineId: pick(['one', 'one', 'two']), importedAt: new Date(now), observations: rows });
   const targets = ['t', 'u'].map((id) => ({ id, enabled: below(3) > 0 }));
   const facts = {
     ...inventory,
     targets,
-    skills: some(names).map((name) => skill(name, below(3) > 0, pick(['valid', 'invalid', 'warning']))),
-    projectSkillNames: some(names),
-    unmanagedEntryNames: some(names),
+    skills: (isWhole ? NAMES : some(NAMES)).map((name) =>
+      skill(name, below(4) > 0, pick(['valid', 'valid', 'warning', 'invalid'])),
+    ),
+    projectSkillNames: some(NAMES),
+    unmanagedEntryNames: some(NAMES),
     projections: targets.flatMap(({ id }) =>
-      some(names).map((skillName) => ({ skillName, targetId: id, state: pick(['linked', 'missing']) })),
+      NAMES.map((skillName) => ({ skillName, targetId: id, state: below(4) > 0 ? 'linked' : 'missing' })),
     ),
   };
+  const aFifth = `WHERE id % 5 = ${below(5)}`;
+  const damage = pick([
+    '',
+    '',
+    ...DAMAGED_TEXTS.map((statement) => `${statement} ${aFifth}`),
+    `UPDATE skill_observations SET observed_at='some day' ${aFifth}`,
+    `UPDATE skill_observations SET skill_name=' ' ${aFifth}`,
+    'UPDATE skill_observation_collection_state SET exposure_rejected=0.5',
+  ]);
   await record(
     passes,
     [
       {},
+      local,
       {
         ...local,
         maximumSkills: below(9),
@@ -234,6 +284,7 @@ const randomHome = async () => {
       },
     ],
     facts,
+    isWhole ? '' : damage,
   );
 };
 
@@ -246,7 +297,7 @@ try {
     );
   } else {
     for (let index = 0; index < Number(homes); index++) {
-      await randomHome();
+      await randomHome(index);
     }
   }
   const text = `[\n${examples.map((example) => JSON.stringify(example)).join(',\n')}\n]\n`;

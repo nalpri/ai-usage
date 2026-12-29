@@ -1,5 +1,6 @@
 //! Read invocations first. A single catalogue can otherwise crowd out months of use.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 
 use ai_usage_domain::instant::Instant;
@@ -13,9 +14,10 @@ use rusqlite::{Connection, Row, params_from_iter};
 use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::served::{optional_number, optional_text, text};
 use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
 
-pub const MAX_ROWS: usize = 50_000;
+const MAX_ROWS: usize = 50_000;
 const MAX_PRODUCERS: usize = 64;
 /// Includes the time the client can keep the answer.
 const PROOF_MS: i64 = 5 * 60 * 1000;
@@ -253,26 +255,31 @@ fn boolean(row: &Row<'_>, name: &str) -> rusqlite::Result<Option<bool>> {
     })
 }
 
+/// A text, and an empty one in place of anything else. No producer and no date is empty, and the other columns that are read
+/// so are passed on as they are.
+fn text_or_empty(row: &Row<'_>, name: &str) -> String {
+    text(row, name).map(Cow::into_owned).unwrap_or_default()
+}
+
 fn decode(row: &Row<'_>, tier: Tier, at: &str, zone: &TimeZone) -> Option<Stored> {
-    let text = |name: &str| row.get_ref(name).ok()?.as_str().ok();
-    let harness_key = bounded_name(text("harness_key")?)?;
+    let harness_key = bounded_name(&text(row, "harness_key").ok()?)?;
     let sighting = Sighting {
-        session_id: text("session_id")?,
+        session_id: &text(row, "session_id").ok()?,
         tier,
-        key: text("observation_key")?,
-        skill: text("skill_name")?,
+        key: &text(row, "observation_key").ok()?,
+        skill: &text(row, "skill_name").ok()?,
         at: instant(at, zone)?,
-        project_path: row.get_ref("project_path").ok()?.as_str_or_null().ok()?,
-        resolved_path: row.get_ref("resolved_path").ok()?.as_str_or_null().ok()?,
+        project_path: optional_text(row, "project_path").ok()?.as_deref(),
+        resolved_path: optional_text(row, "resolved_path").ok()?.as_deref(),
         has_arguments: boolean(row, "args_present").ok()?,
         has_succeeded: boolean(row, "success").ok()?,
     }
     .observation()?;
     Some(Stored {
-        first_observed_at: row.get("first_observed_at").ok()?,
+        first_observed_at: text_or_empty(row, "first_observed_at"),
         id: row.get("id").ok()?,
-        last_observed_at: row.get("last_observed_at").ok()?,
-        machine_id: row.get("machine_id").ok()?,
+        last_observed_at: text_or_empty(row, "last_observed_at"),
+        machine_id: text_or_empty(row, "machine_id"),
         observation: Observation { harness_key, sighting },
     })
 }
@@ -303,15 +310,15 @@ impl Read {
         for _ in 0..limit {
             let Some(row) = rows.next()? else { return Ok(false) };
             if query.expected_producer_harness_keys.is_none()
-                && let Ok(key) = row.get::<_, String>("harness_key")
+                && let key = text_or_empty(row, "harness_key")
                 && PRODUCERS.contains(&key.as_str())
             {
-                self.pairs.insert((row.get("machine_id").unwrap_or_default(), key));
+                self.pairs.insert((text_or_empty(row, "machine_id"), key));
             }
             let tier = row.get_ref("tier")?.as_str().ok().and_then(|key| {
                 Tier::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(key)).ok()
             });
-            let at = row.get::<_, String>("observed_at").unwrap_or_default();
+            let at = text_or_empty(row, "observed_at");
             if let Some(stored) = tier.and_then(|tier| decode(row, tier, &at, zone)) {
                 self.rows.push((at, stored));
             } else {
@@ -321,6 +328,12 @@ impl Read {
         // Even a zero budget asks whether there was anything left to read.
         Ok(rows.next()?.is_some())
     }
+}
+
+/// A damaged count takes nothing else down. What is no number is not more than none, as in JavaScript.
+fn is_incomplete(row: &Row<'_>, truncated: &str, rejected: &str) -> bool {
+    let is_truncated = row.get_ref(truncated).is_ok_and(|value| value == ValueRef::Integer(1));
+    is_truncated || matches!(optional_number(row, rejected), Ok(Some(count)) if count > 0.0)
 }
 
 fn collection(
@@ -343,24 +356,21 @@ fn collection(
     let mut missing = !producers.disabled.is_empty();
     for _ in 0..limit {
         let Some(row) = rows.next()? else { break };
-        let key: String = row.get("harness_key")?;
+        let key = text_or_empty(row, "harness_key");
         if !PRODUCERS.contains(&key.as_str()) {
             continue;
         }
-        if row.get::<_, i64>("exposure_truncated")? == 1 || row.get::<_, i64>("exposure_rejected")? > 0 {
+        if is_incomplete(row, "exposure_truncated", "exposure_rejected") {
             exposure.insert(key.clone());
         }
-        if row.get::<_, i64>("invocation_truncated")? == 1 || row.get::<_, i64>("invocation_rejected")? > 0 {
+        if is_incomplete(row, "invocation_truncated", "invocation_rejected") {
             invocation.insert(key.clone());
         }
         let current = producers.minimum.as_ref().is_none_or(|minimum| {
-            row.get::<_, String>("collected_at")
-                .ok()
-                .and_then(|at| instant(&at, zone))
-                .is_some_and(|at| at.to_string() >= *minimum)
+            instant(&text_or_empty(row, "collected_at"), zone).is_some_and(|at| at.to_string() >= *minimum)
         });
         if current && !producers.disabled.contains(key.as_str()) {
-            usable.insert((row.get("machine_id")?, key));
+            usable.insert((text_or_empty(row, "machine_id"), key));
         } else {
             missing = true;
         }
