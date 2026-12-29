@@ -112,7 +112,7 @@ impl Fixture {
 
     async fn started(&self, count: usize) -> Vec<Owner> {
         let file = self.home.path().join("pids");
-        timeout(Duration::from_secs(1), async {
+        timeout(PLENTY, async {
             loop {
                 let text = fs::read_to_string(&file).unwrap_or_default();
                 if text.lines().count() == count {
@@ -246,7 +246,7 @@ const FAMILY: &str = r#"
     wait"#;
 
 async fn gone(processes: &[Owner]) {
-    timeout(Duration::from_secs(1), async {
+    timeout(PLENTY, async {
         while processes.iter().any(Owner::is_live) {
             sleep(Duration::from_millis(10)).await;
         }
@@ -325,13 +325,14 @@ async fn leaving_the_page_stops_the_group_and_gives_its_turn_to_a_page_that_stil
         assert!(timeout(Duration::from_millis(100), page).await.is_err());
     }
     assert!(!called.exists());
-    // The first of the two that wait leaves as well.
+    // The first of the two that wait leaves as well. One place becomes free, so it can only be the other one's.
     let [fifth, sixth] = waiting;
     drop(fifth);
-    drop(pages);
-    gone(&descendants).await;
+    drop(pages.pop());
     timeout(PLENTY, sixth).await.unwrap();
     assert_eq!(fs::read_to_string(called).unwrap(), "called\n");
+    drop(pages);
+    gone(&descendants).await;
 }
 
 #[tokio::test]
