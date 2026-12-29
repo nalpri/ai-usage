@@ -1,7 +1,7 @@
 //! Claude Code with all settings sources excluded, a fixed tool list and the prompt on stdin.
 
 use ai_usage_domain::{json_input::from_str, text::trimmed};
-use ai_usage_platform::process::environment::Environment;
+use ai_usage_platform::process::{ProcessCommand, environment::Environment};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
@@ -53,14 +53,14 @@ fn managed(paths: Option<&[PathBuf]>) -> bool {
         .any(|name| std::path::Path::new(directory).join(name).exists())
 }
 
-fn arguments(spec: &Spec) -> Vec<String> {
+pub(super) fn arguments(marker: &str, model: Option<&str>, effort: Option<&str>, turns: u32) -> Vec<String> {
     let mut args = vec![
         "-p",
         "--output-format",
         "stream-json",
         "--verbose",
         "--session-id",
-        &spec.launch_session_id,
+        marker,
         "--setting-sources",
         "",
         "--safe-mode",
@@ -71,15 +71,50 @@ fn arguments(spec: &Spec) -> Vec<String> {
     args.extend(TOOLS);
     args.push("--disallowedTools");
     args.extend(DENIED);
-    let turns = spec.limits.turns.to_string();
+    let turns = turns.to_string();
     args.extend(["--max-turns", &turns]);
-    if let Some(model) = &spec.model {
+    if let Some(model) = model {
         args.extend(["--model", model]);
     }
-    if let Some(effort) = &spec.effort {
+    if let Some(effort) = effort {
         args.extend(["--effort", effort]);
     }
     args.into_iter().map(str::to_owned).collect()
+}
+
+pub(super) async fn qualify(
+    command: &mut ProcessCommand,
+    model: Option<&str>,
+    effort: Option<&str>,
+    limits: Limits,
+) -> Result<String, LaunchError> {
+    let version = common::probe(command, "--version", 256 * 1024, limits.request)
+        .await
+        .map_err(|reason| LaunchError::Probe {
+            flag: "--version",
+            reason,
+        })?;
+    let version = common::version(trimmed(&version)).ok_or(LaunchError::ClaudeVersion)?;
+    let help = common::probe(command, "--help", 256 * 1024, limits.request)
+        .await
+        .map_err(|reason| LaunchError::Probe { flag: "--help", reason })?;
+    let mut required = REQUIRED.to_vec();
+    for (flag, value) in [("--model", model), ("--effort", effort)] {
+        if let Some(value) = value {
+            if value.starts_with('-') {
+                return Err(LaunchError::InvalidOptions);
+            }
+            required.push(flag);
+        }
+    }
+    let required = common::missing(&help, &required);
+    if !required.is_empty() {
+        return Err(LaunchError::MissingFlags {
+            version: version.to_owned(),
+            flags: required,
+        });
+    }
+    Ok(version.to_owned())
 }
 
 pub(super) async fn start(
@@ -90,40 +125,12 @@ pub(super) async fn start(
     paths: Option<&[PathBuf]>,
 ) -> Result<Launch, LaunchError> {
     let mut command = common::command(env, false)?;
-    if uuid::Uuid::parse_str(&spec.launch_session_id)
-        .ok()
-        .is_none_or(|id| id.to_string() != spec.launch_session_id)
-    {
+    if !common::valid_marker(&spec.launch_session_id) {
         return Err(LaunchError::InvalidSession);
     }
     let limits = spec.limits;
-    let version = common::probe(&mut command, "--version", 256 * 1024, limits.request)
-        .await
-        .map_err(|reason| LaunchError::Probe {
-            flag: "--version",
-            reason,
-        })?;
-    let version = common::version(trimmed(&version)).ok_or(LaunchError::ClaudeVersion)?;
-    let help = common::probe(&mut command, "--help", 256 * 1024, limits.request)
-        .await
-        .map_err(|reason| LaunchError::Probe { flag: "--help", reason })?;
-    let flags: std::collections::HashSet<_> = common::flags(&help).collect();
-    let mut required = REQUIRED.to_vec();
-    for (flag, value) in [("--model", &spec.model), ("--effort", &spec.effort)] {
-        if let Some(value) = value {
-            if value.starts_with('-') {
-                return Err(LaunchError::InvalidOptions);
-            }
-            required.push(flag);
-        }
-    }
-    required.retain(|flag| !flags.contains(flag));
-    if !required.is_empty() {
-        return Err(LaunchError::MissingFlags {
-            version: version.to_owned(),
-            flags: required,
-        });
-    }
+    let (model, effort) = (spec.model.as_deref(), spec.effort.as_deref());
+    let version = qualify(&mut command, model, effort, limits).await?;
     let prepared = prepare_scope(&spec.checkout, env, spec.revision.as_ref(), limits.patch).await?;
     let guarantee = json!({
         "cliVersion": version,
@@ -136,7 +143,7 @@ pub(super) async fn start(
     });
     let prompt = prepared.prompt(spec.session_title.as_deref());
     command.directory = Some(spec.checkout.clone());
-    command.arguments = arguments(spec);
+    command.arguments = arguments(&spec.launch_session_id, model, effort, limits.turns);
     let process = Process::start(&command)?;
     let pid = process.pid;
     let input = prompt.clone();
@@ -144,11 +151,10 @@ pub(super) async fn start(
     let task = tokio::spawn(async move {
         let mut state = Stream {
             events: &events,
-            session: None,
-            result: None,
+            messages: Messages::default(),
         };
         let end = process.run(&input, limits, &cancellation, &mut state, &events).await;
-        state.finish(end, limits)
+        state.messages.finish(end, limits)
     });
     Ok(Launch {
         pid,
@@ -163,8 +169,7 @@ pub(super) async fn start(
 
 struct Stream<'a, E> {
     events: &'a E,
-    session: Option<String>,
-    result: Option<Value>,
+    messages: Messages,
 }
 impl<E: Events> Lines for Stream<'_, E> {
     async fn line(&mut self, text: &str) {
@@ -175,6 +180,21 @@ impl<E: Events> Lines for Stream<'_, E> {
         let Ok(message) = from_str::<Value>(text) else {
             return;
         };
+        if let Some(id) = self.messages.accept(message) {
+            let _recorded = self.events.record(Event::Init(id)).await;
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Messages {
+    pub(super) session: Option<String>,
+    pub(super) result: Option<Value>,
+}
+
+impl Messages {
+    /// Only the first init is announced. A result can supply a missing identity.
+    pub(super) fn accept(&mut self, message: Value) -> Option<String> {
         let session = message["session_id"]
             .as_str()
             .filter(|s| printable(s, 512) && !trimmed(s).is_empty());
@@ -182,8 +202,7 @@ impl<E: Events> Lines for Stream<'_, E> {
             Some("system") if message["subtype"] == "init" && self.session.is_none() => {
                 if let Some(id) = session {
                     self.session = Some(id.to_owned());
-                    let record = self.events.record(Event::Init(id.to_owned()));
-                    let _recorded = record.await;
+                    return Some(id.to_owned());
                 }
             }
             Some("result") => {
@@ -194,10 +213,11 @@ impl<E: Events> Lines for Stream<'_, E> {
             }
             _ => {}
         }
+        None
     }
 }
 
-fn count(value: &Value) -> Option<u64> {
+pub(super) fn count(value: &Value) -> Option<u64> {
     let n = value.as_f64()?;
     if n.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&n) {
         return None;
@@ -205,20 +225,12 @@ fn count(value: &Value) -> Option<u64> {
     format!("{n:.0}").parse().ok()
 }
 
-impl<E> Stream<'_, E> {
-    fn finish(self, end: End, limits: Limits) -> Outcome {
+impl Messages {
+    pub(super) fn failure(&self, end: End, limits: Limits) -> Option<String> {
         let result = self.result.as_ref().unwrap_or(&Value::Null);
         let exit = end.exit_code.map_or_else(|| "null".to_owned(), |code| code.to_string());
-        let failure_reason = match end.stop {
-            Some(Stop::Deadline) => Some(format!(
-                "timed out after {} s; the process was terminated",
-                (limits.timeout.as_millis() + 500) / 1000
-            )),
-            Some(Stop::Overflow) => Some(format!(
-                "stdout exceeded {} bytes; the process was terminated",
-                limits.output_bytes
-            )),
-            Some(Stop::Shutdown) => Some("terminated by the engine".into()),
+        match end.stop {
+            Some(stop) => Some(stop.description(limits)),
             None if self.result.is_none() => Some(format!("exit {exit} without a result message")),
             None if result["is_error"] == true => {
                 // Only the protocol subtype is part of the reason. Never append result or errors.
@@ -231,7 +243,12 @@ impl<E> Stream<'_, E> {
             }
             None if end.exit_code != Some(0) => Some(format!("exit {exit} after a result")),
             None => None,
-        };
+        }
+    }
+
+    fn finish(self, end: End, limits: Limits) -> Outcome {
+        let result = self.result.as_ref().unwrap_or(&Value::Null);
+        let failure_reason = self.failure(end, limits);
         let (kind, result_kind) = if failure_reason.is_none() {
             (Kind::Finished, ResultKind::Review)
         } else if matches!(end.stop, Some(Stop::Deadline)) {

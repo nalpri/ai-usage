@@ -1,0 +1,585 @@
+{
+  "claude-code": {
+    "success": {
+      "args": "-p\n--output-format\nstream-json\n--verbose\n--session-id\naaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\n--setting-sources\n\n--safe-mode\n--tools\nRead\nGrep\nGlob\n--strict-mcp-config\n--permission-mode\nplan\n--allowedTools\nRead\nGrep\nGlob\n--disallowedTools\nEdit\nWrite\nMultiEdit\nNotebookEdit\nBash\nWebFetch\nWebSearch\nAgent\nTask\nTodoWrite\nSkill\n--max-turns\n7\n--model\ndeclared\n--effort\nhigh\n",
+      "probes": "--version\n--help\n",
+      "directory": "$HOME/repo\n",
+      "environment": "AI_USAGE_DELEGATION_DEPTH=1\nCLAUDE_CONFIG_DIR=$HOME/claude\nHOME=$HOME\nLANG=C\nLC_ALL=C\nPATH=$PATH\nTZ=UTC\nXDG_CONFIG_HOME=$HOME/xdg\n",
+      "input": "Synthetic prompt\n<<<patch\n+é\n>>>end of patch\n",
+      "files": {},
+      "guarantee": {
+        "cliVersion": "2.1.310",
+        "controls": [
+          "tools limited to Read, Grep and Glob",
+          "no user, project or local settings (no hooks)",
+          "safe mode (no plugins, skills, CLAUDE.md or MCP servers)",
+          "plan permission mode",
+          "no MCP servers"
+        ],
+        "effort": "high",
+        "harness": "claude-code",
+        "limits": [
+          "managed policy settings cannot be excluded",
+          "turn cap not qualifiable from --help",
+          "the harness writes its own session log",
+          "reads are not confined to the checkout"
+        ],
+        "model": "declared"
+      },
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": 1234,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-session",
+        "numTurns": 3,
+        "resolvedModel": "actual",
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": null,
+        "kind": "finished",
+        "resultKind": "review"
+      }
+    },
+    "dead": {
+      "init": [],
+      "end": {
+        "durationMs": null,
+        "exitCode": 7,
+        "finalText": null,
+        "nativeSessionId": null,
+        "numTurns": null,
+        "resolvedModel": null,
+        "usage": null,
+        "failureReason": "exit 7 without a result message",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "exit": {
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": 1234,
+        "exitCode": 2,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-session",
+        "numTurns": 3,
+        "resolvedModel": "actual",
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "exit 2 after a result",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "error": {
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "private response",
+        "nativeSessionId": "native-session",
+        "numTurns": null,
+        "resolvedModel": "actual",
+        "usage": null,
+        "failureReason": "the harness reported an error result (error_max_turns)",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "garbage": {
+      "init": [],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": null,
+        "nativeSessionId": null,
+        "numTurns": null,
+        "resolvedModel": null,
+        "usage": null,
+        "failureReason": "exit 0 without a result message",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "flags": {
+      "kind": "cli-unqualified",
+      "message": "claude 2.1.310 does not offer --safe-mode; a read-only review needs every one of them"
+    },
+    "optional": {
+      "kind": "cli-unqualified",
+      "message": "claude 2.1.310 does not offer --model, --effort; a read-only review needs every one of them"
+    },
+    "version": {
+      "kind": "cli-unqualified",
+      "message": "claude --version did not answer a version number"
+    },
+    "probe-error": {
+      "kind": "cli-unqualified",
+      "message": "claude --version exited 3; the CLI cannot be qualified"
+    },
+    "overflow": {
+      "init": [],
+      "end": {
+        "durationMs": null,
+        "exitCode": 137,
+        "finalText": null,
+        "nativeSessionId": null,
+        "numTurns": null,
+        "resolvedModel": null,
+        "usage": null,
+        "failureReason": "stdout exceeded 65536 bytes; the process was terminated",
+        "resultKind": "error",
+        "kind": "failed"
+      }
+    },
+    "line": {
+      "init": [],
+      "end": {
+        "durationMs": null,
+        "exitCode": 137,
+        "finalText": null,
+        "nativeSessionId": null,
+        "numTurns": null,
+        "resolvedModel": null,
+        "usage": null,
+        "failureReason": "stdout exceeded 65536 bytes; the process was terminated",
+        "resultKind": "error",
+        "kind": "failed"
+      }
+    },
+    "result-only": {
+      "init": [],
+      "end": {
+        "durationMs": 1234,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "result-session",
+        "numTurns": 3,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": null,
+        "kind": "finished",
+        "resultKind": "review"
+      }
+    },
+    "absent": {
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": null,
+        "nativeSessionId": "native-session",
+        "numTurns": null,
+        "resolvedModel": "actual",
+        "usage": null,
+        "failureReason": null,
+        "kind": "finished",
+        "resultKind": "review"
+      }
+    }
+  },
+  "codex": {
+    "success": {
+      "args": "exec\n-C\n$HOME/repo\n--skip-git-repo-check\n--ignore-user-config\n--ignore-rules\n-s\nread-only\n-c\napproval_policy=\"never\"\n-c\nmcp_servers={}\n-c\nweb_search=\"disabled\"\n-c\nhide_agent_reasoning=true\n-c\nproject_doc_max_bytes=0\n--disable\nhooks\n--disable\nmulti_agent\n-m\ndeclared\n-c\nmodel_reasoning_effort=\"high\"\n--json\n--color\nnever\n-o\n$HOME/job/ai-usage-delegation-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.last-message.txt\n--output-schema\n$HOME/job/ai-usage-delegation-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.schema.json\n-\n",
+      "probes": "--version\nexec --help\n",
+      "directory": "$HOME/repo\n",
+      "environment": "AI_USAGE_DELEGATION_DEPTH=1\nCODEX_HOME=$HOME/codex\nHOME=$HOME\nLANG=C\nLC_ALL=C\nPATH=$PATH\nTZ=UTC\nXDG_CONFIG_HOME=$HOME/xdg\n",
+      "input": "Synthetic prompt\n<<<patch\n+é\n>>>end of patch\n",
+      "files": {
+        "ai-usage-delegation-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.last-message.txt": {
+          "mode": 384,
+          "contents": "other answer"
+        },
+        "ai-usage-delegation-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.schema.json": {
+          "mode": 384,
+          "contents": "{\"additionalProperties\":false,\"properties\":{\"checks\":{\"items\":{\"maxLength\":300,\"type\":\"string\"},\"maxItems\":20,\"type\":\"array\"},\"coverage\":{\"additionalProperties\":false,\"properties\":{\"notReviewed\":{\"items\":{\"maxLength\":512,\"type\":\"string\"},\"maxItems\":50,\"type\":\"array\"},\"reviewed\":{\"maxLength\":2000,\"type\":\"string\"}},\"required\":[\"reviewed\",\"notReviewed\"],\"type\":\"object\"},\"findings\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"detail\":{\"maxLength\":2000,\"type\":\"string\"},\"evidence\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"line\":{\"minimum\":1,\"type\":[\"integer\",\"null\"]},\"path\":{\"maxLength\":512,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"path\",\"line\"],\"type\":\"object\"},\"maxItems\":8,\"type\":\"array\"},\"severity\":{\"enum\":[\"blocker\",\"major\",\"minor\",\"note\"],\"type\":\"string\"},\"title\":{\"maxLength\":200,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"severity\",\"title\",\"detail\",\"evidence\"],\"type\":\"object\"},\"maxItems\":50,\"type\":\"array\"},\"limits\":{\"items\":{\"maxLength\":300,\"type\":\"string\"},\"maxItems\":20,\"type\":\"array\"},\"summary\":{\"maxLength\":4000,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"summary\",\"findings\",\"coverage\",\"checks\",\"limits\"],\"type\":\"object\"}"
+        }
+      },
+      "guarantee": {
+        "cliVersion": "0.164.0",
+        "controls": [
+          "Codex sandbox read-only",
+          "approvals never",
+          "user config and exec rules ignored",
+          "no MCP servers",
+          "web search disabled",
+          "hooks and multi-agent disabled",
+          "refuses a checkout carrying .codex/config.toml",
+          "project instruction files (AGENTS.md) not loaded"
+        ],
+        "effort": "high",
+        "harness": "codex",
+        "limits": [
+          "-c overrides are not validated by the CLI",
+          "no turn cap (the deadline bounds the run)",
+          "account identity not observable",
+          "the harness writes its own session log",
+          "reads are not confined to the checkout"
+        ],
+        "model": "declared"
+      },
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": null,
+        "kind": "finished",
+        "resultKind": "review"
+      }
+    },
+    "dead": {
+      "init": [],
+      "end": {
+        "durationMs": null,
+        "exitCode": 7,
+        "finalText": null,
+        "nativeSessionId": null,
+        "numTurns": null,
+        "resolvedModel": null,
+        "usage": null,
+        "failureReason": "exit 7 without a final message",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "exit": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 2,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "exit 2",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "error": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex turn.failed: rate limited with [redacted]",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "garbage": {
+      "init": [],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": null,
+        "nativeSessionId": null,
+        "numTurns": null,
+        "resolvedModel": null,
+        "usage": null,
+        "failureReason": "exit 0 without a final message",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "flags": {
+      "kind": "cli-unqualified",
+      "message": "codex 0.164.0 exec does not offer --ignore-rules; a read-only review needs every one of them"
+    },
+    "optional": {
+      "kind": "cli-unqualified",
+      "message": "codex 0.164.0 exec does not offer --model, --output-schema; a read-only review needs every one of them"
+    },
+    "version": {
+      "kind": "cli-unqualified",
+      "message": "codex --version did not answer a version number"
+    },
+    "probe-error": {
+      "kind": "cli-unqualified",
+      "message": "codex --version exited 3; the CLI cannot be qualified"
+    },
+    "overflow": {
+      "init": [],
+      "end": {
+        "durationMs": null,
+        "exitCode": 137,
+        "finalText": null,
+        "nativeSessionId": null,
+        "numTurns": null,
+        "resolvedModel": null,
+        "usage": null,
+        "failureReason": "stdout exceeded 65536 bytes; the process was terminated",
+        "resultKind": "error",
+        "kind": "failed"
+      }
+    },
+    "line": {
+      "init": [],
+      "end": {
+        "durationMs": null,
+        "exitCode": 137,
+        "finalText": null,
+        "nativeSessionId": null,
+        "numTurns": null,
+        "resolvedModel": null,
+        "usage": null,
+        "failureReason": "stdout exceeded 65536 bytes; the process was terminated",
+        "resultKind": "error",
+        "kind": "failed"
+      }
+    },
+    "array": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex turn.failed",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "primitive": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex turn.failed: event",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "redactions": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex error: [redacted] [redacted] [redacted] [redacted] end",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "twice": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 2,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 100,
+          "inputTokens": 200,
+          "outputTokens": 40,
+          "source": "harness-reported"
+        },
+        "failureReason": null,
+        "kind": "finished",
+        "resultKind": "review"
+      }
+    },
+    "partial": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 2,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 102,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": null,
+        "kind": "finished",
+        "resultKind": "review"
+      }
+    },
+    "config-race": {
+      "kind": "project-config-present",
+      "message": "the checkout carries .codex/config.toml, which Codex would load beneath the read-only overrides; remove or rename it before delegating to Codex"
+    },
+    "fallback": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "file answer\n",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": null,
+        "kind": "finished",
+        "resultKind": "review"
+      }
+    },
+    "blank": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": null,
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "exit 0 without a final message",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    }
+  }
+}
