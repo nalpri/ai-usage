@@ -14,7 +14,7 @@ use rusqlite::{Connection, Row, params_from_iter};
 use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::served::{optional_number, optional_text, text};
+use crate::served::{optional_text, text};
 use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
 
 const MAX_ROWS: usize = 50_000;
@@ -330,10 +330,10 @@ impl Read {
     }
 }
 
-/// A damaged count takes nothing else down. What is no number is not more than none, as in JavaScript.
+/// Whether a pass lost something. A count that is no whole number may hide a loss, also where TypeScript takes it for none.
 fn is_incomplete(row: &Row<'_>, truncated: &str, rejected: &str) -> bool {
-    let is_truncated = row.get_ref(truncated).is_ok_and(|value| value == ValueRef::Integer(1));
-    is_truncated || matches!(optional_number(row, rejected), Ok(Some(count)) if count > 0.0)
+    let is_none = |name| row.get_ref(name).is_ok_and(|value| value == ValueRef::Integer(0));
+    !(is_none(truncated) && is_none(rejected))
 }
 
 fn collection(
@@ -369,10 +369,12 @@ fn collection(
         let current = producers.minimum.as_ref().is_none_or(|minimum| {
             instant(&text_or_empty(row, "collected_at"), zone).is_some_and(|at| at.to_string() >= *minimum)
         });
-        if current && !producers.disabled.contains(key.as_str()) {
-            usable.insert((text_or_empty(row, "machine_id"), key));
-        } else {
-            missing = true;
+        match text(row, "machine_id") {
+            Ok(machine) if current && !producers.disabled.contains(key.as_str()) => {
+                usable.insert((machine.into_owned(), key));
+            }
+            // Of an unknown machine, too: it vouches for no other one.
+            Ok(_) | Err(_) => missing = true,
         }
     }
     missing |= rows.next()?.is_some();

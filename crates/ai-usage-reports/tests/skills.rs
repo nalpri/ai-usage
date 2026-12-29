@@ -8,7 +8,7 @@ use ai_usage_domain::text_order::TextOrder;
 use ai_usage_platform::clock::Clock;
 use ai_usage_reports::skills::{Inventory, dataset, join};
 use ai_usage_store::StoreSnapshot;
-use ai_usage_store::skills::page;
+use ai_usage_store::skills::{Query, page};
 use ai_usage_store_writer::StoreWriter;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
@@ -54,18 +54,20 @@ fn reach_every_verdict(examples: &[Example]) {
     }
 }
 
+fn store_of(home: &TempDir, sql: &str) -> StoreSnapshot {
+    let path = home.path().join("usage-store.sqlite");
+    let mut writer = StoreWriter::open(&path, &Clock::from_environment().unwrap()).unwrap();
+    writer.transaction("fixture", |db| Ok(db.execute_batch(sql)?)).unwrap();
+    StoreSnapshot::open(&path).unwrap()
+}
+
 fn compare(text: &[u8]) {
     let examples: Vec<Example> = serde_json::from_slice(text).unwrap();
     reach_every_verdict(&examples);
     let order = TextOrder::new().unwrap();
     for (index, example) in examples.into_iter().enumerate() {
         let home = TempDir::new().unwrap();
-        let path = home.path().join("usage-store.sqlite");
-        let mut writer = StoreWriter::open(&path, &Clock::from_environment().unwrap()).unwrap();
-        writer
-            .transaction("fixture", |db| Ok(db.execute_batch(&example.sql)?))
-            .unwrap();
-        let snapshot = StoreSnapshot::open(&path).unwrap();
+        let snapshot = store_of(&home, &example.sql);
         for answer in example.answers {
             let query = serde_json::from_value(answer.query.clone()).unwrap();
             let read = serde_json::from_value(answer.query.clone()).unwrap();
@@ -86,6 +88,34 @@ fn compare(text: &[u8]) {
 #[test]
 fn the_page_dataset_and_join_match_typescript_byte_for_byte() {
     compare(include_bytes!("golden/skills.json"));
+}
+
+/// No application writes such a count. TypeScript takes most of them for none, and offers a Skill for removal that somebody
+/// may use.
+#[test]
+fn a_count_that_is_no_number_may_hide_a_loss() {
+    let recorded = include_str!("golden/skills.json");
+    for count in ["'none'", "'0x1'", "x'00'"] {
+        let [half, count] = ["0.5", count].map(|count| format!("SET invocation_rejected={count}\""));
+        assert!(recorded.contains(&half));
+        compare(recorded.replace(&half, &count).as_bytes());
+    }
+}
+
+/// No application writes a machine that is no text. Its pass vouches for no other machine that is none.
+#[test]
+fn a_machine_that_nobody_can_name_proves_nothing() {
+    let examples: Vec<Example> = serde_json::from_slice(include_bytes!("golden/skills.json")).unwrap();
+    // Nothing is lost in this one.
+    let whole = &examples[4].sql;
+    let unnamed = "UPDATE skill_observations SET machine_id=x'01';
+        UPDATE skill_observation_collection_state SET machine_id=x'02';";
+    for (damage, is_missing) in [("", false), (unnamed, true)] {
+        let home = TempDir::new().unwrap();
+        let snapshot = store_of(&home, &format!("{whole}{damage}"));
+        let page = page(&snapshot, &Query::default(), &TimeZone::UTC).unwrap();
+        assert_eq!(page.producer_completeness_missing, is_missing);
+    }
 }
 
 #[test]
