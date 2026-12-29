@@ -9,7 +9,7 @@ use crate::output::{self, Output};
 use crate::program::Program;
 use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
-use ai_usage_control::execution::{CompletionError, Execution};
+use ai_usage_control::execution::Execution;
 use ai_usage_control::output::Output as Answer;
 use ai_usage_domain::instant::Instant;
 use ai_usage_store::delegations::{Query, read_delegation_job, read_delegation_jobs};
@@ -61,8 +61,6 @@ pub(crate) enum DelegationError {
     Refused,
     #[error("The usage engine answered a qualification this version cannot read.")]
     Qualification,
-    #[error("The outcome of delegation command {0} is unknown. {1}")]
-    Unknown(String, String),
 }
 
 impl Program<'_> {
@@ -81,9 +79,21 @@ impl Program<'_> {
     ) -> Result<String, CliError> {
         let path = self.paths.database.clone();
         let clock = self.clock;
+        let ask = async |command| {
+            let answer = ask(command).await;
+            // Whoever stops the command is told that, whatever the engine had said.
+            answer.map_err(|error| {
+                if self.cancelled.is_cancelled() {
+                    DelegationError::Cancelled
+                } else {
+                    error
+                }
+            })
+        };
+        let stopped = |error: CliError| error.or_if_interrupted(DelegationError::Cancelled);
         let document = match args.action {
-            Action::List { limit, live } => {
-                self.unless_cancelled(move || {
+            Action::List { limit, live } => self
+                .unless_cancelled(move || {
                     let mut query = Query {
                         limit: Some(limit),
                         ..Query::default()
@@ -94,15 +104,15 @@ impl Program<'_> {
                     let page = read_delegation_jobs(&path, &query);
                     Ok(project(&page, clock.now().into())?)
                 })
-                .await?
-            }
-            Action::Status(id) => {
-                self.unless_cancelled(move || {
+                .await
+                .map_err(stopped)?,
+            Action::Status(id) => self
+                .unless_cancelled(move || {
                     let page = read_delegation_job(&path, &id);
                     Ok(project(&page, clock.now().into())?)
                 })
-                .await?
-            }
+                .await
+                .map_err(stopped)?,
             Action::Cancel(job_id) => checked(ask(Command::CancelDelegation { job_id }).await?)?,
             Action::Qualify { source, purpose } => {
                 let request = self.request(source).await?;
@@ -130,8 +140,11 @@ impl Program<'_> {
 
     async fn request(&self, source: String) -> Result<serde_json::Map<String, Value>, CliError> {
         let directory = self.paths.working_directory.clone();
-        self.unless_cancelled(move || Ok(request::read(&directory, &source)?))
-            .await
+        let read = self
+            .unless_cancelled(move || Ok(request::read(&directory, &source)?))
+            .await;
+        // TypeScript waits for the end of a pipe first, and may find something else to say about it.
+        read.map_err(|error| error.or_if_interrupted(DelegationError::Cancelled))
     }
 
     async fn ask(&self, command: Command) -> Result<Answer, DelegationError> {
@@ -158,11 +171,8 @@ impl Program<'_> {
             );
         }
         let execution = Execution::new(command, STORE_SCHEMA_VERSION);
-        let done = client
-            .complete(&execution, self.cancelled)
-            .await
-            .map_err(|error| failure(&execution, error.code(), matches!(error, CompletionError::Engine(_))))?;
-        Ok(done.output)
+        let done = client.complete(&execution, self.cancelled).await;
+        done.map(|done| done.output).map_err(|error| refused(error.code()))
     }
 }
 
@@ -192,30 +202,8 @@ fn checked(answer: Answer) -> Result<Value, DelegationError> {
     }
 }
 
-// A failed completion is authoritative. When delivery or the reply was lost, preserve
-// the identifier and (for start) the durable key, even if the engine has since gone away.
-fn failure(execution: &Execution, code: ErrorCode, lost_contact: bool) -> DelegationError {
-    if matches!(code, ErrorCode::Timeout | ErrorCode::InvalidResponse)
-        || lost_contact
-            && matches!(
-                code,
-                ErrorCode::EngineUnavailable | ErrorCode::TransportFailed | ErrorCode::ResponseTooLarge
-            )
-    {
-        return unknown(execution);
-    }
-    refused(code)
-}
-
-fn unknown(execution: &Execution) -> DelegationError {
-    let replay = if let Command::StartDelegation { idempotency_key, .. } = &execution.command {
-        format!("Retry with the same --key {idempotency_key}.")
-    } else {
-        format!("Replay with command id {}.", execution.command_id)
-    };
-    DelegationError::Unknown(execution.command_id.to_string(), replay)
-}
-
+/// The same words whether the command left or not. After a `start` whose answer was lost, the engine gives the job that exists to
+/// whoever asks again with the same `--key`.
 pub(crate) fn refused(code: ErrorCode) -> DelegationError {
     use DelegationError as Error;
     match code {
@@ -260,56 +248,4 @@ fn project(page: &Value, now: Instant) -> Result<Value, DelegationError> {
         .map(project)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({"jobs":jobs,"skipped":page["skipped"],"truncated":page["truncated"]}))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_lost_answer_keeps_the_command_id_and_the_durable_key() {
-        let start = Execution::new(
-            Command::StartDelegation {
-                idempotency_key: "synthetic-key".into(),
-                request: Default::default(),
-                selection: Default::default(),
-            },
-            STORE_SCHEMA_VERSION,
-        );
-        for code in [
-            ErrorCode::TransportFailed,
-            ErrorCode::Timeout,
-            ErrorCode::InvalidResponse,
-            ErrorCode::EngineUnavailable,
-            ErrorCode::ResponseTooLarge,
-        ] {
-            let message = failure(&start, code, true).to_string();
-            assert_eq!(
-                message,
-                format!(
-                    "The outcome of delegation command {} is unknown. Retry with the same --key synthetic-key.",
-                    start.command_id
-                )
-            );
-        }
-        let cancel = Execution::new(
-            Command::CancelDelegation {
-                job_id: "50000000-0000-4000-8000-000000000001".into(),
-            },
-            STORE_SCHEMA_VERSION,
-        );
-        let id = &cancel.command_id;
-        assert_eq!(
-            failure(&cancel, ErrorCode::Timeout, false).to_string(),
-            format!("The outcome of delegation command {id} is unknown. Replay with command id {id}.")
-        );
-        assert!(matches!(
-            failure(&start, ErrorCode::TransportFailed, false),
-            DelegationError::NoEngine
-        ));
-        assert!(matches!(
-            failure(&start, ErrorCode::CommandRejected, true),
-            DelegationError::Refused
-        ));
-    }
 }

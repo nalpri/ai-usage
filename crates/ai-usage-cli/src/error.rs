@@ -71,6 +71,17 @@ pub(crate) enum CliError {
     UnfinishedRead,
 }
 
+impl CliError {
+    /// This instead, where the reference tells a person who stopped the command that it was stopped.
+    pub(crate) fn or_if_interrupted(self, told: impl Into<Self>) -> Self {
+        if matches!(self, Self::Interrupted) {
+            told.into()
+        } else {
+            self
+        }
+    }
+}
+
 /// A document that its reader did not get whole.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OutputError {

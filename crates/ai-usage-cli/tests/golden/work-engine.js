@@ -4,14 +4,16 @@ import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import { Effect } from 'effect';
-import { createUsageEngineControlHandler } from '../../../../apps/usage-engine/src/control-server.ts';
-import { publishUsageEngineRendezvous } from '../../../../apps/usage-engine/src/rendezvous-file.ts';
-import { createLocalHistoryStorage } from '../../../../packages/local-machine/src/local-history.ts';
-import { usageEngineTargetIdFor } from '../../../../packages/usage-engine-control/src/rendezvous.ts';
-import { createDelegationService } from '../../../../packages/usage-engine-runtime/src/delegation.ts';
-import { initializeUsageStore } from '../../../../packages/usage-store/src/testing.ts';
 import { DATABASE } from './report-stores.js';
 import { STATUS, standIn } from './stand-in-engine.js';
+
+const reference = (name) => import(path.resolve(import.meta.dir, '../../../..', name));
+const { createUsageEngineControlHandler } = await reference('apps/usage-engine/src/control-server.ts');
+const { publishUsageEngineRendezvous } = await reference('apps/usage-engine/src/rendezvous-file.ts');
+const { createLocalHistoryStorage } = await reference('packages/local-machine/src/local-history.ts');
+const { usageEngineTargetIdFor } = await reference('packages/usage-engine-control/src/rendezvous.ts');
+const { createDelegationService } = await reference('packages/usage-engine-runtime/src/delegation.ts');
+const { initializeUsageStore } = await reference('packages/usage-store/src/testing.ts');
 
 const execute = async (command) => {
   const root = await mkdtemp(path.join(process.cwd(), 'service-'));

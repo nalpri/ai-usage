@@ -31,13 +31,10 @@ pub(super) fn read(directory: &Path, source: &str) -> Result<Map<String, Value>,
 }
 
 fn file(path: &Path) -> io::Result<Vec<u8>> {
-    // Check the opened descriptor. Even a FIFO put in its place during open must not block.
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
-    let file = File::from(open(path, flags, Mode::empty())?);
-    if !file.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    bounded(file)
+    // This runs on the blocking reader. Let the OS wait for a pipe writer, as on stdin.
+    // The main task can still abandon the read on a signal.
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY;
+    bounded(File::from(open(path, flags, Mode::empty())?))
 }
 
 fn bounded(reader: impl Read) -> io::Result<Vec<u8>> {

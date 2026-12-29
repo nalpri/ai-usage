@@ -66,44 +66,84 @@ fn stored_work_and_delegation_match_the_reference() {
         );
         compared += 1;
     }
-    assert_eq!(compared, 158);
+    assert_eq!(compared, 216);
+}
+
+/// The exit code is the one of the signal: see `main.rs`.
+#[test]
+fn a_stopped_read_says_so() {
+    let home = private_place();
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let program = program_at(home.path(), Timestamp::UNIX_EPOCH, "UTC", &cancelled);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (line, told) in [
+        ("delegation list", "The delegation command was cancelled."),
+        (
+            "delegation status 10000000-0000-4000-8000-000000000001",
+            "The delegation command was cancelled.",
+        ),
+        ("work context --checkout .", "The Work context read was cancelled."),
+    ] {
+        let arguments: Vec<_> = line.split(' ').map(str::to_owned).collect();
+        let (_, said) = runtime.block_on(run(&program, &arguments));
+        assert_eq!(said, [String::new(), format!("Error: {told}\n")], "{line}");
+    }
 }
 
 /// Replay the completion through the control contract. No listener or installed provider is required.
 #[test]
 fn engine_commands_and_answers_match_the_reference() {
     let golden: Golden = serde_json::from_str(include_str!("../../tests/golden/work.json")).unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let mut compared = 0;
-    for answer in golden.answers {
-        let Some(command) = answer.command else { continue };
-        let home = private_place();
-        std::fs::write(home.path().join("request"), &golden.files["request"]).unwrap();
-        let cancelled = CancellationToken::new();
-        let program = program_at(home.path(), golden.now, "UTC", &cancelled);
-        let Command::Delegation(options) = Command::parse(&answer.args).unwrap() else {
-            unreachable!()
+    let asked: Vec<_> = golden
+        .answers
+        .iter()
+        .filter(|answer| answer.command.is_some())
+        .collect();
+    assert_eq!(asked.len(), 32);
+    for answer in asked {
+        let expected = (answer.code, answer.stdout.clone(), answer.stderr.clone());
+        assert_eq!(replayed(&golden, answer, false), expected, "{:?}", answer.args);
+        // Whoever stops the command is told that when it fails. An answer that came is shown.
+        let stopped = if answer.reply.as_ref().unwrap()["state"] == "failed" {
+            let told = "Error: The delegation command was cancelled.\n";
+            (FAILED, String::new(), told.to_owned())
+        } else {
+            expected
         };
-        let mut reply = answer.reply.unwrap();
-        reply["command"] = command["command"].clone();
-        reply["commandId"] = json!(CommandId::random());
-        reply["completedAt"] = json!(format!("{:.3}", golden.now));
-        let completion = Completion::read(&reply).unwrap();
-        let result = runtime.block_on(program.delegation_text(options, async |asked| {
-            let sent: Value = serde_json::from_str(&asked.to_json().unwrap()).unwrap();
-            assert_eq!(sent, command);
-            completion.outcome.map_err(|error| refused(error.code))
-        }));
-        let actual = match result {
-            Ok(text) => (0, text, String::new()),
-            Err(error) => (
-                FAILED,
-                String::new(),
-                failure_line(&error, Colours { are_shown: false }),
-            ),
-        };
-        assert_eq!(actual, (answer.code, answer.stdout, answer.stderr), "{:?}", answer.args);
-        compared += 1;
+        assert_eq!(replayed(&golden, answer, true), stopped, "stopped {:?}", answer.args);
     }
-    assert_eq!(compared, 30);
+}
+
+fn replayed(golden: &Golden, answer: &Answer, is_stopped: bool) -> (u8, String, String) {
+    let command = answer.command.as_ref().unwrap();
+    let home = private_place();
+    std::fs::write(home.path().join("request"), &golden.files["request"]).unwrap();
+    let cancelled = CancellationToken::new();
+    let program = program_at(home.path(), golden.now, "UTC", &cancelled);
+    let Command::Delegation(options) = Command::parse(&answer.args).unwrap() else {
+        unreachable!()
+    };
+    let mut reply = answer.reply.clone().unwrap();
+    reply["command"] = command["command"].clone();
+    reply["commandId"] = json!(CommandId::random());
+    reply["completedAt"] = json!(format!("{:.3}", golden.now));
+    let completion = Completion::read(&reply).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let result = runtime.block_on(program.delegation_text(options, async |asked| {
+        let sent: Value = serde_json::from_str(&asked.to_json().unwrap()).unwrap();
+        assert_eq!(&sent, command);
+        if is_stopped {
+            cancelled.cancel();
+        }
+        completion.outcome.map_err(|error| refused(error.code))
+    }));
+    match result {
+        Ok(text) => (0, text, String::new()),
+        Err(error) => (
+            FAILED,
+            String::new(),
+            failure_line(&error, Colours { are_shown: false }),
+        ),
+    }
 }
