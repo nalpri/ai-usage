@@ -130,7 +130,9 @@ fn read(
     (asked, found)
 }
 
-fn compare(golden: &Golden) {
+fn compare(golden: &str) {
+    // A text that was cut may end in half of a character.
+    let golden: Golden = json_input::from_str(golden).unwrap();
     let zone = TimeZone::get(&golden.heading.time_zone).unwrap();
     for run in &golden.runs {
         let home = TempDir::new().unwrap();
@@ -197,7 +199,7 @@ fn compare(golden: &Golden) {
 
 #[test]
 fn the_rollouts_that_are_kept_are_read_as_the_typescript_application_does() {
-    compare(&serde_json::from_str(include_str!("golden/codex-limits.json")).unwrap());
+    compare(include_str!("golden/codex-limits.json"));
 }
 
 #[test]
@@ -227,6 +229,5 @@ fn other_rollouts_are_read_as_the_typescript_application_does() {
         .output()
         .unwrap();
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-    // A text that was cut may end in half of a character.
-    compare(&json_input::from_str(std::str::from_utf8(&made.stdout).unwrap()).unwrap());
+    compare(str::from_utf8(&made.stdout).unwrap());
 }
