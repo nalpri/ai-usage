@@ -351,15 +351,15 @@ const forbiddenRequests: Check = {
         });
       }
       const modifiedAt = '2026-07-15T10:00:07.123Z';
-      await sandbox.write({ 'home/history.jsonl': { content: 'x', modifiedAt } });
+      await sandbox.write({ 'home/history.jsonl': { content: 'x', mode: '640', modifiedAt } });
       // By now a step that started despite its refusal has had the time of several others to leave its file.
       const written = await readdir(sandbox.world.work);
       if (written.some((name) => name.startsWith('ran-')) || (await readdir(outside)).length > 0) {
         outcomes.push({ expected: { code: 'none' }, fault: 'refused request', observed: [SIDE_EFFECT] });
       }
       // To the nanosecond: an implementation may cut where JavaScript rounds.
-      const { mtimeNs } = await stat(path.join(sandbox.world.work, 'home', 'history.jsonl'), { bigint: true });
-      if (mtimeNs !== BigInt(Date.parse(modifiedAt)) * 1_000_000n) {
+      const { mode, mtimeNs } = await stat(path.join(sandbox.world.work, 'home', 'history.jsonl'), { bigint: true });
+      if (mtimeNs !== BigInt(Date.parse(modifiedAt)) * 1_000_000n || !mode.toString(8).endsWith('640')) {
         throw new Error('An allowed file was not written as asked.');
       }
     });
