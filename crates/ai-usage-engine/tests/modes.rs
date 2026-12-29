@@ -4,7 +4,6 @@
 mod support;
 
 use std::io::Write as _;
-use std::os::unix::process::CommandExt as _;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -12,7 +11,7 @@ use ai_usage_control::status::Readiness;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
-use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
+use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
 
@@ -194,6 +193,10 @@ async fn an_outcome_that_nobody_reads_keeps_neither_the_store_nor_the_signals() 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn one_command_ends_with_the_program_that_asked_for_it() {
+    use std::os::unix::process::CommandExt as _;
+
+    use rustix::process::{Pid, kill_process, kill_process_group, test_kill_process};
+
     // In a terminal, Ctrl-C reaches both. The end of the parent is then no second signal.
     for (signal, reaches_both) in [(Signal::KILL, false), (Signal::INT, true), (Signal::TERM, true)] {
         let machine = Machine::new(WAITING);

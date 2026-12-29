@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
 use ai_usage_domain::quota::codex_rollout::RolloutLimits;
 use ai_usage_sources::codex_sessions::limits::{FoundLimits, LimitsPass, LimitsReading};
@@ -129,7 +130,9 @@ fn read(
     (asked, found)
 }
 
-fn compare(golden: &Golden) {
+fn compare(golden: &str) {
+    // A text that was cut may end in half of a character.
+    let golden: Golden = json_input::from_str(golden).unwrap();
     let zone = TimeZone::get(&golden.heading.time_zone).unwrap();
     for run in &golden.runs {
         let home = TempDir::new().unwrap();
@@ -196,7 +199,7 @@ fn compare(golden: &Golden) {
 
 #[test]
 fn the_rollouts_that_are_kept_are_read_as_the_typescript_application_does() {
-    compare(&serde_json::from_str(include_str!("golden/codex-limits.json")).unwrap());
+    compare(include_str!("golden/codex-limits.json"));
 }
 
 #[test]
@@ -226,5 +229,5 @@ fn other_rollouts_are_read_as_the_typescript_application_does() {
         .output()
         .unwrap();
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-    compare(&serde_json::from_slice(&made.stdout).unwrap());
+    compare(str::from_utf8(&made.stdout).unwrap());
 }
