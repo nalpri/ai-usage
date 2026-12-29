@@ -32,6 +32,7 @@ pub mod served;
 pub mod session_filter;
 pub mod session_read;
 pub mod session_row;
+pub mod skills;
 mod snapshot;
 pub mod source_row;
 pub mod text_order;
