@@ -271,6 +271,12 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
     { jobId: refused.jobId, at: later, fromStates: ['refused'], patch: { refusalReason: 'scope-changed' } },
   ];
   yield ['readDelegationJob', { jobId: refused.jobId }];
+  // Nothing leaves this state, so no reason of a refusal is ever emptied.
+  yield [
+    'transitionDelegationJob',
+    { jobId: refused.jobId, at: later, fromStates: ['refused'], patch: { state: 'failed', refusalReason: null } },
+  ];
+  yield ['readDelegationJob', { jobId: refused.jobId }];
   // Its row was written before it is found unreadable, and must not stay.
   yield ['requestReviewAttempt', { attempt: review('unreadable-review', { launchSessionId: 'no id' }) }];
   // A refusal may know nothing of what it refused.
@@ -293,29 +299,62 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
   ]);
 }
 
-/** Columns that are filled and emptied again: by a transition, and by an outcome that came late. */
+/** Every column that can be emptied, filled and emptied again: by a transition, and by an outcome that came late. */
 function* emptiedWrites(given, [reviewGuarantee, jobGuarantee]) {
   const { review, job, limits, machineId, instant, later, scope, executedScope, usage } = given;
+  const emptied = (patch) => Object.fromEntries(Object.keys(patch).map((name) => [name, null]));
   const attemptId = 'emptied-review';
-  const filled = { state: 'running', startedAt: instant(31), scope, guarantee: reviewGuarantee };
+  const reviewOutcome = {
+    durationMs: 311,
+    endedAt: instant(29),
+    exitCode: 32,
+    failureReason: 'emptied failure',
+    nativeSessionId: 'emptied session',
+    nativeTurnId: 'emptied turn',
+    numTurns: 33,
+    pid: 314,
+    resultExcerpt: 'emptied review',
+    resultKind: 'error',
+    stopConfirmedAt: instant(28),
+    stopRequestedAt: instant(27),
+  };
+  const reviewStart = { guarantee: reviewGuarantee, scope, startedAt: instant(26) };
+  const move = (seconds, patch) => ['transitionReviewAttempt', { attemptId, at: instant(seconds), patch }];
   yield ['requestReviewAttempt', { attempt: review(attemptId) }];
-  yield ['transitionReviewAttempt', { attemptId, at: instant(32), patch: filled }];
-  yield ['transitionReviewAttempt', { attemptId, at: instant(33), patch: { scope: null, guarantee: null } }];
+  yield move(31, { state: 'running', ...reviewStart, ...reviewOutcome, validations: ['emptied validation'] });
   yield ['queryReviewAttempts', { machineId }];
+  yield move(32, { ...emptied(reviewStart), ...emptied(reviewOutcome), validations: [] });
+  yield ['queryReviewAttempts', { machineId }];
+  yield move(33, { ...reviewOutcome, validations: ['emptied validation'] });
   yield ['markReviewAttemptsLost', { machineId, at: instant(34), reason: 'review restart' }];
-  yield ['releaseReviewAttemptReservation', { attemptId, at: later, evidence: 'process-absent', outcome: null }];
+  const reviewEnd = { ...emptied(reviewOutcome), validations: [] };
+  yield ['releaseReviewAttemptReservation', { attemptId, at: later, evidence: 'process-absent', outcome: reviewEnd }];
+  yield ['queryReviewAttempts', { machineId }];
+  yield ['releaseReviewAttemptReservation', { attemptId, at: instant(59), evidence: 'process-absent', outcome: null }];
+
   const jobId = 'emptied-job';
+  const jobOutcome = {
+    endedAt: instant(39),
+    exitCode: 51,
+    failureReason: 'emptied job failure',
+    harnessVersion: 'emptied version',
+    modelResolved: 'emptied model',
+    nativeSessionId: 'emptied job session',
+    pid: 552,
+    result: { kind: 'error', excerpt: 'emptied job', review: null },
+    usage,
+  };
+  const jobStart = { executedScope, guarantee: jobGuarantee, startedAt: instant(38) };
   const change = (seconds, patch) => ['transitionDelegationJob', { jobId, at: instant(seconds), patch }];
   yield ['requestDelegationJob', { job: job(jobId, '/fields/emptied-job', { machineId }), limits }];
-  yield change(42, { state: 'running', startedAt: instant(41), executedScope, guarantee: jobGuarantee, usage });
-  yield change(43, { executedScope: null, guarantee: null, usage: null });
+  yield change(42, { state: 'running', ...jobStart, ...jobOutcome });
   yield ['readDelegationJob', { jobId }];
-  yield change(44, { usage });
+  yield change(43, { ...emptied(jobStart), ...emptied(jobOutcome) });
+  yield ['readDelegationJob', { jobId }];
+  yield change(44, jobOutcome);
   yield ['markDelegationJobsLost', { machineId, at: instant(45), reason: 'job restart' }];
-  yield [
-    'releaseDelegationJobReservation',
-    { jobId, at: later, evidence: 'outcome-recorded-late', outcome: { usage: null } },
-  ];
+  const jobEnd = { jobId, at: later, evidence: 'outcome-recorded-late', outcome: emptied(jobOutcome) };
+  yield ['releaseDelegationJobReservation', jobEnd];
   yield ['readDelegationJob', { jobId }];
 }
 

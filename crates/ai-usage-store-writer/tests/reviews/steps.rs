@@ -1,5 +1,5 @@
 //! Replay every answer, then compare the raw SQLite columns including serialized JSON and the frozen SHAs.
-use super::{GOLDEN, decode, snapshot, store};
+use super::{GOLDEN, agree_on_words, decode, snapshot, store};
 use ai_usage_store::{StoreError, delegations as jobs, reviews as attempts};
 use ai_usage_store_writer::{StoreWriter, delegations as d, reviews as r};
 use rusqlite::types::ValueRef;
@@ -185,5 +185,8 @@ fn seeded_operations_match_the_typescript_store() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    compare(&serde_json::from_slice(&output.stdout).unwrap(), &seed);
+    let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // The recorded ones stay as they are when the application learns another word.
+    agree_on_words(&told["words"]);
+    compare(&told, &seed);
 }
