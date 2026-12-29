@@ -15,6 +15,9 @@
 //! file is looked at once more right before it goes. Whoever writes to it between that look and the removal loses what they
 //! wrote: no system call does both.
 
+mod edit;
+pub(crate) use edit::{discard_pending, edit};
+
 use std::io;
 
 use ai_usage_domain::json_input;
@@ -179,8 +182,9 @@ fn without_claim(directory: &Directory, seen: &Seen, markdown: &[u8], identity: 
 
 /// The file has no name but that of the claim.
 fn restore(directory: &Directory, seen: &Seen, claim: Identity, sync: Sync<'_>) -> io::Result<Recovery> {
-    let is_restored =
-        is_still(directory, CLAIM, claim)? && is_unchanged(directory, seen) && directory.link(CLAIM, MARKDOWN)?;
+    let is_restored = directory.link_if(CLAIM, MARKDOWN, || {
+        rest(directory, CLAIM, &seen.journal.base) == Rest::Known(claim) && is_unchanged(directory, seen)
+    })?;
     if !is_restored {
         return Ok(Recovery::Blocked);
     }
@@ -246,12 +250,6 @@ fn journal_in(contents: &Contents) -> Option<(Journal, Identity)> {
 fn is_unchanged(directory: &Directory, seen: &Seen) -> bool {
     journal_in(&directory.read(JOURNAL, MOST_JOURNAL_BYTES))
         .is_some_and(|(journal, identity)| journal == seen.journal && identity == seen.identity)
-}
-
-fn is_still(directory: &Directory, name: &str, identity: Identity) -> io::Result<bool> {
-    Ok(directory
-        .entry(name)?
-        .is_some_and(|stat| Identity::of(&stat) == identity))
 }
 
 /// Whether the file has its own name and that of the claim, so that no text is lost with one of them.

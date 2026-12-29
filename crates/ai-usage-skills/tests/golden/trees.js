@@ -418,3 +418,137 @@ export const treeFrom = (random) => {
     settings,
   };
 };
+
+/** One change after another, including the ones that have to leave the disk alone. */
+export const changingTrees = () => {
+  const target = (path, enabled = true) => ({ enabled, kind: 'custom', path: `<root>/${path}`, scope: 'system' });
+  const targets = { first: target('one'), second: target('two'), new: target('new/deep'), off: target('off', false) };
+  const tree = (entries, operations, settings = { sourceRepoPath: '<root>/library', targets }) => ({
+    entries: [{ path: 'home' }, ...entries],
+    operations,
+    projects: [],
+    settings,
+  });
+  const toggle = (skill, enabled) => ({ name: 'toggle', skill, enabled });
+  const reconcile = (skill) => ({ name: 'reconcile', skill });
+  const all = { name: 'all' };
+  const create = (id) => ({ name: 'create', id });
+  const write = (skill, base, content, times = 1) => ({ name: 'write', skill, base: sha256(base), content, times });
+  const tracker = 'library/.skill-tracker';
+  const state = (text) => [{ path: tracker }, { path: `${tracker}/state.json`, text }];
+  const alpha = 'library/skills/alpha';
+  const text = '---\nname: alpha\ndescription: A skill\n---\nOld\n';
+  const next = '\ufeffChanged — 短い\n';
+  const skill = [{ path: alpha }, { path: `${alpha}/SKILL.md`, mode: 0o640, text }];
+  const library = [...skill, { path: 'one' }];
+  const valid = { skillEnabledByName: { gone: false }, skillOriginByName: { alpha: 'here', beta: 3 }, version: 1 };
+  return [
+    tree(
+      [
+        ...library,
+        ...state(JSON.stringify({ ...valid, note: 'unknown' })),
+        { path: 'library/skills/beta' },
+        { path: 'library/skills/beta/SKILL.md', text: 'No description' },
+        { path: 'library/skills/invalid' },
+        { path: 'library/skills/invalid/SKILL.md', text },
+        { path: 'two' },
+        { path: 'two/alpha', link: '../library' },
+        { path: 'two/beta', link: 'gone' },
+        { path: 'one/beta', text: 'Mine' },
+        { path: 'one/invalid', link: '../library/skills/invalid' },
+        { path: 'off' },
+      ],
+      [
+        all,
+        all,
+        toggle('alpha', false),
+        toggle('alpha', true),
+        reconcile('alpha'),
+        toggle('beta', false),
+        reconcile('invalid'),
+        toggle('invalid', false),
+        toggle('absent', true),
+        create('new'),
+        create('new'),
+        create('unknown'),
+        all,
+      ],
+    ),
+    tree(
+      [
+        ...skill,
+        { path: 'also', same: `${alpha}/SKILL.md` },
+        { path: 'library/skills/link' },
+        { path: 'library/skills/link/SKILL.md', link: '../alpha/SKILL.md' },
+        { path: 'library/skills/long' },
+        { path: 'library/skills/long/SKILL.md', text: 'x', times: 262_145 },
+      ],
+      [
+        write('alpha', text, next),
+        write('alpha', text, 'stale'),
+        write('alpha', next, next),
+        write('link', next, 'no'),
+        write('missing', '', 'no'),
+        write('long', '', 'no'),
+        write('alpha', next, 'é', 131_073),
+        write('alpha', next, 'x', 262_144),
+      ],
+      { sourceRepoPath: '<root>/library', targets: {} },
+    ),
+    tree(library, [toggle('alpha', false), toggle('alpha', true), all]),
+    tree([...library, ...state('{')], [toggle('alpha', false), all]),
+    tree([...library, { path: tracker, link: '../one' }], [toggle('alpha', false), all]),
+    tree([...library, { path: tracker }, { path: `${tracker}/state.json`, link: '../../also' }], [all]),
+    tree([], [all, reconcile('alpha'), toggle('alpha', true), write('alpha', '', '')], {}),
+    tree(
+      [
+        ...skill,
+        { path: 'settings' },
+        { path: 'home/.config', link: '../settings' },
+        { path: 'tools/existing' },
+        { path: 'home/.claude', link: '../tools' },
+      ],
+      [reconcile('alpha'), toggle('alpha', false), create('new'), create('new'), create('direct')],
+      {
+        sourceRepoPath: '<root>/library',
+        targets: {
+          tool: target('home/.claude/existing'),
+          new: target('home/.claude/existing/new/deep', false),
+          direct: target('home/.claude/direct', false),
+        },
+      },
+    ),
+    tree(
+      [
+        ...library,
+        { path: 'alias', link: 'one' },
+        { path: 'file', text: 'Keep me' },
+      ],
+      [all, create('alias'), create('below'), create('file')],
+      {
+        sourceRepoPath: '<root>/library',
+        targets: { alias: target('alias'), below: target('file/deep'), file: target('file') },
+      },
+    ),
+    tree(
+      [
+        ...library,
+        { path: 'home/.config' },
+        { path: 'home/.config/ai-usage', link: '../../settings' },
+        { path: 'settings/skills-projection-locks', mode: 0o755 },
+      ],
+      [all, toggle('alpha', false)],
+      { sourceRepoPath: '<root>/library', targets: { tool: target('one') } },
+    ),
+    tree(
+      [
+        ...library,
+        { path: 'home/.config/ai-usage' },
+        { path: 'home/.config/ai-usage/skills-projection-locks', link: '../../../elsewhere' },
+        { path: 'elsewhere' },
+      ],
+      [all, create('tool')],
+      { sourceRepoPath: '<root>/library', targets: { tool: target('one') } },
+    ),
+  ];
+};
