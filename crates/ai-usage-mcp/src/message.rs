@@ -10,6 +10,9 @@ use serde_json::{Map, Value, json};
 
 const MEMBERS: [&str; 4] = ["id", "jsonrpc", "method", "params"];
 const LARGEST_INTEGER: f64 = 9_007_199_254_740_991.0;
+/// So many levels of a message are read. The answer is the same without the rest: a call whose arguments go deeper has more
+/// elements than are taken.
+const LEVELS: usize = 100;
 
 /// What a client calls a request: `1` and `"1"` are two of them.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -50,7 +53,7 @@ impl Message {
     /// A request or a notification. Everything else is nothing: a text that is no JSON, a batch, an answer to a request
     /// that nobody sent, a member that the protocol does not know.
     pub(crate) fn read(line: &[u8]) -> Option<Self> {
-        let message: Value = json_input::from_str(&String::from_utf8_lossy(line)).ok()?;
+        let message = json_input::down_to(&String::from_utf8_lossy(line), LEVELS).ok()?;
         let members = object(&message)?;
         let is_known = |name: &String| MEMBERS.contains(&name.as_str());
         if !members.keys().all(is_known) || message["jsonrpc"] != "2.0" {

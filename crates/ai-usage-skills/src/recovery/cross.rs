@@ -299,6 +299,8 @@ fn a_target_has_one_lock_in_both_applications() {
             assert!(begun.elapsed() < Duration::from_secs(60), "nobody comes for the lock");
             std::thread::sleep(Duration::from_millis(5));
         }
+        // One that does not wait for this lock is through by then, and found no note.
+        std::thread::sleep(Duration::from_secs(1));
         assert!(child.try_wait().unwrap().is_none());
         fs::write(&note, "rust").unwrap();
         child

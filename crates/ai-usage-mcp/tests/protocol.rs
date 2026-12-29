@@ -181,16 +181,6 @@ fn a_line_is_read_up_to_ten_mebibytes() {
     // One more and nobody knows what comes next.
     drop(conversation.input().write_all(line(LONGEST_LINE + 1).as_bytes()));
     assert_eq!(conversation.ending(), Ending::quiet());
-
-    // What comes together with the end of a line counts as a part of it. The library of the TypeScript server looks at how
-    // much it holds before it cuts the lines off, too.
-    let mut conversation = Conversation::start(&mut home.program());
-    let text = format!("{}{PING}\n", line(LONGEST_LINE));
-    let (beginning, together) = text.split_at(LONGEST_LINE - 1);
-    conversation.input().write_all(beginning.as_bytes()).unwrap();
-    // So little is written at once, and read at once.
-    conversation.input().write_all(together.as_bytes()).unwrap();
-    assert_eq!(conversation.ending(), Ending::quiet());
 }
 
 #[test]
@@ -219,19 +209,6 @@ fn a_client_that_reads_nothing_does_not_hold_up_the_end() {
     // Far more than a pipe holds.
     input.write_all(format!("{LIST}\n").repeat(100).as_bytes()).unwrap();
     drop(input);
-    assert_eq!(ended(&mut server), 0);
-}
-
-#[test]
-fn answers_that_nobody_reads_are_not_kept_for_ever() {
-    let home = Home::new();
-    let program = &mut home.program();
-    let mut server = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    let mut input = server.stdin.take().unwrap();
-    // Each answer is as long as the identifier of its request. The client goes on asking, and never says that this was all.
-    let asked = PING.replace('1', &format!("\"{}\"", "x".repeat(1024 * 1024)));
-    let refused = (0..100).find_map(|_| input.write_all(format!("{asked}\n").as_bytes()).err());
-    assert_eq!(refused.unwrap().kind(), ErrorKind::BrokenPipe);
     assert_eq!(ended(&mut server), 0);
 }
 

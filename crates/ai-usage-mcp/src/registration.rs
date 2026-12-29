@@ -99,6 +99,8 @@ pub(crate) enum Failure {
     /// The configuration of OpenCode is none that this program rewrites. `code` is the name of the error of the system
     /// behind it, if there is one.
     Refused { reason: Reason, code: Option<&'static str> },
+    /// Somebody stopped this program.
+    Stopped { exit_code: u8 },
     /// Beside the configuration, by a write that failed.
     TemporaryFileLeft,
     /// Nothing that would help the person is known of it.
@@ -163,7 +165,7 @@ impl Failure {
             Self::TemporaryFileLeft => "ai-usage MCP registration failed and could not remove its temporary file \
                                         beside the target.\n"
                 .to_owned(),
-            Self::Other => "ai-usage MCP registration failed.\n".to_owned(),
+            Self::Stopped { .. } | Self::Other => "ai-usage MCP registration failed.\n".to_owned(),
         }
     }
 }
