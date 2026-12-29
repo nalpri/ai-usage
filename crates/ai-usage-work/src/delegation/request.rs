@@ -236,6 +236,11 @@ pub(super) fn checkout_path(value: &Value) -> Option<String> {
     is_plain.then(|| format!("/{}", parts.join("/")))
 }
 
+/// Whether a path is written as [`checkout_path`] writes it, so that no other text names the same place.
+pub(crate) fn is_checkout_path(path: &str) -> bool {
+    checkout_path(&Value::from(path)).as_deref() == Some(path)
+}
+
 fn read_scope(scope: &Map<String, Value>, issues: &mut Issues) -> Option<Scope> {
     let revision = |name: &str, issues: &mut Issues| {
         let revision = scope.get(name).and_then(Value::as_str).filter(|text| is_revision(text));

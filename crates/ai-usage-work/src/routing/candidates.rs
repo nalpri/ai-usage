@@ -17,6 +17,8 @@ use super::declarations::{Declaration, DeclaredTarget};
 use super::{Target, windows};
 
 /// How long an observation of a client says something of now: twice the time between two.
+///
+/// This time and the next one are fixed. The TypeScript application has a `freshness` for them, and no caller gives it.
 pub(crate) const EXECUTOR_FRESH_MS: i64 = 30 * 60 * 1000;
 /// The same for a reading of the limits.
 pub(crate) const QUOTA_FRESH_MS: i64 = 15 * 60 * 1000;
@@ -58,23 +60,31 @@ pub struct Identity {
     pub state: IdentityState,
 }
 
+/// What a route rests on.
+#[derive(Clone, Debug)]
+pub(crate) struct Evidence {
+    /// When it was said: the declaration, else the reading of the limits.
+    pub(crate) said_at: Option<Instant>,
+    /// Where it comes from, in words that a person reads.
+    pub(crate) source: String,
+}
+
 /// One route. The models of one account are routes of their own that share its limits.
 #[derive(Clone, Debug)]
 pub struct Candidate<'a> {
     pub account_scope: Option<&'a str>,
     /// What somebody can do so that nothing is missing any more.
     pub actions: Vec<String>,
+    /// The only thing that it may review: what it was made for, when the declaration admits that.
+    pub(crate) authorized_target: Option<Target>,
     pub(crate) availability: Availability,
     pub(crate) availability_freshness: Freshness,
     /// `None` for an account that is only known by its limits. Nothing allows a review with it.
     pub declaration: Option<&'a Declaration>,
-    /// When what it rests on was said: the declaration, else the reading of the limits.
-    pub(crate) evidence_at: Option<Instant>,
+    pub(crate) evidence: Evidence,
     pub harness: ExecutorHarness,
     pub id: String,
     pub identity: Identity,
-    /// Whether the declaration admits what is to be reviewed.
-    pub(crate) is_admitted: bool,
     /// Whether the client says that it is paid by use, against the declaration.
     pub(crate) is_paid_by_use: bool,
     pub machine_id: &'a str,
@@ -427,14 +437,14 @@ impl<'a> Route<'_, 'a> {
             candidates.push(Candidate {
                 account_scope: Some(&declaration.account_scope),
                 actions: without_repeats(actions),
+                authorized_target: is_admitted.then(|| target.clone()),
                 availability: self.client.availability,
                 availability_freshness: self.client.freshness,
                 declaration: Some(declaration),
-                evidence_at: Some(declaration.declared_at),
+                evidence: self.evidence(&scope, index, quota),
                 harness: declaration.harness,
                 id,
                 identity: self.identity.clone(),
-                is_admitted,
                 is_paid_by_use: paid_by_use.is_some(),
                 machine_id: &declaration.machine_id,
                 model,
@@ -442,6 +452,30 @@ impl<'a> Route<'_, 'a> {
                 quota_freshness,
                 resource: self.resource.to_owned(),
             });
+        }
+    }
+
+    /// `index` is the place of the model among those that are declared.
+    fn evidence(&self, scope: &str, index: usize, quota: Option<&ProviderStatus>) -> Evidence {
+        let declared_at = self.declaration.declared_at;
+        let not_observed = || "not observed".to_owned();
+        let model = if index == 0 {
+            String::new()
+        } else {
+            format!(", alternate model {index} of {scope}")
+        };
+        let client = self
+            .client
+            .observation
+            .map_or_else(not_observed, |seen| format!("observed {}", seen.observed_at));
+        let limits = quota.map_or_else(not_observed, |quota| {
+            format!("stored {} observation {}", quota.source.as_str(), quota.generated_at)
+        });
+        Evidence {
+            said_at: Some(declared_at),
+            source: format!(
+                "Declared in routing.executors[] (declaredAt {declared_at}){model}; executor {client}; quota {limits}"
+            ),
         }
     }
 
@@ -550,15 +584,21 @@ fn only_observed<'a>(stream: &Stream<'a>, known: Known<'a>) -> Candidate<'a> {
     Candidate {
         account_scope: stream.account,
         actions: without_repeats(actions),
+        authorized_target: None,
         availability: client.availability,
         availability_freshness: client.freshness,
         declaration: None,
-        evidence_at: quota.and_then(|quota| Instant::parse(&quota.generated_at)),
+        evidence: Evidence {
+            said_at: quota.and_then(|quota| Instant::parse(&quota.generated_at)),
+            source: quota.map_or_else(
+                || "Ambiguous stored quota observations for this scope".to_owned(),
+                |quota| format!("Stored {} quota", quota.source.as_str()),
+            ),
+        },
         harness: stream.harness,
         resource: id.clone(),
         id,
         identity,
-        is_admitted: false,
         is_paid_by_use: false,
         machine_id: stream.machine,
         model: None,

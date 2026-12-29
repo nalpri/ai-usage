@@ -1,5 +1,7 @@
 //! Which route a review would take by itself, and whether everything that this rests on is known now.
 
+use std::collections::HashMap;
+
 use ai_usage_control::bounds;
 use ai_usage_control::routing as told;
 use ai_usage_control::routing::IdentityState;
@@ -10,11 +12,9 @@ use ai_usage_domain::quota::window::QuotaWindowScope;
 use ai_usage_domain::text::{cut, is_longer};
 
 use super::candidates::{Candidate, Freshness, Known, candidates};
-use super::evaluation::Evaluation;
+use super::evaluation::{Evaluation, evaluate};
 use super::{Target, is_id};
 
-/// More are not judged at all: a part of them would look like the whole.
-pub(crate) const MAX_CANDIDATES: usize = 128;
 const PREFERRED: ExecutorHarness = ExecutorHarness::ClaudeCode;
 /// Of what is told.
 const MAX_TOLD: usize = 8;
@@ -109,20 +109,16 @@ pub struct Recommendation<'a> {
 impl<'a> Recommendation<'a> {
     pub fn of(known: Known<'a>, target: &Target) -> Self {
         let candidates = candidates(known, target);
-        let refusals = refusals(candidates.len(), target);
+        let (evaluations, refusals) = match evaluate(&candidates, target, known.now) {
+            Ok(evaluations) => (evaluations.into_iter().map(Some).collect(), Vec::new()),
+            Err(refusals) => (vec![None; candidates.len()], refusals),
+        };
         let is_refused = !refusals.is_empty();
-        let routes: Vec<_> = candidates
-            .into_iter()
-            .map(|candidate| {
-                let evaluation = (!is_refused).then(|| Evaluation::of(&candidate, target, known.now));
-                (candidate, evaluation)
-            })
-            .collect();
         let mut recommendation = Self {
             chosen: None,
             now: known.now,
             reasons: refusals,
-            routes,
+            routes: candidates.into_iter().zip(evaluations).collect(),
         };
         if !is_refused {
             recommendation.choose();
@@ -262,13 +258,19 @@ impl<'a> Recommendation<'a> {
             .collect();
         ordered.sort_by_key(|(candidate, _)| chosen != Some(candidate.id.as_str()));
         ordered.truncate(MAX_TOLD);
+        // What stands against an id, and of several routes with the same one, against the last.
+        let evaluations: HashMap<&str, &Evaluation> = self
+            .routes
+            .iter()
+            .filter_map(|(candidate, evaluation)| Some((candidate.id.as_str(), evaluation.as_ref()?)))
+            .collect();
         let left_out = |kept: usize| self.routes.len().saturating_sub(kept) as u64;
         let recommendation = self.assess();
         let mut told = told::RoutingQualification {
             omitted_candidates: left_out(ordered.len()),
             candidates: ordered
                 .into_iter()
-                .map(|(candidate, evaluation)| tell(candidate, evaluation.as_ref()))
+                .map(|(candidate, _)| tell(candidate, evaluations.get(candidate.id.as_str()).copied()))
                 .collect(),
             chosen_candidate_id: chosen.map(str::to_owned),
             executors,
@@ -285,23 +287,6 @@ impl<'a> Recommendation<'a> {
         }
         told
     }
-}
-
-/// Why nothing is judged.
-fn refusals(candidates: usize, target: &Target) -> Vec<String> {
-    let mut refusals = Vec::new();
-    if candidates > MAX_CANDIDATES {
-        refusals.push(format!(
-            "Routing accepts at most {MAX_CANDIDATES} candidates; no subset was silently selected."
-        ));
-    }
-    if !target.is_named() {
-        refusals.push(
-            "The request must name one exact session or checkout and require a review-capable read-only review."
-                .to_owned(),
-        );
-    }
-    refusals
 }
 
 fn is_too_large(told: &told::RoutingQualification) -> bool {
