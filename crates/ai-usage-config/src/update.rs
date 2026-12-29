@@ -71,7 +71,8 @@ impl HomeDraft {
         self.exact.spelled(&text_of(&self.document)).into_owned()
     }
 
-    /// What the file says before this change.
+    /// What the file says before this change. Nothing of its `delegation` and `routing` goes back into the file from here:
+    /// half of a character has another one in its place there, which only serves to compare names.
     pub fn current(&self) -> &Config {
         &self.current
     }
