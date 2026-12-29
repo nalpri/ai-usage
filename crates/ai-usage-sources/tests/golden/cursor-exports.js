@@ -67,15 +67,38 @@ const counts = (column, ...values) =>
     }),
   );
 
-/** The date is the last one of the columns, so that the counts of each line are whole. */
-const cutDates = (dates, after = () => '') => {
+/** The date is the last one of the columns, so that the counts of each line are whole. No two lines are one request. */
+const datedLast = (dates) => {
   const columns = [...COLUMNS.slice(1), 'Date'];
+  const lines = dates.map((date, index) => line({ Date: date, 'Output Tokens': `${index}` }, columns));
+  return [columns.join(','), ...lines].join('\n');
+};
+const cutDates = (dates, after = () => '') => {
   const starts = dates.flatMap((date) =>
     Array.from(date, (_none, index) => date.slice(0, index + 1) + after(date.slice(index + 1))),
   );
-  const lines = [...new Set(starts)].map((start) => line({ Date: start }, columns));
-  return [columns.join(','), ...lines].join('\n');
+  return datedLast([...new Set(starts)]);
 };
+/** What a line that was cut, or a quote too many, may bring to the place of the date. */
+const NO_DATES = [
+  ...['0', '12', '13', '31', '32', '49', '50', '99', '9999', '10000', '33333', '275760', '275761', '9'.repeat(30)],
+  ...['0.1', '.1', '12.5', '0.3333333333333333', '$1', ' 5', '5 ', '-1'],
+  ...[
+    '1-2-3',
+    '1--2',
+    '1 -2',
+    '1.-2',
+    '1+2',
+    '1/2/49',
+    '+002026',
+    '+002026-07',
+    '+002026-07-1',
+    '-271821-04-19',
+    '-271821-05',
+  ],
+  ...[',3,12,4', '234,3,12,', '34,3,12,', '4,13,12,', '1,2,3,4', '2026,7,14', '2,30,26', '1:2', '1)2'],
+  ...['gpt-5', 'gpt-5.1', 'gpt 5', 'gpt5', 'claude-4.5-sonnet', 'composer-1', 'é-5', '٣', 'No', '$'],
+];
 const LARGEST = String(Number.MAX_SAFE_INTEGER);
 /** Later exports in which the Sessions of nobody grow together. */
 const GROWING = [
@@ -293,6 +316,14 @@ export const fixedHomes = () => [
       },
     ),
   ),
+  home('no date in its place', pass([database(), file('a', datedLast(NO_DATES))], { files: named('a') })),
+  one('the rest of a line that was cut', [
+    line(),
+    '12,0.3333333333333333',
+    '0,1,12,0.1',
+    '0.1',
+    'gpt-5,No,0,3,0,1,12,',
+  ]),
   one('models', [
     line({ Model: '' }),
     line({ Date: at(1), Model: ' \u00a0' }),
