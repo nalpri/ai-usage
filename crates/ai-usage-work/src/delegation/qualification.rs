@@ -29,6 +29,8 @@ use crate::routing::evaluation::{Evaluation, MAX_CANDIDATES, evaluate};
 use crate::routing::recommendation::Unsettled;
 use crate::routing::{Target, TargetKind, windows};
 
+/// Of the whole answer. Half of a character that a cut left in it counts three bytes here, and six in the TypeScript
+/// application, which can therefore leave out one more route at this very size.
 const MAX_BYTES: usize = 48 * 1024;
 /// Of a list of a route.
 const MAX_ENTRIES: usize = 12;
@@ -872,6 +874,9 @@ pub enum Decision {
 ///
 /// The digest and the time are not taken from `fresh`, which cannot vouch for itself. A route that the cited one never
 /// offered is refused, whatever the fresh one says.
+///
+/// What was stored is not judged here. Whoever reads it refuses what the TypeScript application does not read again, such
+/// as an id of a route or a declared path of more than 300 characters.
 pub fn decide(
     selection: &Selection,
     cited: Option<&Qualification>,
