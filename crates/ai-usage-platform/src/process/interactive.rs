@@ -60,6 +60,10 @@ impl InteractiveProcess {
         end
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.group.pid()
+    }
+
     /// How many bytes were written to the program.
     pub fn sent(&self) -> usize {
         self.sent
@@ -142,12 +146,17 @@ impl InteractiveProcess {
     /// Closes the input of the program, waits this long for it to end by itself, asks its group to end and waits this
     /// long again, then kills what is left. Returns once it is reaped.
     pub async fn stop(self, leaves_within: Duration, terminates_within: Duration) {
+        self.stop_and_wait(leaves_within, terminates_within).await;
+    }
+
+    /// Like stop, but reports whether we saw the child reaped.
+    pub async fn stop_and_wait(self, leaves_within: Duration, terminates_within: Duration) -> bool {
         // Its output is closed as well, so a program that is still writing does not wait for a reader.
         let Self {
             group, input, output, ..
         } = self;
         drop((input, output));
-        group.end(leaves_within, terminates_within).await;
+        group.end(leaves_within, terminates_within).await
     }
 }
 

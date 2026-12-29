@@ -68,7 +68,12 @@ impl ProcessGroup {
         })
     }
 
-    pub(super) fn take_input(&mut self) -> Option<ChildStdin> {
+    /// The group leader, until reaped.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    pub fn take_input(&mut self) -> Option<ChildStdin> {
         self.child.stdin.take()
     }
 
@@ -90,13 +95,13 @@ impl ProcessGroup {
 
     /// Waits this long for the child to end by itself, asks the group to end and waits this long again, then kills what
     /// is left of it and reaps the child.
-    pub(super) async fn end(mut self, leaves_within: Duration, terminates_within: Duration) {
+    pub(super) async fn end(mut self, leaves_within: Duration, terminates_within: Duration) -> bool {
         if timeout(leaves_within, self.ended()).await.is_err() {
             self.signal(Signal::TERM);
             // Killed below, whether or not it took the hint.
             let _is_on_time = timeout(terminates_within, self.ended()).await.is_ok();
         }
-        self.kill().await;
+        self.kill().await.is_some()
     }
 
     /// Kills the group, reaps the child and tells how it ended. `None` when somebody else reaped it.
