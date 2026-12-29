@@ -27,6 +27,8 @@ use crate::session::PullRequests;
 const VCS: &str = "/api/v1/session/vcs";
 /// Far longer than a busy machine needs to start a program, and shorter than what the programs here sleep.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// No lookup may end by itself while a test waits for another reason.
+const DEADLINE: Duration = Duration::from_secs(600);
 
 fn golden() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/session-vcs.json")).unwrap()
@@ -78,7 +80,7 @@ impl Fixture {
         )
         .unwrap()
         .telling(told.log());
-        services.pull_requests = PullRequests::new(&environment, PATIENCE);
+        services.pull_requests = PullRequests::new(&environment, DEADLINE);
         let router = application(Some(services), None, 3000).layer(Extension(ConnectInfo(ClientConnection::default())));
         Self {
             router,
@@ -261,7 +263,7 @@ async fn the_deadline_stops_the_whole_group() {
     tokio::time::pause();
     let began = tokio::time::Instant::now();
     let ((status, body), descendants) = tokio::join!(fixture.answer(&fixture.question), fixture.started(1));
-    assert!(began.elapsed() >= PATIENCE);
+    assert!(began.elapsed() >= DEADLINE);
     tokio::time::resume();
     let expected = &golden()["timedOut"];
     assert_eq!(status.as_u16(), expected["status"]);
