@@ -121,8 +121,9 @@ report with its Sessions, the Work reads, and what the operator does to tasks
 in the engine.
 
 A local campaign on a Mac continues from `3f0f0734`. Its commits are on the
-branches `mac/*` and none of them is on main. It checks on macOS only and claims
-no new scenario, because the harness needs Linux x64.
+branches `mac/*` and none of them is on main. It checks on macOS, and the checks of
+its pull requests run on Linux. It claims no new scenario, because the harness needs
+Linux x64 and nobody here waits for it.
 
 | Packet | Local work | State on 29 December 2026 |
 | --- | --- | --- |
@@ -133,15 +134,18 @@ no new scenario, because the harness needs Linux x64.
 | C1 | Project aliases, project groups and campaign labels, on top of #381 | Reviewed, draft #386 |
 | C3 | The rules of the routes of a delegation, from #376 | Reviewed, draft #385 |
 | C1 | The tickets of Jira as an engine source, from #379 | Reviewed, draft #387 |
-| C4 | Changing the Skills on the disk, from #372 | In progress |
+| C4 | Changing the Skills on the disk, from #372 | Reviewed, draft #390 |
 | C3 | Review attempts and delegation jobs in the store | Reviewed, draft #388 |
 | C3 | Starting a review with Claude or Codex | In progress |
-| C3 | The view of a delegation and the strict reading of a qualification | In progress |
-| C3 | The attention of the work and the context of a directory | In progress |
+| C3 | The view of a delegation and the strict reading of a qualification, on top of #385 and #388 | Reviewed, draft #392 |
+| C3 | The attention of the work and the context of a directory, on top of #385 | Reviewed, draft #391 |
 | C3 | The tool server and its registration | In progress |
 | C3 | Delegations and the context of a directory on the command line | In progress |
 | C1 | The pull requests of a Session, asked from the web server | Reviewed, draft #389 |
 | C1 | The course of a Session, read from the local histories | In progress |
+| C1 | A Codex Session called whole when a part is missing, a defect of main | In progress |
+| C4 | The page of the Skills, through the web server | In progress |
+| C3 | What the pages of Work, routing and delegation read, through the web server | In progress |
 
 ### December 14 report maintenance
 
