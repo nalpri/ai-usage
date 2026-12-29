@@ -1,0 +1,129 @@
+//! Replay every answer, then compare the raw SQLite columns including serialized JSON and the frozen SHAs.
+use super::{GOLDEN, decode, snapshot, store};
+use ai_usage_store::{StoreError, delegations as jobs, reviews as attempts};
+use ai_usage_store_writer::{StoreWriter, delegations as d, reviews as r};
+use rusqlite::types::ValueRef;
+use serde_json::{Value, json};
+use std::{path::Path, process::Command};
+
+fn apply(w: &mut StoreWriter, op: &str, i: &Value) -> Result<Value, StoreError> {
+    let s = |k: &str| i[k].as_str().unwrap();
+    let a = || s("attemptId");
+    let j = || s("jobId");
+    let machine = || s("machineId");
+    let at = || s("at");
+    let evidence = || decode(&i["evidence"]);
+    match op {
+        "requestReviewAttempt" => Ok(json!(r::request_review_attempt(w, &decode(&i["attempt"]))?)),
+        "transitionReviewAttempt" => r::transition_review_attempt(w, a(), &decode(i)),
+        "markReviewAttemptsLost" => r::mark_review_attempts_lost(w, machine(), at(), |_| s("reason").into()),
+        "releaseReviewAttemptReservation" => {
+            r::release_review_attempt_reservation(w, a(), at(), evidence(), i.get("outcome"))
+        }
+        "queryReviewReservations" => Ok(json!(attempts::reservations::query_review_reservations(
+            &snapshot(w),
+            machine()
+        )?)),
+        "queryReviewAttempts" => Ok(json!(attempts::query_review_attempts(&snapshot(w), &decode(i))?)),
+        "requestDelegationJob" => Ok(json!(d::request_delegation_job(
+            w,
+            &decode(&i["job"]),
+            decode(&i["limits"])
+        )?)),
+        "transitionDelegationJob" => d::transition_delegation_job(w, j(), &decode(i)),
+        "requestDelegationCancel" => d::request_delegation_cancel(w, j(), at()),
+        "markDelegationJobsLost" => d::mark_delegation_jobs_lost(w, machine(), at(), |_| s("reason").into()),
+        "releaseDelegationJobReservation" => {
+            d::release_delegation_job_reservation(w, j(), at(), evidence(), i.get("outcome"))
+        }
+        "recordDelegationEvaluation" => d::record_delegation_evaluation(w, &decode(&i["evaluation"])),
+        "recordDelegationQualification" => {
+            d::record_delegation_qualification(w, machine(), s("requestDigest"), s("purpose"), &i["qualification"])
+        }
+        "readDelegationQualification" => {
+            jobs::read_delegation_qualification(&snapshot(w), machine(), s("qualificationId"))
+        }
+        "queryDelegationJobs" => Ok(json!(jobs::query_delegation_jobs(&snapshot(w), &decode(i))?)),
+        "queryDelegationEvaluations" => Ok(json!(jobs::query_delegation_evaluations(
+            &snapshot(w),
+            &i["jobIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().unwrap())
+                .collect::<Vec<_>>()
+        )?)),
+        "readDelegationJob" => Ok(jobs::read_delegation_job(w.path(), j())),
+        "readDelegationJobs" => Ok(jobs::read_delegation_jobs(w.path(), &decode(i))),
+        "countDelegationRetryChain" => Ok(json!(jobs::count_delegation_retry_chain(
+            &snapshot(w),
+            i["retryOf"].as_str()
+        )?)),
+        "queryDelegationModelTally" => jobs::query_delegation_model_tally(&snapshot(w)),
+        "queryDelegationCatalogTally" => Ok(json!(jobs::query_delegation_catalog_tally(
+            &snapshot(w),
+            &decode::<Vec<_>>(&i["entries"])
+        )?)),
+        _ => unreachable!("unknown operation {op}"),
+    }
+}
+
+fn compare(trace: &Value, seed: &str) {
+    let (_temp, mut w) = store();
+    for (index, step) in trace["trace"].as_array().unwrap().iter().enumerate() {
+        let op = step["operation"].as_str().unwrap();
+        let answer = apply(&mut w, op, &step["input"]).unwrap_or_else(|e| json!({"error":e.reason().as_str()}));
+        assert_eq!(answer, step["answer"], "seed {seed}, step {index}, {op}");
+    }
+    snapshot(&w)
+        .read("compare", |db| {
+            for table in [
+                "review_attempts",
+                "delegation_jobs",
+                "delegation_qualifications",
+                "delegation_evaluations",
+            ] {
+                let mut query = db.prepare(&format!("SELECT * FROM {table} ORDER BY rowid LIMIT 1001"))?;
+                let mut rows = query.query([])?;
+                let expected = trace["rows"][table].as_array().unwrap();
+                for (index, values) in expected.iter().enumerate() {
+                    let row = rows.next()?.unwrap();
+                    for name in row.as_ref().column_names() {
+                        let actual = match row.get_ref(name)? {
+                            ValueRef::Null => Value::Null,
+                            ValueRef::Integer(i) => json!(i),
+                            ValueRef::Real(number) => json!(number),
+                            ValueRef::Text(text) => json!(std::str::from_utf8(text).unwrap()),
+                            ValueRef::Blob(_) => unreachable!("no blob columns in the synthetic store"),
+                        };
+                        assert_eq!(actual, values[name], "seed {seed}, {table}, row {index}, {name}");
+                    }
+                }
+                assert!(rows.next()?.is_none());
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn recorded_operations_match_the_typescript_store() {
+    compare(&serde_json::from_str(GOLDEN).unwrap(), "golden");
+}
+
+#[test]
+#[ignore = "needs Bun and the TypeScript dependencies"]
+fn seeded_operations_match_the_typescript_store() {
+    let seed = std::env::var("SEED").unwrap_or_else(|_| "376".into());
+    let home = tempfile::TempDir::new().unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/typescript/reviews.js");
+    let output = Command::new("bun")
+        .env("HOME", home.path())
+        .arg("--no-env-file")
+        .arg(script)
+        .arg(&seed)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    compare(&serde_json::from_slice(&output.stdout).unwrap(), &seed);
+}
