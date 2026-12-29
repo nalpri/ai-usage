@@ -90,7 +90,6 @@ test('Quotas follows the provider, the machine and the period of its address', a
 const NOT_ANSWERED = [
   ['/delegation', 'This server does not answer delegation.settings yet.'],
   ['/work/sessions', 'This server does not answer delegation.jobs yet.'],
-  ['/skills', 'This server does not answer skills.observations yet.'],
 ] as const;
 
 for (const [address, message] of NOT_ANSWERED) {

@@ -46,6 +46,16 @@ test.beforeEach(async ({ machine }) => {
   await machine.createStore();
 });
 
+test('a Skill with no producer passes has only a provisional verdict', async ({ machine, page }) => {
+  await nameLibrary(page, await makeSkillLibrary(machine.home, PURPOSES));
+  await press(page, row(page, NOTES).getByRole('link', { exact: true, name: NOTES }));
+  const detail = drawer(page, NOTES).getByRole('region', { name: 'Skill observations' });
+  const verdict = detail.locator('[data-skill-observations-verdict="never-observed"]');
+  await expect(verdict).toBeVisible();
+  await expect(verdict).toHaveAttribute('data-verdict-provisional', 'true');
+  await expect(verdict).toContainText('invocation history is incomplete');
+});
+
 test('the Skills of a library are linked, and one is switched off and on again', async ({ machine, page }) => {
   const library = await makeSkillLibrary(machine.home, PURPOSES);
   const linkOf = (skill: string): Readonly<Record<string, string>> => ({

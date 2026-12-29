@@ -2032,6 +2032,188 @@
         }
       }
     },
+    "/api/v1/skills/observations": {
+      "post": {
+        "summary": "The evidence of use of each Skill on this machine, and the verdict it supports.",
+        "operationId": "skills.observations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillObservations"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/skills/previewReconcileAll": {
       "post": {
         "summary": "What a reconciliation of all Skills would do now. Nothing is done.",
@@ -7440,6 +7622,86 @@
         },
         "additionalProperties": false
       },
+      "ObservedSkill": {
+        "type": "object",
+        "required": [
+          "deletionCandidate",
+          "lastObservedAt",
+          "managed",
+          "projectedEverywhere",
+          "resolvedPaths",
+          "resolvedPathsTruncated",
+          "skillName",
+          "tallies",
+          "unmanagedResidence",
+          "verdict",
+          "verdictProvisional"
+        ],
+        "properties": {
+          "deletionCandidate": {
+            "type": "boolean"
+          },
+          "lastObservedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "managed": {
+            "type": "boolean"
+          },
+          "projectedEverywhere": {
+            "type": "boolean"
+          },
+          "resolvedPaths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "maxItems": 8
+          },
+          "resolvedPathsTruncated": {
+            "type": "boolean"
+          },
+          "skillName": {
+            "type": "string",
+            "description": "Names in histories need not be names the library accepts.",
+            "maxLength": 512,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$"
+          },
+          "tallies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillObservationTally"
+            },
+            "maxItems": 64
+          },
+          "unmanagedResidence": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SkillResidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/SkillVerdict"
+          },
+          "verdictProvisional": {
+            "type": "boolean",
+            "description": "An incomplete read can weaken a claim of absence."
+          }
+        },
+        "additionalProperties": false
+      },
       "OpenPrLeft": {
         "type": "object",
         "description": "It is open, and nothing more is known of what comes next.",
@@ -11813,6 +12075,42 @@
         "description": "Who defines the field.",
         "enum": ["standard", "known-extension", "unknown-extension"]
       },
+      "SkillHarnessIncompleteness": {
+        "type": "object",
+        "required": [
+          "exposure",
+          "exposureUnattributed",
+          "invocation",
+          "invocationUnattributed"
+        ],
+        "properties": {
+          "exposure": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 32
+          },
+          "exposureUnattributed": {
+            "type": "boolean"
+          },
+          "invocation": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 32
+          },
+          "invocationUnattributed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "SkillInvocation": {
         "type": "string",
         "description": "Who may start a Skill.",
@@ -11884,6 +12182,121 @@
           },
           "snapshot": {
             "$ref": "#/components/schemas/SkillsSnapshot"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillObservability": {
+        "type": "string",
+        "enum": ["observable", "not-observable"]
+      },
+      "SkillObservationHarness": {
+        "type": "object",
+        "required": ["harnessKey", "label", "observability"],
+        "properties": {
+          "harnessKey": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "observability": {
+            "$ref": "#/components/schemas/SkillObservability"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillObservationTally": {
+        "type": "object",
+        "required": [
+          "count",
+          "harnessKey",
+          "harnessLabel",
+          "lastObservedAt",
+          "tier"
+        ],
+        "properties": {
+          "count": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "harnessKey": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "harnessLabel": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "lastObservedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/SkillObservationTier"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillObservationTier": {
+        "type": "string",
+        "enum": ["declared", "inferred", "exposed"]
+      },
+      "SkillObservations": {
+        "type": "object",
+        "required": [
+          "harnesses",
+          "harnessIncompleteness",
+          "invocationLowerBound",
+          "lowerBound",
+          "producerCompletenessMissing",
+          "producerProofValidUntil",
+          "skills",
+          "skipped"
+        ],
+        "properties": {
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillObservationHarness"
+            },
+            "maxItems": 32,
+            "minItems": 1
+          },
+          "harnessIncompleteness": {
+            "$ref": "#/components/schemas/SkillHarnessIncompleteness"
+          },
+          "invocationLowerBound": {
+            "type": "boolean"
+          },
+          "lowerBound": {
+            "type": "boolean"
+          },
+          "producerCompletenessMissing": {
+            "type": "boolean"
+          },
+          "producerProofValidUntil": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObservedSkill"
+            },
+            "maxItems": 4096
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/Count"
           }
         },
         "additionalProperties": false
@@ -11968,6 +12381,10 @@
           }
         },
         "additionalProperties": false
+      },
+      "SkillResidence": {
+        "type": "string",
+        "enum": ["runtime-installed", "project-owned", "external"]
       },
       "SkillRuntimeDirectory": {
         "type": "string",
@@ -12210,6 +12627,15 @@
         "type": "string",
         "description": "The worst that is wrong with a Skill.",
         "enum": ["valid", "warning", "invalid"]
+      },
+      "SkillVerdict": {
+        "type": "string",
+        "enum": [
+          "invoked",
+          "invoked-unmanaged",
+          "offered-only",
+          "never-observed"
+        ]
       },
       "SkillsConfig": {
         "type": "object",

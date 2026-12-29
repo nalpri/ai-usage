@@ -20,6 +20,7 @@ import { quotaConversations } from './quota.js';
 import { randomOf } from './random.js';
 import { reportConversations } from './report.js';
 import { sessionConversations } from './session.js';
+import { skillConversations } from './skills.js';
 import { syncConversations } from './sync.js';
 import { workConversations } from './work.js';
 
@@ -33,6 +34,7 @@ const CONVERSATIONS = [
   syncConversations,
   quotaConversations,
   workConversations,
+  skillConversations,
 ];
 
 const LONGEST_MS = 60_000;
@@ -85,6 +87,7 @@ const count = Number(process.env.COUNT);
 const random = randomOf(Number(process.env.SEED), 1 + store.number);
 
 const answerOf = async (origin, { body, operation }) => {
+  const began = Date.now();
   const response = await fetch(`${origin}api/v1/${operation.replace('.', '/')}`, {
     body,
     headers: { 'content-type': 'application/json' },
@@ -93,7 +96,17 @@ const answerOf = async (origin, { body, operation }) => {
   });
   const text = await response.text();
   try {
-    return { bytes: Buffer.byteLength(text), status: response.status, value: JSON.parse(text) };
+    const value = JSON.parse(text);
+    // Each server reads its own clock. Check the deadline against the interval of its request before comparing.
+    if (operation === 'skills.observations' && response.ok) {
+      const at = Date.parse(value.producerProofValidUntil) - 60_000;
+      if (at >= began && at <= Date.now()) {
+        value.producerProofValidUntil = 'one minute from the read';
+      } else {
+        value.invalidDeadline = origin;
+      }
+    }
+    return { bytes: Buffer.byteLength(text), status: response.status, value };
   } catch {
     return { bytes: 0, status: response.status, value: { notJson: text.slice(0, 200) } };
   }

@@ -346,6 +346,9 @@ fn it_answers_as_the_typescript_application_does() {
         run.count,
         told.join("\n\n")
     );
+    for status in [200, 400, 503] {
+        assert!(answers.contains_key(format!("skills.observations {status}").as_str()));
+    }
     let unseen: Vec<_> = known.iter().filter(|(_, seen)| **seen == 0).collect();
     assert!(
         unseen.is_empty(),

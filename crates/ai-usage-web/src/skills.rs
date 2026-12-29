@@ -9,6 +9,7 @@
 
 mod disk;
 mod known_projects;
+mod observations;
 mod wire;
 
 use std::convert::Infallible;
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::sections;
+use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_config::update::Section;
 use ai_usage_contract::bounds;
 use ai_usage_contract::operation::Operation;
@@ -28,7 +30,7 @@ use ai_usage_skills::library::Library;
 use ai_usage_skills::settings::Settings;
 use ai_usage_store::local_projects::{LocalProject, local_projects};
 use ai_usage_store::served::ServedRevision;
-use ai_usage_store::{StoreError, StoreErrorReason, text_order};
+use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot, text_order};
 use serde_json::Value;
 
 pub(crate) use self::disk::Disk;
@@ -177,8 +179,14 @@ struct Files {
 impl Files {
     /// The library that the settings name now: somebody may have changed them since the last request.
     fn library(&self) -> Option<Library> {
-        let settings = self.configuration.read_effective().ok()?.skills.unwrap_or_default();
-        Library::new(Settings::new(settings).ok()?, self.home.to_str()?, self.clock).ok()
+        Some(self.configured()?.0)
+    }
+
+    fn configured(&self) -> Option<(Library, SourcePolicies)> {
+        let config = self.configuration.read_effective().ok()?;
+        let settings = Settings::new(config.skills.unwrap_or_default()).ok()?;
+        let library = Library::new(settings, self.home.to_str()?, self.clock).ok()?;
+        Some((library, config.source_policies))
     }
 
     fn save(&self, settings: contract::SkillsConfig) -> Option<()> {
@@ -215,33 +223,28 @@ impl Services {
         &self,
         work: impl FnOnce(&Files) -> Option<O::Answer> + Send + 'static,
     ) -> Result<Encoded<O>, Failure> {
-        let files = Files {
+        let files = self.skill_files();
+        let answered = self.skills.run(move || encode::<O>(&work(&files)?));
+        answered.await.flatten().ok_or_else(unavailable::<O>)
+    }
+
+    fn skill_files(&self) -> Files {
+        Files {
             configuration: self.configuration.clone(),
             home: self.home.clone(),
             clock: self.clock,
-        };
-        let answered = self.skills.run(move || {
-            let answer = work(&files)?;
-            bounds::check(&answer).ok()?;
-            Encoded::within(&answer, O::MAXIMUM_ANSWER_BYTES).ok()
-        });
-        answered.await.flatten().ok_or_else(unavailable::<O>)
+        }
     }
 
     /// Where the Sessions of the report ran that is served. Without a store or a report there are none.
     async fn projects_of_sessions<O: Operation>(&self) -> Result<Vec<LocalProject>, Failure> {
         let clock = self.clock;
-        let read = self.read_served(move |snapshot| {
-            let now = || clock.now().as_millisecond();
-            ServedRevision::read_when(snapshot, None, now, |revision| {
-                local_projects(revision, &text_order::TextOrder::new()?)
-            })
-        });
+        let read = self.read_served(move |snapshot| session_projects(snapshot, clock));
         read.await?.or_else(|error: StoreError| match error.reason() {
-            StoreErrorReason::StoreMissing
-            | StoreErrorReason::RevisionUnavailable
-            | StoreErrorReason::RevisionExpired => Ok(Vec::new()),
-            StoreErrorReason::Busy
+            StoreErrorReason::StoreMissing => Ok(Vec::new()),
+            StoreErrorReason::RevisionUnavailable
+            | StoreErrorReason::RevisionExpired
+            | StoreErrorReason::Busy
             | StoreErrorReason::Corrupt
             | StoreErrorReason::InvalidInput
             | StoreErrorReason::MachineUnavailable
@@ -254,6 +257,29 @@ impl Services {
             | StoreErrorReason::StorageFailure => Err(unavailable::<O>()),
         })
     }
+}
+
+/// A machine can have a history of Skills before it has a current report.
+fn session_projects(snapshot: &StoreSnapshot, clock: Clock) -> Result<Vec<LocalProject>, StoreError> {
+    let now = || clock.now().as_millisecond();
+    ServedRevision::read_when(snapshot, None, now, |revision| {
+        local_projects(revision, &text_order::TextOrder::new()?)
+    })
+    .or_else(|error| {
+        if matches!(
+            error.reason(),
+            StoreErrorReason::RevisionUnavailable | StoreErrorReason::RevisionExpired
+        ) {
+            Ok(Vec::new())
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn encode<O: Operation>(answer: &O::Answer) -> Option<Encoded<O>> {
+    bounds::check(answer).ok()?;
+    Encoded::within(answer, O::MAXIMUM_ANSWER_BYTES).ok()
 }
 
 fn unavailable<O: Operation>() -> Failure {

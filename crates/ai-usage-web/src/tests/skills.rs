@@ -14,6 +14,7 @@ use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::clock::Clock;
 use axum::http::StatusCode;
 use reqwest::RequestBuilder;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
@@ -132,8 +133,29 @@ impl Place {
         serde_json::from_str(&text).unwrap()
     }
 
+    /// The store that a course names, if it has one.
+    fn store(&self, golden: &Value, course: &Value) -> Option<Store> {
+        let name = course["store"].as_str()?;
+        let change = golden["stores"][name].as_str().unwrap_or_default();
+        let of_place = "UPDATE served_report_rows SET source_row_json = replace(source_row_json, '<root>'";
+        let change = self.within(change);
+        let damage = format!("{of_place}, '{}'); PRAGMA foreign_keys = OFF; {change}", self.root);
+        let store = Store::new(golden, "sessions").change(&damage);
+        match name {
+            "empty file" => fs::write(store.path(), "").unwrap(),
+            "damaged" => fs::write(store.path(), "Not SQLite").unwrap(),
+            _ => {}
+        }
+        Some(store)
+    }
+
     /// The server of the person whose home is there.
     async fn server(&self, database: PathBuf) -> Server {
+        // Of a lock and of a file it counts how old they are.
+        self.server_at(database, Clock::from_environment().unwrap()).await
+    }
+
+    async fn server_at(&self, database: PathBuf, clock: Clock) -> Server {
         let home = self.at("home");
         let parts = Parts {
             configuration: ConfigFiles::new(&home, &self.at("installation")),
@@ -141,8 +163,7 @@ impl Place {
                 home,
                 ..places(database)
             },
-            // Of a lock and of a file it counts how old they are.
-            clock: Clock::from_environment().unwrap(),
+            clock,
             ..Parts::default()
         };
         parts.serve().await
@@ -189,20 +210,24 @@ fn sending(server: &Server, procedure: &str, body: impl Into<String>) -> Request
     server.post(&path, body).header("origin", &server.origin)
 }
 
+fn courses(golden: &Value) -> impl Iterator<Item = &Value> {
+    golden["courses"].as_array().unwrap().iter()
+}
+
+/// Whether a course asks how the Skills are used, at the moment of the golden file.
+fn is_about_use(course: &Value) -> bool {
+    course["steps"][0]["ask"] == "observations"
+}
+
 #[tokio::test]
 async fn the_skills_are_shown_and_changed_as_by_the_typescript_application() {
     let golden = golden();
     let long = long_texts(&golden);
     let mut asked = BTreeSet::new();
-    for course in golden["courses"].as_array().unwrap() {
+    for course in courses(&golden).filter(|course| !is_about_use(course)) {
         let place = Place::new();
         place.plant(&course["entries"]);
-        let store = course["store"].as_str().map(|name| {
-            let change = golden["stores"][name].as_str().unwrap_or_default();
-            let of_place = "UPDATE served_report_rows SET source_row_json = replace(source_row_json, '<root>'";
-            let damage = format!("{of_place}, '{}'); PRAGMA foreign_keys = OFF; {change}", place.root);
-            Store::new(&golden, "sessions").change(&damage)
-        });
+        let store = place.store(&golden, course);
         let database = store.as_ref().map_or_else(|| place.at("no-store.sqlite"), Store::path);
         let server = place.server(database).await;
         let mut before = place.listing();
@@ -244,6 +269,59 @@ async fn the_skills_are_shown_and_changed_as_by_the_typescript_application() {
         }
     }
     assert_eq!(asked.len(), 13, "{asked:?}");
+}
+
+/// The answers are compared as they are written, with the order of their members.
+#[tokio::test]
+async fn how_the_skills_are_used_is_told_in_the_bytes_of_the_typescript_application() {
+    let golden = golden();
+    let moment = jiff::Timestamp::from_millisecond(golden["clock"].as_i64().unwrap()).unwrap();
+    let mut statuses = BTreeSet::new();
+    for course in courses(&golden).filter(|course| is_about_use(course)) {
+        let place = Place::new();
+        place.plant(&course["entries"]);
+        let store = place.store(&golden, course);
+        let database = store.as_ref().map_or_else(|| place.at("no-store.sqlite"), Store::path);
+        // Another program is in the middle of a change.
+        let _held = (course["store"] == "busy").then(|| {
+            let connection = Connection::open(&database).unwrap();
+            connection.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            connection
+        });
+        let server = place.server_at(database, Clock::frozen(moment)).await;
+        let steps = course["steps"].as_array().unwrap();
+        for (index, step) in steps.iter().enumerate() {
+            if !step["change"].is_null() {
+                place.plant(&step["change"]);
+                continue;
+            }
+            let procedure = step["ask"].as_str().unwrap();
+            let context = format!("{}, step {index}: {procedure}", course["name"]);
+            let response = sending(&server, procedure, step["body"].as_str().unwrap())
+                .send()
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let answer = response.text().await.unwrap();
+            assert_eq!(json!(status), step["status"], "{context}: {answer}");
+            let same = step["same"]
+                .as_u64()
+                .map(|earlier| &steps[usize::try_from(earlier).unwrap()]);
+            let expected = place.within(&same.unwrap_or(step)["answer"].to_string());
+            if procedure == "observations" {
+                statuses.insert(status);
+                assert_eq!(answer, expected, "{context}");
+            } else {
+                // The switches of the source state have another order in each application.
+                let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+                assert_eq!(read(&answer), read(&expected), "{context}");
+            }
+            server
+                .told
+                .assert(&format!("/api/v1/skills/{procedure}"), step, &context);
+        }
+    }
+    assert_eq!(statuses, BTreeSet::from([200, 503]));
 }
 
 const FIRST: &str = "home/first";

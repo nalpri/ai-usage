@@ -11,6 +11,7 @@ import path from 'node:path';
 import { DAMAGES, damaged, makeSessions, publish, TITLES } from '../golden/sessions.js';
 import { quotaReadings } from './quota.js';
 import { randomOf } from './random.js';
+import { observeSkills } from './skills.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
@@ -100,6 +101,7 @@ const published = async (name, sessions, change = {}) =>
 
 const varied = makeSessions({ count: 400, seed: seed + 20_261_224 });
 await published('varied', varied);
+observeSkills(fileOf('varied'), randomOf(seed, 91));
 // The stores that are made of this one have them too.
 for (const item of quotaReadings({ now: NOW, random: randomOf(seed, -1) })) {
   await runPromise(
