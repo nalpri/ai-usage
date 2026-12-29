@@ -140,12 +140,13 @@ Linux x64 and nobody here waits for it.
 | C3 | The view of a delegation and the strict reading of a qualification, on top of #385 and #388 | Reviewed, draft #392 |
 | C3 | The attention of the work and the context of a directory, on top of #385 | Reviewed, draft #391 |
 | C3 | The tool server and its registration | In progress |
-| C3 | Delegations and the context of a directory on the command line | In progress |
+| C3 | Delegations and the context of a directory on the command line, on top of #391 and #392 | Reviewed, draft #395 |
 | C1 | The pull requests of a Session, asked from the web server | Reviewed, draft #389 |
 | C1 | The course of a Session, read from the local histories | Reviewed, draft #394 |
 | C1 | A Codex Session called whole when a part is missing, a defect of main | Reviewed, draft #393 |
 | C4 | The page of the Skills, through the web server | In progress |
 | C3 | What the pages of Work, routing and delegation read, through the web server | In progress |
+| C4 | Which Skills the Sessions of this machine used | In progress |
 
 ### December 14 report maintenance
 
