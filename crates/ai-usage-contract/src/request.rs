@@ -1,6 +1,6 @@
 //! Reading the body of a request.
 
-use ai_usage_domain::json_input::is_out_of_range;
+use ai_usage_domain::json_input::{in_order, is_out_of_range};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -86,10 +86,10 @@ impl Request for EmptyRequest {
         if members.is_empty() {
             return Ok(Self {});
         }
-        Err(members
+        Err(in_order(&members)
             .into_iter()
             .map(|(member, _)| Issue {
-                path: vec![Step::Member(member)],
+                path: vec![Step::Member(member.clone())],
                 message: "Expected never".to_owned(),
             })
             .collect())

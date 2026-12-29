@@ -13,7 +13,7 @@ use super::payload::{
 };
 use super::reading::{Provider, Reading};
 use super::window::{QuotaWindow, QuotaWindowScope, WindowDuration};
-use crate::json_input::{in_order, is_out_of_range};
+use crate::json_input::{in_order, infinity_of};
 
 pub const PROVIDER: Provider = Provider {
     key: "codex",
@@ -212,8 +212,8 @@ fn denial_of(snapshot: &Snapshot, now_ms: i64) -> Option<bool> {
     let windows = [snapshot.get("primary"), snapshot.get("secondary")];
     let is_used_up = windows.iter().any(|window| {
         let used = window.and_then(|window| window.get("usedPercent"));
-        // A number out of range counts as a large one. Its sign is not known here.
-        used.is_some_and(|used| is_out_of_range(used) || used.as_f64().is_some_and(|used| used >= 100.0))
+        let used = used.and_then(|used| infinity_of(used).or_else(|| used.as_f64()));
+        used.is_some_and(|used| used >= 100.0)
     });
     if is_used_up {
         return Some(true);

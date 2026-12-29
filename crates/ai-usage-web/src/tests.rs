@@ -50,6 +50,7 @@ mod report;
 mod revision;
 mod session;
 mod sync;
+mod work_commands;
 mod work_threads;
 
 const HISTORY: &str = "/api/v1/quota/history";

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ai_usage_domain::json_input::{from_str, is_out_of_range};
+use ai_usage_domain::json_output::stringify;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_platform::process::interactive::InteractiveProcess;
 use ai_usage_platform::process::{ProcessCommand, ProcessError};
@@ -164,10 +165,8 @@ impl CodexAppServer {
         }
         // A notification has no id. A request would have this program approve something, sign in or run a tool.
         if let Some(id) = message.get("id") {
-            // As JavaScript writes a number out of range.
-            let id = if is_out_of_range(id) { &Value::Null } else { id };
             let refusal = json!({ "code": -32_000, "message": "AI Usage does not authorize runtime requests" });
-            self.process.send(&json!({ "id": id, "error": refusal }).to_string());
+            self.process.send(&stringify(&json!({ "id": id, "error": refusal })));
         }
         Ok(None)
     }

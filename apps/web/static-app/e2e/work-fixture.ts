@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { type CanonicalInstant, canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import { sessionLinkKey, type WorkThreadCommand, type WorkThreadLinkInput } from '@ai-usage/report-core/work-thread';
@@ -13,7 +14,7 @@ export const PULL_REQUEST = 1487;
 /** The page of the list holds 50 tasks, so these need two. */
 export const BACKLOG = 55;
 
-interface TaskOf {
+export interface TaskOf {
   /** Before now, in minutes. */
   readonly created: number;
   readonly links?: readonly WorkThreadLinkInput[];
@@ -22,7 +23,17 @@ interface TaskOf {
   readonly to?: 'done' | 'waiting';
 }
 
-const sessionLink = (sessionId: string): WorkThreadLinkInput => ({
+/**
+ * What the store has of a command: the answers that it keeps for it, each change of the state of its task, and the
+ * revision that the task has come to.
+ */
+export interface CommandRecord {
+  readonly answers: readonly unknown[];
+  readonly changes: readonly unknown[];
+  readonly revisions: readonly unknown[];
+}
+
+export const sessionLink = (sessionId: string): WorkThreadLinkInput => ({
   key: sessionLinkKey({ harness: 'codex', machineId: LOCAL_MACHINE.id, sessionId }),
   kind: 'session',
 });
@@ -47,6 +58,11 @@ const TASKS: readonly TaskOf[] = [
     title: `Idea ${String(index + 1).padStart(2, '0')}`,
   })),
 ];
+
+const before =
+  (now: Date) =>
+  (minutesAgo: number): CanonicalInstant =>
+    canonicalInstantFromDate(new Date(now.getTime() - minutesAgo * MINUTE_MS));
 
 const pullRequest = (at: (minutesAgo: number) => CanonicalInstant): PullRequestObservation => ({
   accountLabel: null,
@@ -73,21 +89,28 @@ const pullRequest = (at: (minutesAgo: number) => CanonicalInstant): PullRequestO
   url: `https://github.com/example/shop/pull/${PULL_REQUEST}`,
 });
 
-/** Stores the tasks as the engine does when the operator writes them: one with everything a task has, and many without. */
+/** One with everything a task has, and many without. */
 export const storeTasks = async (dbPath: string, now: Date): Promise<void> => {
-  const at = (minutesAgo: number): CanonicalInstant =>
-    canonicalInstantFromDate(new Date(now.getTime() - minutesAgo * MINUTE_MS));
+  await runPromise(importPullRequestObservations({ dbPath, observations: [pullRequest(before(now))] }));
+  await followTasks(dbPath, now, TASKS);
+};
+
+/** Stores tasks as the engine does when the operator writes them. */
+export const followTasks = async (
+  dbPath: string,
+  now: Date,
+  tasks: readonly TaskOf[],
+  machineId = LOCAL_MACHINE.id,
+): Promise<void> => {
+  const at = before(now);
   const apply = async (command: WorkThreadCommand, minutesAgo: number): Promise<string> => {
-    const result = await runPromise(
-      applyWorkThreadCommand({ command, dbPath, machineId: LOCAL_MACHINE.id, now: at(minutesAgo) }),
-    );
+    const result = await runPromise(applyWorkThreadCommand({ command, dbPath, machineId, now: at(minutesAgo) }));
     if (!result.ok || result.threadId === null) {
       throw new Error(`The store took in no task: ${JSON.stringify(result)}`);
     }
     return result.threadId;
   };
-  await runPromise(importPullRequestObservations({ dbPath, observations: [pullRequest(at)] }));
-  for (const { created, links = [], project, title, to } of TASKS) {
+  for (const { created, links = [], project, title, to } of tasks) {
     const threadId = await apply(
       {
         commandId: crypto.randomUUID(),
@@ -116,5 +139,28 @@ export const storeTasks = async (dbPath: string, now: Date): Promise<void> => {
         created - 1,
       );
     }
+  }
+};
+
+/** The store is closed again at once: an engine that ends while somebody else reads it does not end well. */
+export const recordOf = (dbPath: string, commandId: string): CommandRecord => {
+  const store = new Database(dbPath, { readonly: true });
+  const task = "(SELECT json_extract(result_json, '$.threadId') FROM work_thread_commands WHERE command_id = ?)";
+  try {
+    const read = (sql: string): readonly unknown[] =>
+      store
+        .query<{ json: string }, [string]>(sql)
+        .all(commandId)
+        .map(({ json }): unknown => JSON.parse(json));
+    return {
+      answers: read('SELECT result_json AS json FROM work_thread_commands WHERE command_id = ?'),
+      changes: read(`
+        SELECT event_json AS json FROM work_thread_events
+        WHERE json_extract(event_json, '$.kind') = 'follow-state' AND thread_id = ${task}
+      `),
+      revisions: read(`SELECT CAST(follow_revision AS TEXT) AS json FROM work_threads WHERE thread_id = ${task}`),
+    };
+  } finally {
+    store.close(true);
   }
 };

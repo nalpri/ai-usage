@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use ai_usage_contract::operation::{Access, Operation};
 use ai_usage_contract::read::ReadErrorTag;
-use ai_usage_contract::refusal::{Code, Refusal};
+use ai_usage_contract::refusal::{Code, Family, Refusal};
 use ai_usage_control::execution::CompletionError;
 use ai_usage_platform::event_log::{Cause, EventLog, Execution, Note, Outcome, Step, Within};
 use uuid::Uuid;
@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::announcements::AnnouncementError;
 use crate::operation::Failure;
 use crate::question::{Question, Told};
-use crate::work_threads::UnreadTasks;
+use crate::work_threads::{UnreadTasks, UnrecordedCommand};
 
 /// A request whose body is JSON. It is not known yet whether the operation can read it.
 pub(crate) fn begin<O: Operation>(log: &EventLog) -> Execution {
@@ -59,6 +59,9 @@ fn cause_of(cause: &(dyn Error + Send + Sync + 'static)) -> Cause {
             return Cause::new("UsageEngineControlError").with_code(error.code().as_str());
         }
         None => {}
+    }
+    if cause.is::<UnrecordedCommand>() {
+        return Cause::new("ORPCError").with_code(Family::Unavailable.as_str());
     }
     if cause.is::<UnreadTasks>() {
         return Cause::new("WorkThreadServiceUnavailableError");

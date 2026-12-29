@@ -213,17 +213,19 @@ async fn codex_cannot_make_this_program_do_anything() {
             "say '{{\"method\":\"notice\"}}'; say '{{\"id\":9,\"result\":\"of nobody\"}}'; say '{{}}'
             say '{{\"id\":\"a\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{}}}}'
             say '{{\"id\":1e400,\"method\":\"item/fileChange/requestApproval\"}}'
-            ask; ask; ask; say '{{\"id\":1,\"result\":{{}}}}'; ask
+            say '{{\"id\":[-1e400],\"method\":\"item/tool/call\"}}'
+            ask; ask; ask; ask; say '{{\"id\":1,\"result\":{{}}}}'; ask
             ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'
             ask; say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'"
         ),
     );
     assert_eq!(client.read().await.unwrap().observation.state, QuotaState::Ok);
     assert_eq!(
-        client.noted("requests")[1..3],
+        client.noted("requests")[1..4],
         [
             r#"{"id":"a","error":{"code":-32000,"message":"AI Usage does not authorize runtime requests"}}"#,
             r#"{"id":null,"error":{"code":-32000,"message":"AI Usage does not authorize runtime requests"}}"#,
+            r#"{"id":[null],"error":{"code":-32000,"message":"AI Usage does not authorize runtime requests"}}"#,
         ]
     );
 }
@@ -692,8 +694,9 @@ async fn claude_can_be_slow_and_talkative_and_gets_nothing_else() {
         say '{{\"type\":\"result\"}}'; say '{{\"type\":\"control_response\",\"response\":{{}}}}'; printf '\\377\\n'
         say '{{\"type\":\"control_request\",\"request_id\":\"theirs\",\"request\":{{\"subtype\":\"can_use_tool\"}}}}'
         say '{{\"type\":\"control_request\",\"request_id\":1e400}}'
+        say '{{\"type\":\"control_request\",\"request_id\":[-1e400]}}'
         answer 1 success null; answer 2 success null; say '{{\"type\":\"result\",\"is_error\":true,\"errors\":[\"one\"]}}'
-        ask; handshake=$id; ask; usage=$id; ask; ask; sleep 0.2; answer nobody success '{{}}'
+        ask; handshake=$id; ask; usage=$id; ask; ask; ask; sleep 0.2; answer nobody success '{{}}'
         printf '{{\"type\":\"control_response\",\"response\":'; sleep 0.2
         say '{{\"subtype\":\"success\",\"request_id\":\"'\"$usage\"'\",\"response\":{CLAUDE_LIMITS}}}}}'
         say '{{\"type\":\"result\",\"startup_failure_reason\":\"proxy_invalid\"}}'; answer \"$usage\" error null
@@ -703,10 +706,11 @@ async fn claude_can_be_slow_and_talkative_and_gets_nothing_else() {
     assert_eq!(client.read().await.unwrap().observation.state, QuotaState::Ok);
     client.is_gone(2).await;
     assert_eq!(
-        client.noted("requests")[2..4],
+        client.noted("requests")[2..5],
         [
             r#"{"type":"control_response","response":{"subtype":"error","request_id":"theirs","error":"AI Usage answers no request."}}"#,
             r#"{"type":"control_response","response":{"subtype":"error","request_id":null,"error":"AI Usage answers no request."}}"#,
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":[null],"error":"AI Usage answers no request."}}"#,
         ]
     );
 }
