@@ -16,6 +16,7 @@ export function damage(dbPath, fixture) {
         const update = (id, patch) => db.run(`UPDATE ${table} SET ${patch} WHERE ${key}=?`, [id]);
         update('float', 'pid=1.5');
         update('text', "pid='12a'");
+        update('blob', "pid=X'0005'");
         update('unknown', "state='future'");
         update('lost', "state='lost'");
         update('partial', "state='lost',release_evidence='process-absent'");
@@ -32,7 +33,7 @@ export function damage(dbPath, fixture) {
 }
 
 export function* mixed({ at, later, attempt, job, limits, baseSha, headSha, poolId, below }) {
-  const ids = ['live', 'lost', 'float', 'text', 'unknown', 'other', 'partial', 'dated', 'json'];
+  const ids = ['live', 'lost', 'float', 'text', 'blob', 'unknown', 'other', 'partial', 'dated', 'json'];
   if (below) {
     for (let index = ids.length - 1; index > 0; index--) {
       const pick = below(index + 1);
@@ -93,8 +94,19 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
   const attemptId = 'complete-review';
   const jobId = 'complete-job';
   const instant = (seconds) => new Date(Date.parse(at) + seconds * 1000).toISOString();
-  const a = attempt(attemptId, '/fields/review', { machineId });
-  a.declaration = { ...a.declaration, machineId };
+  const review = (id, extra = {}) => {
+    const a = attempt(id, `/fields/${id}`, { machineId, ...extra });
+    return { ...a, declaration: a.declaration && { ...a.declaration, machineId } };
+  };
+  const launchSessionId = 'a3a1c0de-5e55-4f0a-9a52-0f0c9d11b0b0';
+  const a = review(attemptId, { failureReason: 'review note', launchSessionId });
+  a.target = {
+    ...a.target,
+    desktopSessionId: 'review desktop',
+    projectLabel: 'Review project',
+    sessionTitle: 'Review title',
+    sourceSessionId: 'review source',
+  };
   const scope = {
     base: 'first-parent',
     baseSha,
@@ -115,7 +127,7 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
     repositoryPrefix: 'src/',
     subject: 'Review scope',
   };
-  const review = {
+  const outcome = {
     durationMs: 101,
     endedAt: instant(4),
     exitCode: 5,
@@ -130,6 +142,15 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
     stopConfirmedAt: instant(3),
     validations: ['early validation'],
   };
+  const reviewGuarantee = {
+    cliVersion: 'review-cli',
+    effort: null,
+    managedSettings: 'absent',
+    model: 'review-model',
+    safeMode: true,
+    settingSources: [],
+    tools: ['Read'],
+  };
   yield ['requestReviewAttempt', { attempt: a }];
   yield [
     'transitionReviewAttempt',
@@ -137,19 +158,11 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
       attemptId,
       at: instant(5),
       patch: {
-        ...review,
+        ...outcome,
         state: 'running',
         startedAt: instant(1),
         scope,
-        guarantee: {
-          cliVersion: 'review-cli',
-          effort: null,
-          managedSettings: 'absent',
-          model: 'review-model',
-          safeMode: true,
-          settingSources: [],
-          tools: ['Read'],
-        },
+        guarantee: reviewGuarantee,
       },
     },
   ];
@@ -188,7 +201,23 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
     truncated: false,
     workingTreeDirty: true,
   };
-  yield ['requestDelegationJob', { job: job(jobId, '/fields/job', { machineId }), limits }];
+  const jobGuarantee = {
+    cliVersion: 'job-cli',
+    controls: ['read-only'],
+    effort: 'low',
+    harness: 'claude-code',
+    limits: ['time'],
+    model: 'job-model',
+  };
+  const usage = { inputTokens: 333, outputTokens: 34, cachedInputTokens: 35, source: 'harness-reported' };
+  const complete = {
+    machineId,
+    accountScope: 'job account',
+    effort: 'high',
+    failureReason: 'job note',
+    launchMarker: 'job marker',
+  };
+  yield ['requestDelegationJob', { job: job(jobId, '/fields/job', complete), limits }];
   yield [
     'transitionDelegationJob',
     {
@@ -199,14 +228,7 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
         startedAt: instant(21),
         endedAt: instant(22),
         executedScope,
-        guarantee: {
-          cliVersion: 'job-cli',
-          controls: ['read-only'],
-          effort: 'low',
-          harness: 'claude-code',
-          limits: ['time'],
-          model: 'job-model',
-        },
+        guarantee: jobGuarantee,
         exitCode: 31,
         failureReason: 'job failure',
         harnessVersion: 'job version',
@@ -215,7 +237,7 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
         pid: 332,
         refusalReason: null,
         result,
-        usage: { inputTokens: 333, outputTokens: 34, cachedInputTokens: 35, source: 'harness-reported' },
+        usage,
       },
     },
   ];
@@ -249,6 +271,52 @@ export function* completeWrites({ attempt, job, limits, baseSha, headSha, at, la
     { jobId: refused.jobId, at: later, fromStates: ['refused'], patch: { refusalReason: 'scope-changed' } },
   ];
   yield ['readDelegationJob', { jobId: refused.jobId }];
+  // Its row was written before it is found unreadable, and must not stay.
+  yield ['requestReviewAttempt', { attempt: review('unreadable-review', { launchSessionId: 'no id' }) }];
+  // A refusal may know nothing of what it refused.
+  const declined = { state: 'refused', reservation: undefined, declaration: null, failureReason: 'review refusal' };
+  yield ['requestReviewAttempt', { attempt: review('declined-review', declined) }];
+  const unscoped = {
+    machineId,
+    state: 'refused',
+    refusalReason: 'scope-unavailable',
+    failureReason: 'job refusal',
+    qualification: null,
+    qualificationId: null,
+    scope: null,
+    selection: null,
+  };
+  yield ['requestDelegationJob', { job: job('unscoped-job', '/fields/unscoped', unscoped), limits }];
+  yield* emptiedWrites({ review, job, limits, machineId, instant, later, scope, executedScope, usage }, [
+    reviewGuarantee,
+    jobGuarantee,
+  ]);
+}
+
+/** Columns that are filled and emptied again: by a transition, and by an outcome that came late. */
+function* emptiedWrites(given, [reviewGuarantee, jobGuarantee]) {
+  const { review, job, limits, machineId, instant, later, scope, executedScope, usage } = given;
+  const attemptId = 'emptied-review';
+  const filled = { state: 'running', startedAt: instant(31), scope, guarantee: reviewGuarantee };
+  yield ['requestReviewAttempt', { attempt: review(attemptId) }];
+  yield ['transitionReviewAttempt', { attemptId, at: instant(32), patch: filled }];
+  yield ['transitionReviewAttempt', { attemptId, at: instant(33), patch: { scope: null, guarantee: null } }];
+  yield ['queryReviewAttempts', { machineId }];
+  yield ['markReviewAttemptsLost', { machineId, at: instant(34), reason: 'review restart' }];
+  yield ['releaseReviewAttemptReservation', { attemptId, at: later, evidence: 'process-absent', outcome: null }];
+  const jobId = 'emptied-job';
+  const change = (seconds, patch) => ['transitionDelegationJob', { jobId, at: instant(seconds), patch }];
+  yield ['requestDelegationJob', { job: job(jobId, '/fields/emptied-job', { machineId }), limits }];
+  yield change(42, { state: 'running', startedAt: instant(41), executedScope, guarantee: jobGuarantee, usage });
+  yield change(43, { executedScope: null, guarantee: null, usage: null });
+  yield ['readDelegationJob', { jobId }];
+  yield change(44, { usage });
+  yield ['markDelegationJobsLost', { machineId, at: instant(45), reason: 'job restart' }];
+  yield [
+    'releaseDelegationJobReservation',
+    { jobId, at: later, evidence: 'outcome-recorded-late', outcome: { usage: null } },
+  ];
+  yield ['readDelegationJob', { jobId }];
 }
 
 export function* pruning({ machineId, qualification }) {

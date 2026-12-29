@@ -3,7 +3,8 @@
 use crate::{
     StoreWriter,
     reviews::{
-        Evidence, Family, LiveRow, bounded, identity, invalid, mark_lost, positive, release, storage, transition,
+        Evidence, Family, LiveRow, bounded, identity, invalid, json_column, mark_lost, positive, release, storage,
+        transition,
     },
 };
 use ai_usage_domain::{
@@ -233,7 +234,7 @@ pub fn request_delegation_job(
                 chain.ancestors + 1,
                 j.qualification_id,
                 qualification,
-                j.selection.as_ref().map(stringify),
+                json_column(j.selection.as_ref()),
                 j.route_id,
                 j.pool_id,
                 j.executor_harness,
@@ -247,7 +248,7 @@ pub fn request_delegation_job(
                 j.requested_at,
                 j.requested_at,
                 j.launch_marker,
-                j.scope.as_ref().map(stringify)
+                json_column(j.scope.as_ref())
             ],
         )?;
         let job = read_job(db, &id)?.ok_or_else(|| {

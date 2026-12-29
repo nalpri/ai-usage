@@ -141,6 +141,11 @@ pub(crate) fn quoted_prefix(text: &str, limit: usize) -> String {
     stringify(&json!(prefix))
 }
 
+/// What a column of JSON holds. A JSON null is no value there, as an absent one.
+pub(crate) fn json_column(value: Option<&Value>) -> Option<String> {
+    value.filter(|value| !value.is_null()).map(stringify)
+}
+
 pub(crate) trait Assignments {
     fn apply(&self, update: &mut Update);
 }
@@ -169,7 +174,7 @@ impl Update {
 
     pub(crate) fn json(&mut self, column: &str, field: &Field<Option<Value>>) {
         if let Field::Set(value) = field {
-            self.set(column, value.as_ref().filter(|v| !v.is_null()).map(stringify));
+            self.set(column, json_column(value.as_ref()));
         }
     }
 }
