@@ -188,7 +188,7 @@ pub(super) fn is_same_text(one: &str, other: &str) -> bool {
 }
 
 /// Whether a path is the directory or something below it. Both are without slashes that say nothing.
-pub(super) fn is_below(path: &str, directory: &str) -> bool {
+pub(crate) fn is_below(path: &str, directory: &str) -> bool {
     path.strip_prefix(directory)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || directory == "/")
 }

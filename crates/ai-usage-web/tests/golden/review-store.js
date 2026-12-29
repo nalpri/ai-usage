@@ -56,7 +56,8 @@ const DESKTOP = [
   { cliSessionId: 'twice', cwd: '/elsewhere/older', desktopSessionId: 'local_older', lastActivityAt: at(-90) },
   { cliSessionId: 'twice', cwd: `${CHECKOUT}/newer`, desktopSessionId: 'local_newer', lastActivityAt: at(-30) },
   { cliSessionId: 'beside', cwd: `${CHECKOUT}-beside` },
-  { cliSessionId: 'nowhere', cwd: null },
+  // No checkout can be told from where this one worked.
+  { cliSessionId: 'nowhere', cwd: 'shop' },
 ].map((session) => ({
   accountDirectory: 'account',
   archived: false,
@@ -112,6 +113,9 @@ const SERVED = [
 
 const publishSessions = async (dbPath) => {
   const observations = DESKTOP.map(parseClaudeDesktopSessionObservation);
+  if (observations.includes(null)) {
+    throw new Error('A session of the registry is not one that the application reads.');
+  }
   await runPromise(
     store.importClaudeDesktopSessions({
       collectedAt: new Date(at(-1)),

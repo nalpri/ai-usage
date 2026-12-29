@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use serde_json::Value;
 
 use super::work_threads::{self, check_each};
-use super::{Server, Store, answer_of};
+use super::{Server, Store, answer_of, reader};
 
 const ATTENTION: &str = "/api/v1/work/attention";
 const JOBS: &str = "/api/v1/delegation/jobs";
@@ -31,10 +31,13 @@ fn endless_store() -> Store {
     )
 }
 
-/// Four reads of the store run at once. Those that nobody waits for any more make room for the others.
+/// Four reads of the store run at once. Those that nobody waits for any more make room for the others, long before their
+/// own time is over.
 #[tokio::test]
 async fn open_work_that_nobody_waits_for_is_given_up() {
-    let server = Server::of(endless_store()).await;
+    let store = endless_store();
+    let server = Server::start_with(store.path(), reader("http://127.0.0.1:1/", || 0), 10 * LONG_ENOUGH).await;
+    let server = server.keeping(store);
     let ask = || server.post(ATTENTION, "{}").timeout(Duration::from_millis(500)).send();
     let asked_and_left = async {
         let mut given_up = 0;

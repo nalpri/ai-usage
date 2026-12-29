@@ -308,6 +308,14 @@ fn settings_with_a_name_that_was_cut_allow_no_account() {
         let one = from_str(&format!(r#"{{"checkoutPath":"/one{half}"}}"#)).unwrap();
         let (targets, issues) = ReviewTarget::read_all(&[one, json!({ "checkoutPath": "/two" })]);
         assert_eq!((targets.len(), issues.len()), (1, 1), "{half}");
+        // Its label is only shown.
+        let shown = from_str(&format!(r#"{{"checkoutPath":"/one","label":"The {half} shop"}}"#)).unwrap();
+        let (targets, issues) = ReviewTarget::read_all(&[shown]);
+        assert_eq!((targets.len(), issues.len()), (1, 0), "{half}");
+        assert!(
+            targets[0].admits("/one/below") && !targets[0].admits("/one-beside"),
+            "{half}"
+        );
     }
     question["settings"] = json!({});
     assert!(qualify(&question).admissible_route_ids.is_empty());

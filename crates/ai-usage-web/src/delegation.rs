@@ -43,23 +43,22 @@ const LIVE: [JobState; 3] = [JobState::Requested, JobState::Starting, JobState::
 impl Answer<contract::Settings> for Services {
     async fn answer(&self, _request: EmptyRequest) -> Result<Encoded<contract::Settings>, Failure> {
         let declared = self.declared().await?.map_err(|_| unread_settings())?;
-        let question = Arc::new((declared, Instant::from(self.clock.now())));
-        let asked = Arc::clone(&question);
-        let zone = self.zone.clone();
+        let declared = Arc::new(declared);
+        let asked = Arc::clone(&declared);
+        let (clock, zone) = (self.clock, self.zone.clone());
         let read = self.read_served(move |snapshot| {
-            let (declared, now) = asked.as_ref();
-            let seen = Seen::read(snapshot, declared.machine_id.as_deref(), &zone)?;
+            let seen = Seen::read(snapshot, asked.machine_id.as_deref(), &zone)?;
             // Only what is said of the delegations is sorted before the page is told that it is missing.
-            Ok(match Tallies::read(snapshot, declared) {
-                Ok(tallies) => settings_of(declared, &seen, &tallies, *now),
+            Ok(match Tallies::read(snapshot, &asked) {
+                // What was seen is as old as it is once it is read. The read may have waited for its turn.
+                Ok(tallies) => settings_of(&asked, &seen, &tallies, clock.now().into()),
                 Err(error) => Err(unread_jobs::<contract::Settings>(&error)),
             })
         });
         let read: Result<_, StoreError> = read.await?;
         match read {
             Err(error) if error.reason() == StoreErrorReason::StoreMissing => {
-                let (declared, now) = question.as_ref();
-                settings_of(declared, &Seen::default(), &Tallies::default(), *now)
+                settings_of(&declared, &Seen::default(), &Tallies::default(), clock.now().into())
             }
             read => read.map_err(|error| Failure::new(unread_settings(), Named::store(error)))?,
         }
@@ -221,7 +220,7 @@ fn unread_settings() -> Refusal {
 
 impl Answer<contract::Jobs> for Services {
     async fn answer(&self, request: JobQuery) -> Result<Encoded<contract::Jobs>, Failure> {
-        let now = self.clock.now().into();
+        let clock = self.clock;
         let states: &[JobState] = if request.live_only == Some(true) { &LIVE } else { &[] };
         let query = delegations::Query {
             limit: usize::try_from(request.limit.unwrap_or(DEFAULT_LIMIT)).ok(),
@@ -238,7 +237,7 @@ impl Answer<contract::Jobs> for Services {
                 .map(|job| native_session(job, job["machineId"].as_str()?))
                 .collect();
             let rows = native_sessions::row_ids(snapshot, &sessions)?;
-            Ok(views(&page.jobs, &rows, &said.evaluations, now)
+            Ok(views(&page.jobs, &rows, &said.evaluations, clock.now().into())
                 .map_err(|error| Failure::new(refused_jobs(), error))
                 .and_then(|views| jobs_of(views, page.skipped + said.skipped)))
         });
