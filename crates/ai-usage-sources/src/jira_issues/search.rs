@@ -115,18 +115,23 @@ async fn search(acli: &Acli<'_>, question: &str) -> Result<Found, SearchFailure>
         failure
     })?;
     if answer.exit_code != 0 {
-        let body = json_input::from_str::<Value>(&answer.output).ok();
-        let outcome = match body.as_ref().and_then(http_status) {
-            Some(401 | 403) => SearchOutcome::Unauthenticated,
-            Some(404) => SearchOutcome::NotFound,
-            _ => SearchOutcome::Network,
-        };
-        return Err(SearchFailure::of_status(ACLI, outcome, answer.exit_code));
+        return Err(why_none(answer.exit_code, &answer.output));
     }
     found_in(&answer.output).ok_or_else(|| SearchFailure {
         outcome: SearchOutcome::Invalid,
         message: "acli returned an unexpected issue search shape".to_owned(),
     })
+}
+
+/// Why a search that `acli` ended with a failure found nothing.
+pub(super) fn why_none(exit_code: i32, answer: &str) -> SearchFailure {
+    let body = json_input::from_str::<Value>(answer).ok();
+    let outcome = match body.as_ref().and_then(http_status) {
+        Some(401 | 403) => SearchOutcome::Unauthenticated,
+        Some(404) => SearchOutcome::NotFound,
+        _ => SearchOutcome::Network,
+    };
+    SearchFailure::of_status(ACLI, outcome, exit_code)
 }
 
 /// Reads a list of issues, or an object with the list and the number of all that there are. `None` when one of it is not

@@ -5,6 +5,9 @@
 //! it was stopped. No report shows any of it, so it asks for no publication, and the log does not count it as a change. The
 //! tasks that wait for another status follow what is found.
 
+#[cfg(test)]
+mod beside_typescript;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -25,9 +28,11 @@ use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::jira_issues::{
     Left, branch_issues, checkpoint, desktop_issues, import_looks, last_looks, record_checkpoint, task_issues,
 };
+use ai_usage_store_writer::pull_requests::{desktop_links, without_merged};
 use ai_usage_store_writer::work::{Waiting, end_waits_for_issues, note_assigned, waiting_for_issues};
 use ai_usage_store_writer::work_runs::{WorkFactRun, record_run};
 use futures_util::future::BoxFuture;
+use jiff::Timestamp;
 
 use super::desktop_targets::{self, LookedAt, issues_in};
 use super::session_rows::count;
@@ -104,6 +109,33 @@ fn warning(code: &str, message: impl Into<String>) -> Warning {
     }
 }
 
+/// What Claude Desktop names.
+struct OfDesktop {
+    /// `None` when nobody can read it.
+    issues: Option<Vec<IssueKey>>,
+    /// What cannot be read of it.
+    unread: Option<Warning>,
+}
+
+impl OfDesktop {
+    /// No issue depends on the pull requests that it names beside them. The TypeScript engine reads both for each of its
+    /// sources, and has each one tell when nobody knows which of these were merged.
+    fn read(writer: &mut StoreWriter, machine_id: &str, now: Timestamp) -> Self {
+        let named = desktop_issues(writer, machine_id, now);
+        let (Ok(issues), Ok(pull_requests)) = (named, desktop_links(writer, machine_id, now)) else {
+            return Self {
+                issues: None,
+                unread: Some(desktop_targets::unread()),
+            };
+        };
+        let open = without_merged(writer, machine_id, pull_requests.links);
+        Self {
+            issues: Some(issues.keys),
+            unread: open.is_err().then(desktop_targets::merged_unread),
+        }
+    }
+}
+
 /// What the store knows once it was asked which issues the login has.
 struct Known {
     scope: Scope,
@@ -174,7 +206,7 @@ struct Looked {
     looks: Vec<IssueLook>,
     waiting: Vec<Waiting>,
     has_more_waits: bool,
-    /// Said when nobody can read what Claude Desktop names.
+    /// What cannot be read of Claude Desktop.
     unread: Option<Warning>,
 }
 
@@ -331,24 +363,23 @@ impl JiraIssues {
         // The others still name some when nobody can read those of Claude Desktop.
         let of_desktop = {
             let (machine_id, clock) = (self.host.machine.of_rows().id, self.host.clock);
-            let read = move |writer: &mut StoreWriter| Ok(desktop_issues(writer, &machine_id, clock.now()).ok());
-            self.host.write(read).await?.map(|named| named.keys)
+            let read = move |writer: &mut StoreWriter| Ok(OfDesktop::read(writer, &machine_id, clock.now()));
+            self.host.write(read).await?
         };
-        let named = of_desktop.as_deref().map(issues_in);
-        let unread = of_desktop.is_none().then(desktop_targets::unread);
+        let named = of_desktop.issues.as_deref().map(issues_in);
         let found = assigned(&self.host.quota.environment, &run.cancellation).await;
         let report = match found.ok_or(RunFailure::Stopped)? {
             Err(failure) if failure.outcome == SearchOutcome::Unavailable => {
                 self.note_left_out(&run, NOT_INSTALLED).await?;
                 RunReport {
-                    warnings: unread.into_iter().collect(),
+                    warnings: of_desktop.unread.into_iter().collect(),
                     unavailable: Some(GONE),
                     ..RunReport::default()
                 }
             }
             found => {
-                let plan = self.plan(&run, of_desktop.unwrap_or_default(), found).await?;
-                self.look(&run, &settings, plan, unread).await?
+                let plan = self.plan(&run, of_desktop.issues.unwrap_or_default(), found).await?;
+                self.look(&run, &settings, plan, of_desktop.unread).await?
             }
         };
         if let Some(named) = named {
@@ -657,12 +688,21 @@ mod tests {
 
         /// Claude Desktop has a Session on this branch.
         fn lists(&self, session: &str, branch: &str) {
+            self.lists_with(session, branch, &[]);
+        }
+
+        /// The same for a Session with these pull requests.
+        fn lists_with(&self, session: &str, branch: &str, pull_requests: &[u64]) {
             let registry = self.machine.path(".config/Claude/claude-code-sessions/account/home");
             fs::create_dir_all(&registry).unwrap();
             let name = format!("local_{session}");
+            let listed = pull_requests.iter().map(
+                |number| json!({ "host": "github.com", "prNumber": number, "repo": "example/garden", "state": "OPEN" }),
+            );
             let written = json!({
                 "branch": branch, "cliSessionId": session, "createdAt": 0, "cwd": "/work", "isArchived": false,
-                "lastActivityAt": self.host.clock.now().as_millisecond() - 60_000, "sessionId": name, "title": "",
+                "lastActivityAt": self.host.clock.now().as_millisecond() - 60_000, "prs": Value::from_iter(listed),
+                "sessionId": name, "title": "",
             });
             fs::write(registry.join(format!("{name}.json")), written.to_string()).unwrap();
         }
@@ -743,6 +783,12 @@ mod tests {
 
         fn store(&self) -> Connection {
             Connection::open(self.machine.path("store/usage.sqlite")).unwrap()
+        }
+
+        /// Nobody can read this table any more.
+        fn loses(&self, table: &str) {
+            let rename = format!("ALTER TABLE {table} RENAME TO away");
+            self.store().execute_batch(&rename).unwrap();
         }
 
         fn rows(&self, query: &str) -> Rows {
@@ -1276,9 +1322,10 @@ mod tests {
         }
     }
 
-    /// By then Jira is only asked what changed after the question of the run that was killed.
+    /// By then Jira is only asked what changed after the question of the run that was given up. `tests/live/issues.rs` has
+    /// engines that are killed.
     #[tokio::test]
-    async fn what_a_killed_engine_had_not_looked_at_is_looked_at_by_the_next_one() {
+    async fn what_a_run_that_was_given_up_had_not_looked_at_is_looked_at_by_the_next_one() {
         let mut work = Work::new().await;
         work.has(1..=5);
         work.finds(ASSIGNED, 1..=5);
@@ -1505,24 +1552,48 @@ mod tests {
     /// Nobody can start it, so it is not there. What could not be read of Claude Desktop is told all the same.
     #[tokio::test]
     async fn an_acli_that_cannot_be_started_is_none() {
-        let mut work = Work::new().await;
-        fs::create_dir(work.machine.path("elsewhere")).unwrap();
-        let program = work.machine.path("elsewhere/acli");
-        fs::write(&program, "#!/nowhere/sh\n").unwrap();
-        fs::set_permissions(program, Permissions::from_mode(0o755)).unwrap();
-        work.host = work.machine.with_programs("elsewhere");
-        work.store()
-            .execute_batch("ALTER TABLE claude_desktop_sessions RENAME TO away")
-            .unwrap();
-        let report = work.run().await.unwrap();
-        let expected = RunReport {
-            warnings: vec![desktop_targets::unread()],
-            unavailable: Some((ReasonCode::InputMissing, "acli not installed")),
-            ..RunReport::default()
-        };
-        assert_eq!(report, expected);
-        assert_eq!(work.said(), rows(&[&["0 0 1", "acli not installed", ""]]));
-        assert_eq!(work.rows("SELECT * FROM jira_sync_state"), Rows::new());
+        for (table, unread) in [
+            ("claude_desktop_sessions", desktop_targets::unread()),
+            ("pull_request_observations", desktop_targets::merged_unread()),
+        ] {
+            let mut work = Work::new().await;
+            work.lists_with("one", "feat/KEY-1", &[1]);
+            work.wakes().await;
+            fs::create_dir(work.machine.path("elsewhere")).unwrap();
+            let program = work.machine.path("elsewhere/acli");
+            fs::write(&program, "#!/nowhere/sh\n").unwrap();
+            fs::set_permissions(program, Permissions::from_mode(0o755)).unwrap();
+            work.host = work.machine.with_programs("elsewhere");
+            work.loses(table);
+            let report = work.run().await.unwrap();
+            let expected = RunReport {
+                warnings: vec![unread],
+                unavailable: Some((ReasonCode::InputMissing, "acli not installed")),
+                ..RunReport::default()
+            };
+            assert_eq!(report, expected);
+            assert_eq!(work.said(), rows(&[&["0 0 1", "acli not installed", ""]]));
+            assert_eq!(work.rows("SELECT * FROM jira_sync_state"), Rows::new());
+        }
+    }
+
+    /// The issues that it names are looked at all the same. Nobody asks when it names no pull request.
+    #[tokio::test]
+    async fn that_nobody_knows_which_pull_requests_of_claude_desktop_were_merged_is_told() {
+        for (pull_requests, expected) in [(&[][..], vec![]), (&[1, 2], vec![desktop_targets::merged_unread()])] {
+            let work = Work::new().await;
+            work.has([1]);
+            work.lists_with("one", "feat/KEY-1", pull_requests);
+            work.wakes().await;
+            work.loses("pull_request_observations");
+            let report = work.run().await.unwrap();
+            assert_eq!(report.warnings, expected);
+            assert_eq!(work.looks(), rows(&[&["KEY-1", "observed", "To do"]]));
+            // It is nothing that the page of Work shows, nor that keeps the source from being woken.
+            assert_eq!(work.said(), rows(&[&["1 0 0", "", ""]]));
+            work.lists_with("one", "feat/KEY-1", &[1, 3]);
+            assert!(!work.wakes().await.contains(&SOURCE));
+        }
     }
 
     #[tokio::test]
@@ -1566,9 +1637,7 @@ mod tests {
         work.lists("two", "fix/KEY-2");
         assert_eq!(work.wakes().await, ALL);
         // A run that fails may have looked at none.
-        work.store()
-            .execute_batch("ALTER TABLE work_fact_run_state RENAME TO away")
-            .unwrap();
+        work.loses("work_fact_run_state");
         assert!(matches!(work.run().await, Err(RunFailure::Failed(_))));
         work.lists("one", "feat/KEY-2");
         assert_eq!(work.wakes().await, ALL);

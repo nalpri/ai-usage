@@ -78,3 +78,12 @@ pub(super) fn unread() -> Warning {
         message: Some(message.to_owned()),
     }
 }
+
+/// Nobody can tell which of the pull requests that it names were merged.
+pub(super) fn merged_unread() -> Warning {
+    let message = "Stored pull request observations could not be read; merged pull requests are re-observed this run.";
+    Warning {
+        code: "merged-links-unread".to_owned(),
+        message: Some(message.to_owned()),
+    }
+}

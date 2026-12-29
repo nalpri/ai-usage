@@ -160,9 +160,7 @@ impl Known {
         }
         let desktop = desktop.unwrap_or_default();
         let open = without_merged(writer, machine_id, desktop.links.clone()).unwrap_or_else(|_| {
-            let message =
-                "Stored pull request observations could not be read; merged pull requests are re-observed this run.";
-            warnings.push(warning("merged-links-unread", message));
+            warnings.push(desktop_targets::merged_unread());
             desktop.links
         });
         let tasks = task_links(writer, machine_id, MAX_LINKS)?;

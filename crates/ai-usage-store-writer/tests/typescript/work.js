@@ -365,6 +365,9 @@ export const answerOf = async (effect) => {
   try {
     return await runPromise(effect);
   } catch (error) {
+    if (error.reason === undefined) {
+      throw error;
+    }
     return { failure: error.reason, operation: error.operation };
   }
 };
