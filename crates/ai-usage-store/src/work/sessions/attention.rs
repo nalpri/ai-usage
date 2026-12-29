@@ -91,6 +91,45 @@ fn invalid(message: &str) -> StoreFailure {
     StoreFailure::stated(StoreErrorReason::InvalidInput, message)
 }
 
+// Keep the leading index column searchable. The numbered parameters stay the same on both paths.
+fn on_machine(machine: Option<&str>) -> &'static str {
+    if machine.is_some() { "machine_id=?1 AND" } else { "" }
+}
+
+fn page_sql(machine: Option<&str>, filter: &str, pending: bool, parents: bool) -> String {
+    let scope = if parents {
+        "desktop_session_id IN (SELECT value FROM json_each(?4))"
+    } else {
+        filter
+    };
+    let older = if pending {
+        "AND last_activity_at < ?3 AND (status_category IN ('blocked','review_ready')
+         OR declared_pull_requests_json <> '[]')"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT * FROM claude_desktop_sessions WHERE {} {scope} {older}
+             ORDER BY last_activity_at DESC,id DESC LIMIT ?5",
+        on_machine(machine)
+    )
+}
+
+fn count_sql(machine: Option<&str>, filter: &str) -> String {
+    format!(
+        "SELECT count(*) FROM claude_desktop_sessions WHERE {} {filter}",
+        on_machine(machine)
+    )
+}
+
+fn collection_sql(machine: Option<&str>) -> &'static str {
+    if machine.is_some() {
+        "SELECT * FROM claude_desktop_collection_state WHERE machine_id=?1"
+    } else {
+        "SELECT * FROM claude_desktop_collection_state ORDER BY machine_id LIMIT 64"
+    }
+}
+
 pub fn registry(
     snapshot: &StoreSnapshot,
     machine: Option<&str>,
@@ -104,15 +143,7 @@ pub fn registry(
         let (filter, scope) = selection.filter(false);
         let mut result = Registry::default();
         let page = |before: Option<Instant>, parents: &[&str]| {
-            let sql = format!(
-                "SELECT * FROM claude_desktop_sessions WHERE (?1 IS NULL OR machine_id=?1)
-                  AND ((?4 IS NULL AND {filter})
-                       OR desktop_session_id IN (SELECT value FROM json_each(?4)))
-                  AND (?3 IS NULL OR (last_activity_at < ?3
-                       AND (status_category IN ('blocked','review_ready')
-                            OR declared_pull_requests_json <> '[]')))
-                  ORDER BY last_activity_at DESC,id DESC LIMIT ?5"
-            );
+            let sql = page_sql(machine, &filter, before.is_some(), !parents.is_empty());
             let ids = if parents.is_empty() {
                 None
             } else {
@@ -174,17 +205,13 @@ pub fn registry(
                 break;
             }
         }
-        let count = format!(
-            "SELECT count(*) FROM claude_desktop_sessions
-                   WHERE (?1 IS NULL OR machine_id=?1) AND {filter}"
-        );
+        let count = count_sql(machine, &filter);
         result.stored = db.query_row(&count, params![machine, scope], |row| row.get(0))?;
         Ok(result)
     })?;
     snapshot.read("queryClaudeDesktopCollectionState", |db| {
-        let sql = "SELECT * FROM claude_desktop_collection_state
-           WHERE (?1 IS NULL OR machine_id=?1) ORDER BY machine_id LIMIT 64";
-        each_in(db, sql, [machine], zone, |c, z| {
+        let sql = collection_sql(machine);
+        each_in(db, sql, rusqlite::params_from_iter(machine), zone, |c, z| {
             let r = Record::of(c, z);
             if let (Some(at), Some(seen), Some(parsed), Some(unsupported), Some(_)) = (
                 r.instant("collected_at"),
@@ -267,5 +294,80 @@ mod tests {
                 expected
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod plans {
+    use super::{Selection, collection_sql, count_sql, page_sql};
+    use crate::work::requests::history_sql;
+    use rusqlite::{Connection, Params, params};
+
+    fn machine_search(sql: &str, args: impl Params, table: &str) -> String {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!(
+            "../../../../ai-usage-store-writer/src/schema/claude_desktop_sessions.sql"
+        ))
+        .unwrap();
+        let mut query = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let steps = query
+            .query_map(args, |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        assert!(!steps.contains(&format!("SCAN {table}")), "{steps}");
+        assert!(
+            steps.contains(&format!("SEARCH {table} USING ")) && steps.contains("machine_id=?"),
+            "{steps}"
+        );
+        steps
+    }
+
+    #[test]
+    fn machine_search_for_declaration_batches() {
+        let machine = Some("desk");
+        let plan = machine_search(
+            &history_sql(machine),
+            params![r#"["session"]"#, machine, 100],
+            "claude_desktop_turn_declarations",
+        );
+        assert!(plan.contains("desktop_session_id=?"), "{plan}");
+    }
+
+    #[test]
+    fn machine_search_for_registry_pages() {
+        let machine = Some("desk");
+        let (filter, scope) = Selection::All.filter(false);
+        for (before, ids) in [(None, None), (Some("2026-01-01"), None), (None, Some(r#"["parent"]"#))] {
+            let plan = machine_search(
+                &page_sql(machine, &filter, before.is_some(), ids.is_some()),
+                params![machine, scope, before, ids, 501],
+                "claude_desktop_sessions",
+            );
+            if ids.is_none() {
+                assert!(plan.contains("idx_claude_desktop_sessions_activity"), "{plan}");
+            }
+            if before.is_some() {
+                assert!(plan.contains("last_activity_at<?"), "{plan}");
+            }
+        }
+    }
+
+    #[test]
+    fn machine_search_for_registry_count() {
+        let machine = Some("desk");
+        let (filter, scope) = Selection::All.filter(false);
+        machine_search(
+            &count_sql(machine, &filter),
+            params![machine, scope],
+            "claude_desktop_sessions",
+        );
+    }
+
+    #[test]
+    fn machine_search_for_collection_state() {
+        let machine = Some("desk");
+        machine_search(collection_sql(machine), [machine], "claude_desktop_collection_state");
     }
 }

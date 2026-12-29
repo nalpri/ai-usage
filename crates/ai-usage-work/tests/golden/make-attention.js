@@ -3,7 +3,7 @@
  * Without arguments write attention.json. With a seed and count print other comparisons.
  */
 import { Database } from 'bun:sqlite';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -12,15 +12,17 @@ const load = (file) => import(path.resolve(import.meta.dir, '../../../..', file)
 const [
   store,
   { importCodexWorkObservations },
+  { queryWorkThreadCombineSuggestions },
   { runPromise, result },
   { queryWorkAttention },
   { readWorkContext },
   { parseClaudeDesktopSessionObservation },
-  { branchLinkKey },
+  { branchLinkKey, sessionLinkKey },
   { assembleReport },
 ] = await Promise.all([
   load('packages/usage-store/src/testing.ts'),
   load('packages/usage-store/src/writer.ts'),
+  load('packages/usage-store/src/reader.ts'),
   load('node_modules/effect/dist/Effect.js'),
   load('packages/report-data/src/work-attention-read.ts'),
   load('packages/report-data/src/work-context-read.ts'),
@@ -76,14 +78,14 @@ const desktop = async (dbPath, observations) => {
   await runPromise(
     store.importClaudeDesktopSessions({
       dbPath,
-      machineId,
+      machineId: observations[0].machineId,
       observations,
       collectedAt: now,
       completeness: { filesSeen: n, filesParsed: n, rejected: 0, truncated: false, unsupported: 0 },
     }),
   );
 };
-const external = async (dbPath) => {
+const external = async (dbPath, extraRequests = [], branches = []) => {
   const observedAt = at(2);
   const common = { machineId, observedAt, outcome: 'observed', outcomeMessage: null };
   const git = {
@@ -134,12 +136,16 @@ const external = async (dbPath) => {
     [
       'checkouts.status',
       store.importCheckoutStatusObservations,
-      [git, { ...git, outcome: 'timeout', observedAt: at(1) }],
+      [git, { ...git, outcome: 'timeout', observedAt: at(1) }, ...branches.map((b) => ({ ...git, ...b }))],
     ],
     [
       'github.pull-requests',
       store.importPullRequestObservations,
-      [github, { ...github, outcome: 'unauthenticated', observedAt: at(1), state: null }],
+      [
+        github,
+        { ...github, outcome: 'unauthenticated', observedAt: at(1), state: null },
+        ...extraRequests.map((v) => ({ ...github, ...v })),
+      ],
     ],
     ['jira.issues', store.importJiraIssueObservations, [jira, { ...jira, outcome: 'network', observedAt: at(1) }]],
   ]) {
@@ -205,29 +211,33 @@ const servedRow = (id, harnessKey, parentSourceSessionId, sourcePath = cwd) => (
   tools: 0,
   turns: 1,
 });
+const command = async (dbPath, hours, body) => {
+  const applied = await runPromise(
+    store.applyWorkThreadCommand({
+      dbPath,
+      machineId,
+      now: at(hours),
+      command: { commandId: randomUUID(), ...body },
+    }),
+  );
+  if (!applied.ok) {
+    throw new Error(applied.failure);
+  }
+  return applied.threadId;
+};
+
 const publish = async (dbPath, extra = []) => {
   await runPromise(
     store.updateUsageMachineLabel({ dbPath, updatedAt: now, machine: { id: machineId, label: 'Fixture' } }),
   );
-  const created = await runPromise(
-    store.applyWorkThreadCommand({
-      dbPath,
-      machineId,
-      now: at(12),
-      command: {
-        commandId: '00000000-0000-4000-8000-000000000001',
-        op: 'create',
-        title: 'Fix',
-        intent: 'change',
-        projectLabel: 'repo',
-        objective: 'Test',
-        links: [{ kind: 'branch', key: branchLinkKey({ host, repository, ref }) }],
-      },
-    }),
-  );
-  if (!created.ok) {
-    throw new Error(created.failure);
-  }
+  await command(dbPath, 12, {
+    op: 'create',
+    title: 'Fix',
+    intent: 'change',
+    projectLabel: 'repo',
+    objective: 'Test',
+    links: [{ kind: 'branch', key: branchLinkKey({ host, repository, ref }) }],
+  });
   const { payload } = assembleReport({
     configuredProjectGroups: [],
     generatedAt: now,
@@ -307,6 +317,7 @@ const tables = [
   'codex_work_observations',
   'work_threads',
   'work_thread_links',
+  'work_thread_combinations',
   'work_session_branches',
   'work_session_branch_builds',
 ];
@@ -328,7 +339,8 @@ const dump = (dbPath) => {
 };
 
 const cases = [];
-const fixture = async (name, prepare, queries) => {
+const fixture = async (name, prepare, queries, zone) => {
+  process.env.TZ = zone ?? 'UTC';
   const dir = await mkdtemp(path.join(tmpdir(), 'attention-'));
   try {
     const dbPath = path.join(dir, 'usage.sqlite');
@@ -336,7 +348,8 @@ const fixture = async (name, prepare, queries) => {
     await prepare(dbPath);
     const sql = dump(dbPath);
     const answers = [];
-    for (const input of queries) {
+    const inputs = typeof queries === 'function' ? await queries(dbPath) : queries;
+    for (const input of inputs) {
       const args = { dbPath, now, ...input };
       if (input.scope) {
         answers.push([input, await readWorkContext(args)]);
@@ -350,7 +363,7 @@ const fixture = async (name, prepare, queries) => {
     }
     // The task writer assigns UUIDs. Keep every occurrence of the same identity together.
     const ids = new Map();
-    const text = JSON.stringify({ name, now, sql, answers }).replaceAll(
+    const text = JSON.stringify({ name, now, zone, sql, answers }).replaceAll(
       /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gu,
       (id) => {
         if (!ids.has(id)) {
@@ -363,6 +376,129 @@ const fixture = async (name, prepare, queries) => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+};
+
+const combined = async (dbPath, branch) => {
+  const ticket = { kind: 'jira-issue', key: 'jira:default/SHOP-7' };
+  const create = { op: 'create', intent: 'change', projectLabel: 'repo', objective: 'Test' };
+  const kept = await command(dbPath, 72, { ...create, title: 'Kept', links: [ticket] });
+  await command(dbPath, 60, {
+    ...create,
+    title: 'Member',
+    links: [ticket, { kind: 'branch', key: branchLinkKey({ host, repository, ref: branch }) }],
+  });
+  const { items } = await runPromise(queryWorkThreadCombineSuggestions({ dbPath, machineId }));
+  await command(dbPath, 24, {
+    op: 'combine',
+    ticketKey: ticket.key,
+    threadId: kept,
+    participants: items[0].participants.map(({ thread }) => ({
+      expectedRevision: thread.followRevision,
+      threadId: thread.threadId,
+    })),
+  });
+};
+
+const branchSession = (id, name, directory, hours) => {
+  const row = servedRow(id, 'codex', undefined, directory);
+  row.source.vcs.branches[0].name = name;
+  row.date = new Date(at(hours));
+  row.endDate = new Date(at(hours - 1));
+  return row;
+};
+
+// Vary the declarations, evidence dates and branch names on every seeded run.
+const member = pick(['feat/member', 'topic/member', 'fix/member']);
+const missing = `${cwd}/unknown`;
+const unheld = `${cwd}/unheld`;
+const variants = [
+  { number: 18, draft: true },
+  { number: 19, state: 'CLOSED' },
+  { number: 20, reviewDecision: 'APPROVED' },
+  { number: 21, reviewDecision: 'CHANGES_REQUESTED' },
+  { number: 22, state: 'MERGED', mergedAt: at(3) },
+];
+await fixture(
+  'declared reviews on two machines',
+  async (db) => {
+    await desktop(db, [
+      ...variants.map(({ number }) =>
+        session(`review-${number}`, pick([4, 8, 24]), pick([null, 'completed']), {
+          declaredPullRequests: [{ ...pr, number, branch: null }],
+        }),
+      ),
+      session('orphan', pick([4, 8]), null, {
+        wrapUpDescription: 'Ready',
+        lastTurnReport: 'Finished',
+        spawnedFrom: { sessionId: 'absent', title: 'Parent', taskId: 'task' },
+        openSuggestions: [{ id: 'one', title: 'Try it', expiresAt: at(-1) }],
+      }),
+      session('waiting', 10, 'completed', { declaredPullRequests: [{ ...pr, branch: null }] }),
+    ]);
+    await desktop(db, [session('waiting', pick([3, 5]), 'blocked', { machineId: 'away', declaredPullRequests: [pr] })]);
+    await external(db, variants, [{ checkoutPath: missing, branch: 'not-recorded' }]);
+    await combined(db, member);
+    const detached = await command(db, 20, {
+      op: 'create',
+      title: 'Detached',
+      intent: 'change',
+      objective: 'Test',
+      projectLabel: 'repo',
+      links: [{ kind: 'branch', key: branchLinkKey({ host, repository, ref: 'not-held' }) }],
+    });
+    await publish(db, [
+      branchSession('member', member, cwd, pick([6, 9, 13])),
+      branchSession('unknown', 'recorded', missing, 10),
+      branchSession('unheld', 'not-held', unheld, 8),
+    ]);
+    await command(db, 1, {
+      op: 'detach-session',
+      threadId: detached,
+      key: sessionLinkKey({ machineId, harness: 'codex', sessionId: 'unheld' }),
+    });
+    // Writers canonicalize dates. Exercise older stored timestamps without an offset in both reads.
+    const raw = new Database(db);
+    try {
+      raw.exec(`UPDATE claude_desktop_sessions SET created_at='2026-10-19T12:00:00' WHERE cli_session_id='orphan';
+      UPDATE work_session_branches SET started_at='2026-10-19T11:00:00' WHERE session_id='member';
+      UPDATE checkout_status_observations SET observed_at='2026-10-20T14:00:00' WHERE checkout_path='${missing}';`);
+    } finally {
+      raw.close();
+    }
+  },
+  [
+    {},
+    { machineId },
+    { machineId: 'away' },
+    { scope: checkout, machineId },
+    { scope: { ...checkout, branch: member } },
+    { scope: { kind: 'checkouts', checkoutPaths: [missing, unheld] } },
+    { scope: project, machineId: 'away' },
+  ],
+  seed ? pick(['Asia/Kathmandu', 'America/St_Johns', 'Asia/Tokyo']) : 'Asia/Kathmandu',
+);
+
+// Calibrate with the same resolutions and session list. Only the literal paths grow.
+const boundaryQueries = (withSession) => async (dbPath) => {
+  const checkoutPaths = [cwd, ...Array.from({ length: 6 }, (_, i) => `/pad${i}`)];
+  const scope = { kind: 'checkouts', checkoutPaths };
+  const small = await readWorkContext({ dbPath, now, scope });
+  if (small.kind !== 'success' || small.value.truncated || small.value.sessions.length !== Number(withSession)) {
+    throw new Error('Unexpected shape before padding');
+  }
+  const bytes = Buffer.byteLength(JSON.stringify(small.value));
+  return [65_537, 65_538].map((target) => {
+    const padding = target - bytes;
+    const perRound = (checkoutPaths.length - 1) * Buffer.byteLength('文');
+    const suffix = '文'.repeat(Math.floor(padding / perRound));
+    const paths = checkoutPaths.map((p, i) => (i ? `${p}${suffix}` : p));
+    paths[1] += 'x'.repeat(padding % perRound);
+    const padded = { ...scope, checkoutPaths: paths };
+    if (Buffer.byteLength(JSON.stringify({ ...small.value, scope: { ...small.value.scope, ...padded } })) !== target) {
+      throw new Error('Wrong initial size');
+    }
+    return { scope: padded };
+  });
 };
 
 if (seed) {
@@ -427,6 +563,12 @@ if (seed) {
     );
   }
 } else {
+  await fixture(
+    'one session over the byte limit',
+    (db) => desktop(db, [session('one', 1, null)]),
+    boundaryQueries(true),
+  );
+  await fixture('no item to remove over the byte limit', () => undefined, boundaryQueries(false));
   await fixture('empty', () => undefined, [
     {},
     { scope: checkout },

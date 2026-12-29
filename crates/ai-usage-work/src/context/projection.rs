@@ -273,15 +273,17 @@ fn bound(result: &mut Value) -> Option<()> {
     if size <= MAX_BYTES {
         return Some(());
     }
-    // Each false that becomes true saves one byte. Count commas and the growing omission counters too.
-    size -= 1 + usize::from(result["truncated"] == false);
-    result["truncation"]["bytes"] = json!(true);
-    result["truncated"] = json!(true);
     for (name, path, _) in LISTS {
         while size > MAX_BYTES {
             let items = result.pointer_mut(path)?.as_array_mut()?;
             let Some(item) = items.pop() else { break };
             size -= serde_json::to_vec(&item).ok()?.len() + usize::from(!items.is_empty());
+            // Only a real omission permits the shorter flags. An empty answer can still be too large.
+            if result["truncation"]["bytes"] == false {
+                size -= 1 + usize::from(result["truncated"] == false);
+                result["truncation"]["bytes"] = json!(true);
+                result["truncated"] = json!(true);
+            }
             let count = &mut result["truncation"]["omitted"][name];
             let n = count.as_u64()?;
             size += (n + 1).to_string().len() - n.to_string().len();
