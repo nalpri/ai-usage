@@ -1,22 +1,34 @@
 // Run with Bun. Only local Git reads and the two synthetic clients in the temporary home.
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
-  copyFileSync,
+  appendFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { launchClaudeReview } from '../../../../packages/local-collectors/src/claude-review-launcher';
+import {
+  ClaudeReviewLaunchError,
+  launchClaudeReview,
+} from '../../../../packages/local-collectors/src/claude-review-launcher';
 import { prepareReviewScope } from '../../../../packages/local-collectors/src/claude-review-scope';
 import { codexAccountFingerprint } from '../../../../packages/local-collectors/src/codex-app-server-client';
-import { launchCodexReview } from '../../../../packages/local-collectors/src/codex-review-launcher';
+import {
+  CodexReviewLaunchError,
+  launchCodexReview,
+} from '../../../../packages/local-collectors/src/codex-review-launcher';
+import {
+  freezeDelegationScope,
+  readDelegationCheckoutFacts,
+  resolveDelegationCheckout,
+} from '../../../../packages/local-collectors/src/delegation-checkout';
 
 // Supply loose objects and a v2 index directly. No Git command creates or changes a repository.
 const files = {};
@@ -79,32 +91,11 @@ const revisions = {
   utf8: commit({ 'z.txt': Buffer.from([255, 10]) }),
   subdirectory: head,
 };
-const scopes = {};
-const failures = {};
 const pin =
   codexAccountFingerprint({ type: 'chatgpt', email: 'client@example.invalid' }, { accountId: 'synthetic' }) ?? '';
 
-async function captureScopes(checkoutPath, env) {
-  mkdirSync(join(checkoutPath, 'pkg'));
-  for (const [name, sha] of Object.entries(revisions)) {
-    writeFileSync(join(checkoutPath, '.git/refs/heads/main'), `${sha}\n`);
-    const directory = name === 'subdirectory' ? join(checkoutPath, 'pkg') : checkoutPath;
-    try {
-      const { scope } = await prepareReviewScope(directory, { env });
-      scopes[name] = { sha, scope };
-    } catch (error) {
-      if (!error.kind) {
-        throw error;
-      }
-      scopes[name] = { sha, kind: error.kind, error: error.message };
-    }
-  }
-}
-
-const outcomes = {};
-const runModes = ['error', 'fail', 'invalid', 'refused', 'lost', 'dead', 'stop-lost', 'tool', 'reroute', 'quota'];
-
-async function capture(codex, mode = 'success') {
+/** Gives `use` a home with the checkout, the stand-in for both clients and what it is to do. */
+const withHome = async (mode, use) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'review-')));
   try {
     const checkoutPath = join(home, 'repo');
@@ -114,8 +105,7 @@ async function capture(codex, mode = 'success') {
       writeFileSync(target, Buffer.from(data, 'hex'));
     }
     const executable = join(home, 'client');
-    copyFileSync(join(import.meta.dir, 'review-client.sh'), executable);
-    chmodSync(executable, 0o700);
+    symlinkSync(join(import.meta.dir, '../clients/reviewer'), executable);
     writeFileSync(join(home, 'mode'), mode);
     const env = {
       HOME: home,
@@ -137,96 +127,233 @@ async function capture(codex, mode = 'success') {
       }
     }
     Object.assign(process.env, { HOME: home, PATH: env.PATH, LANG: 'C', LC_ALL: 'C', TZ: 'UTC' });
-    const spec = {
-      accountFingerprint: pin,
-      checkoutPath,
-      effort: 'high',
-      launchSessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      model: 'fixture-model',
-      sessionTitle: 'Fixture title',
-      timeoutMs: 2000,
-    };
-    let launch;
+    return await use({ checkoutPath, env, executable, home });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+};
+
+const start = (client, { checkoutPath, env, executable }, { events = {}, maxOutputBytes } = {}) => {
+  // No limit in time is what ends one of these launches.
+  const timeoutMs = 60_000;
+  const spec = {
+    accountFingerprint: pin,
+    checkoutPath,
+    effort: 'high',
+    launchSessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    maxOutputBytes,
+    model: 'fixture-model',
+    sessionTitle: 'Fixture title',
+    timeoutMs,
+  };
+  return client === 'codex'
+    ? launchCodexReview(spec, events, { env, executable, timeoutMs })
+    : launchClaudeReview(spec, events, { env, executable, managedSettingsPaths: [] });
+};
+
+/** What the engine stores: `launchFailureReason` of `review-attempts.ts`, which does not export it. */
+const reasonOf = (error) => {
+  if (error instanceof CodexReviewLaunchError) {
+    return `${error.kind}: ${error.message}`;
+  }
+  if (error instanceof ClaudeReviewLaunchError) {
+    return `${error.kind === 'scope-unavailable' ? error.kind : 'executor-unavailable'}: ${error.message}`;
+  }
+  if (!['BoundedProcessError', 'CodexAppServerError'].includes(error.name)) {
+    throw error;
+  }
+  return `executor-unavailable: ${error.name}`;
+};
+
+const REFUSED = {
+  claude: ['flags', 'killed', 'version'],
+  codex: [
+    'alias',
+    'api',
+    'approval',
+    'config',
+    'config-race',
+    'credits',
+    'docs',
+    'effort',
+    'exhausted',
+    'hooks',
+    'identity',
+    'included',
+    'killed',
+    'many-mcp',
+    'mcp',
+    'mcp-name',
+    'model',
+    'network',
+    'provider',
+    'sandbox',
+    'search',
+    'thread',
+    'thread-provider',
+    'version',
+  ],
+};
+const refusalOf = (client, mode) =>
+  withHome(mode, async (place) => {
     try {
-      launch = codex
-        ? await launchCodexReview(spec, {}, { env, executable, timeoutMs: 1000 })
-        : await launchClaudeReview(spec, {}, { env, executable, managedSettingsPaths: [] });
+      await start(client, place);
     } catch (error) {
-      if (mode === 'success' || !error.kind) {
-        throw error;
-      }
-      const kind = codex ? error.kind : 'executor-unavailable';
-      failures[mode] = `${kind}: ${error.message}`;
+      return reasonOf(error);
+    }
+    throw new Error(`${client} started in the mode ${mode}`);
+  });
+
+/** Returns once the client of this home is gone. */
+const ended = async (home) => {
+  const client = Number(readFileSync(join(home, 'leader'), 'utf8'));
+  for (;;) {
+    try {
+      process.kill(client, 0);
+    } catch {
       return;
     }
+    await Bun.sleep(5);
+  }
+};
+
+const ENDED = {
+  claude: ['dead', 'error', 'line', 'overflow'],
+  codex: [
+    'dead',
+    'fail',
+    'gone',
+    'invalid',
+    'line',
+    'lost',
+    'overflow',
+    'quota',
+    'refused',
+    'reroute',
+    'stop-lost',
+    'tool',
+  ],
+};
+const outcomeOf = (client, mode) =>
+  withHome(mode, async (place) => {
+    const launch = await start(client, place, {
+      events: mode === 'gone' ? { onInit: () => ended(place.home) } : {},
+      maxOutputBytes: ['line', 'overflow'].includes(mode) ? 32 * 1024 : undefined,
+    });
     if (mode === 'stop-lost') {
       launch.terminate();
     }
-    const outcome = await launch.outcome;
-    if (runModes.includes(mode)) {
-      outcomes[mode] = { kind: outcome.kind, failureReason: outcome.failureReason, resultKind: outcome.resultKind };
-      return;
+    const { exitCode, failureReason, kind, resultKind } = await launch.outcome;
+    return { exitCode, failureReason, kind, resultKind };
+  });
+
+const each = async (modes, answer) => {
+  const answers = {};
+  for (const client of ['claude', 'codex']) {
+    answers[client] = {};
+    for (const mode of modes[client]) {
+      answers[client][mode] = await answer(client, mode);
     }
+  }
+  return answers;
+};
+
+const reviewOf = (client) =>
+  withHome('success', async (place) => {
+    const launch = await start(client, place);
+    const outcome = await launch.outcome;
     if (outcome.kind !== 'finished') {
       throw new Error('Synthetic review failed');
     }
-    if (mode !== 'success') {
-      throw new Error('Expected qualification to fail');
-    }
-    const read = (name) => readFileSync(join(home, name), 'utf8').replaceAll(home, '$HOME');
+    const read = (name) => readFileSync(join(place.home, name), 'utf8').replaceAll(place.home, '$HOME');
     const lines = (name) => read(name).trimEnd().split('\n');
-    if (!codex) {
-      await captureScopes(checkoutPath, env);
-    }
+    const isCodex = client === 'codex';
     return {
       args: lines('args'),
       environment: lines('environment'),
       directory: read('directory').trim(),
-      ...(codex ? { trace: lines('trace').map((line) => JSON.parse(line)) } : { input: read('input') }),
+      ...(isCodex ? { trace: lines('trace').map((line) => JSON.parse(line)) } : { input: read('input') }),
       scope: launch.scope,
       guarantee: launch.guarantee,
-      outcome: { ...outcome, durationMs: codex ? null : outcome.durationMs },
+      outcome: { ...outcome, durationMs: isCodex ? null : outcome.durationMs },
     };
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-}
+  });
 
-for (const mode of [
-  'identity',
-  'api',
-  'model',
-  'thread-provider',
-  'approval',
-  'sandbox',
-  'network',
-  'effort',
-  'provider',
-  'mcp',
-  'credits',
-  'exhausted',
-  'hooks',
-  'docs',
-  'search',
-  'included',
-  'alias',
-  'flags',
-  'config-race',
-]) {
-  await capture(mode !== 'flags', mode);
-}
-for (const mode of runModes) {
-  await capture(mode !== 'error', mode);
-}
+const scopes = await withHome('success', async ({ checkoutPath, env }) => {
+  const answers = {};
+  mkdirSync(join(checkoutPath, 'pkg'));
+  for (const [name, sha] of Object.entries(revisions)) {
+    writeFileSync(join(checkoutPath, '.git/refs/heads/main'), `${sha}\n`);
+    const directory = name === 'subdirectory' ? join(checkoutPath, 'pkg') : checkoutPath;
+    try {
+      const { scope } = await prepareReviewScope(directory, { env });
+      answers[name] = { sha, scope };
+    } catch (error) {
+      if (!error.kind) {
+        throw error;
+      }
+      answers[name] = { sha, kind: error.kind, error: error.message };
+    }
+  }
+  return answers;
+});
+
+/** The revisions that a delegation may name, frozen or refused. */
+const frozen = await withHome('success', async ({ checkoutPath, env }) => {
+  const answers = [];
+  for (const scope of [
+    { kind: 'commit', commit: 'main' },
+    { kind: 'commit', commit: 'HEAD~1' },
+    { kind: 'commit', commit: '--help' },
+    { kind: 'commit', commit: 'a b' },
+    { kind: 'commit', commit: 'unknown' },
+    { kind: 'range', base: 'HEAD~1', head: 'main' },
+    { kind: 'range', base: 'main', head: 'HEAD~1' },
+    { kind: 'range', base: 'main', head: 'HEAD' },
+    { kind: 'range', base: 'unknown', head: 'other' },
+    { kind: 'range', base: 'main', head: 'other' },
+  ]) {
+    answers.push({ scope, answer: await freezeDelegationScope(checkoutPath, scope, { env }) });
+  }
+  return answers;
+});
+
+const checkouts = await withHome('success', async ({ checkoutPath, env, home }) => {
+  const relative = await resolveDelegationCheckout('repo', [], { env });
+  const bare = join(home, 'bare');
+  renameSync(join(checkoutPath, '.git'), bare);
+  writeFileSync(join(bare, 'config'), '[core]\nbare = true\n');
+  return { relative, bare: await resolveDelegationCheckout(bare, [], { env }) };
+});
+
+/** What the remotes of a checkout say, each time with more of them. */
+const remotes = await withHome('success', async ({ checkoutPath, env }) => {
+  const answers = [];
+  const accounts = [{ ghUser: 'user', host: 'github.com', owner: 'example' }];
+  for (const config of [
+    '',
+    '[remote "spaced"]\nurl = " https://github.com/example/Spaced.git "\n',
+    '[remote "elsewhere"]\nurl = https://example.invalid/Example/Other.git\n',
+    '[remote "web"]\nurl = https://github.com:443/example/Fixture.git\n[remote "alias"]\nurl = git@github-work:example/other.git\n',
+  ]) {
+    appendFileSync(join(checkoutPath, '.git/config'), config);
+    answers.push({ config, facts: await readDelegationCheckoutFacts(checkoutPath, accounts, { env }) });
+  }
+  return answers;
+});
+
 const result = {
   files,
   scopes,
-  failures,
-  outcomes,
+  frozen,
+  checkouts,
+  remotes,
+  failures: await each(REFUSED, refusalOf),
+  outcomes: await each(ENDED, outcomeOf),
   head,
   base,
   pin,
-  claude: await capture(false),
-  codex: await capture(true),
+  claude: await reviewOf('claude'),
+  codex: await reviewOf('codex'),
 };
 writeFileSync(join(import.meta.dir, 'reviews.json'), `${JSON.stringify(result, null, 2)}\n`);
