@@ -2,6 +2,7 @@
 //! and files that are not what they should be.
 #![allow(clippy::unwrap_used, reason = "a fixture that cannot be made fails its test")]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -356,6 +357,34 @@ fn a_file_javascript_wrote_is_read() {
     fs::write(files.installation_config(), r#"{"cursor": {"user": "\ud83d"}}"#).unwrap();
     let cursor = files.read_installation().unwrap().cursor.unwrap();
     assert_eq!(cursor.user.as_deref(), Some("\u{fffd}"));
+}
+
+/// To JavaScript the first three are three names, and the last two are one.
+#[test]
+fn half_of_a_character_is_no_other_half_where_a_name_decides() {
+    let places = Places::new();
+    let files = places.files();
+    let accounts =
+        r#"[{"accountScope":"\ud83d"},{"accountScope":"\ude00"},{"accountScope":"\ufffd"},{"accountScope":"\uFFFD"}]"#;
+    let sections = format!(
+        r#"{{"routing":{{"executors":{accounts}}},"later":{accounts},"delegation":{{"routes":{accounts}}},"last":1e400}}"#
+    );
+    fs::write(files.home_config(), &sections).unwrap();
+    let home = files.read_home().unwrap();
+    let names = |entries: &[Value]| -> Vec<String> {
+        let name = |entry: &Value| entry["accountScope"].as_str().unwrap().to_owned();
+        entries.iter().map(name).collect()
+    };
+    let told_apart = |names: Vec<String>| {
+        assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), 3, "{names:?}");
+        assert_eq!((names[2].as_str(), names[3].as_str()), ("\u{fffd}", "\u{fffd}"));
+    };
+    told_apart(names(&home.routing.as_ref().unwrap().executors));
+    told_apart(names(home.delegation.as_ref().unwrap()["routes"].as_array().unwrap()));
+    // Everything else is read as the store has it, and the sections stay where they were.
+    assert_eq!(names(home.document()["later"].as_array().unwrap()), ["\u{fffd}"; 4]);
+    let order: Vec<_> = home.document().keys().map(String::as_str).collect();
+    assert_eq!(order, ["routing", "later", "delegation", "last"]);
 }
 
 #[test]

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use ai_usage_domain::delegation::FactProvenance;
+use ai_usage_domain::json_input::from_str_apart;
 use ai_usage_domain::json_output::canonical;
 use ai_usage_work::delegation::rules::{CheckoutFacts, Fact};
 use serde::Deserialize;
@@ -22,9 +23,9 @@ pub(crate) struct Vector {
     is_cut: bool,
 }
 
-/// Reads them as they are written. Half of a character anywhere is refused, and not replaced.
+/// Reads them as the settings are read: half of a character is no other half, and not U+FFFD.
 pub(crate) fn all(vectors: &str) -> Vec<Vector> {
-    let vectors: Vec<Vector> = serde_json::from_str(vectors).unwrap();
+    let vectors: Vec<Vector> = from_str_apart(vectors).unwrap();
     assert!(!vectors.is_empty());
     vectors
 }
@@ -42,7 +43,9 @@ pub(crate) fn compare(vectors: &str, read: fn(&str, &Value) -> Value) {
     {
         // As texts, in which 50 and 50.0 are the same number.
         let (read, expected) = (canonical(&read(kind, document)), canonical(expected));
-        if read != expected || read.contains('\u{fffd}') != *is_cut {
+        let is_replaced = |text: &str| text.contains(char::REPLACEMENT_CHARACTER);
+        let is_as_told = is_replaced(&read) == *is_cut || is_replaced(&canonical(document));
+        if read != expected || !is_as_told {
             different.push(format!("{kind} {document}\n  is       {read}\n  expected {expected}"));
         }
     }

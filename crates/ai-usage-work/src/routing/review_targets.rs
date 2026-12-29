@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::delegation::request::{MAX_CHECKOUT_PATH, checkout_path};
 use crate::delegation::rules::is_below;
-use crate::issues::{Issue, Issues, LOST_NAME, has_lost_name, printable, record, unknown_members};
+use crate::issues::{Issue, Issues, printable, record, unknown_members};
 
 const MAX_ENTRIES: usize = 32;
 /// In UTF-16 units.
@@ -54,8 +54,7 @@ impl ReviewTarget {
         (kept.into_iter().map(|(_, target)| target).collect(), issues.into_vec())
     }
 
-    /// `Err` has the member that is wrong, and why. A path that lost a character could admit another place than the one that
-    /// was meant, so it admits none. A label admits nothing, and is shown as it is read.
+    /// `Err` has the member that is wrong, and why.
     fn read(entry: &Value) -> Result<Self, (&'static str, String)> {
         let members = record(entry).ok_or_else(|| ("", "must be an object with a checkoutPath".to_owned()))?;
         if let Some(unknown) = unknown_members(members, &["checkoutPath", "label"]) {
@@ -73,9 +72,6 @@ impl ReviewTarget {
                 (".label", reason)
             })?),
         };
-        if has_lost_name(entry, &["label"]) {
-            return Err((".checkoutPath", LOST_NAME.to_owned()));
-        }
         Ok(Self {
             checkout_path: path,
             label: label.map(str::to_owned),

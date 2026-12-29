@@ -10,7 +10,7 @@ use ai_usage_domain::text::trimmed;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 
-use crate::issues::{Here, Issue, Issues, has_lost_name, lost_name, moment, printable, record, unknown_members};
+use crate::issues::{Here, Issue, Issues, moment, printable, record, unknown_members};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_ALTERNATES: usize = 8;
@@ -81,9 +81,6 @@ impl Declaration {
             let Some(declaration) = declaration.filter(|_| issues.len() == before) else {
                 continue;
             };
-            if has_lost_name(entry, &[]) {
-                return (Vec::new(), lost_name("routing.executors"));
-            }
             if let Some((first, _)) = kept.iter().find(|(_, other)| other.id() == declaration.id()) {
                 issues.add(
                     path,
