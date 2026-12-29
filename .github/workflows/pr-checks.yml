@@ -249,6 +249,7 @@ jobs:
           cargo test --locked --package ai-usage-sources --lib pull_requests -- --ignored
           cargo test --locked --package ai-usage-store-writer --test pull_requests -- --ignored
           cargo test --locked --package ai-usage-store-writer --test pull_request_tasks -- --ignored
+          cargo test --locked --package ai-usage-work --test attention -- --ignored
           cargo test --locked --package ai-usage-work --test delegation_routes --test delegation_rules -- --ignored
           cargo test --locked --package ai-usage-sources --lib jira_issues -- --ignored
           cargo test --locked --package ai-usage-store-writer --test jira_issues -- --ignored

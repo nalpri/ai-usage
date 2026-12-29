@@ -172,10 +172,11 @@ pub fn report(
                                            WHERE revision=?1 AND {filter})"
             )
         };
+        let on_machine = if machine.is_some() { "AND machine_id=?4" } else { "" };
         let sql = format!(
             "SELECT campaign_key,MAX(active_time) AS latest,COUNT(*) OVER() AS total
                          FROM served_report_rows WHERE revision=?1 AND active_time>=?3
-                         AND (?4 IS NULL OR machine_id=?4) AND campaign_key IS NOT NULL
+                         {on_machine} AND campaign_key IS NOT NULL
                          AND json_extract(source_row_json,'$.source.harnessKey')='codex'{scoped}
                          GROUP BY campaign_key ORDER BY latest DESC,campaign_key LIMIT ?5"
         );

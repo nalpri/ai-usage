@@ -234,6 +234,15 @@ pub fn declarations(
     )
 }
 
+pub(super) fn history_sql(machine: Option<&str>) -> String {
+    let on_machine = if machine.is_some() { "AND machine_id = ?2" } else { "" };
+    format!(
+        "SELECT * FROM claude_desktop_turn_declarations
+             WHERE desktop_session_id IN (SELECT value FROM json_each(?1)) {on_machine}
+             ORDER BY machine_id, desktop_session_id, declared_at, declaration_key LIMIT ?3"
+    )
+}
+
 /// Without a machine filter the page budget still counts distinct Desktop ids.
 pub(super) fn history<K: Eq + std::hash::Hash>(
     snapshot: &StoreSnapshot,
@@ -262,9 +271,7 @@ pub(super) fn history<K: Eq + std::hash::Hash>(
         }
         let read = super::threads::each_in(
             store,
-            "SELECT * FROM claude_desktop_turn_declarations
-             WHERE desktop_session_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR machine_id = ?2)
-             ORDER BY machine_id, desktop_session_id, declared_at, declaration_key LIMIT ?",
+            &history_sql(machine_id),
             params![
                 json_list(desktop_ids)?,
                 machine_id,
