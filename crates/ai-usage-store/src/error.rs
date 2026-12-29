@@ -48,15 +48,34 @@ impl StoreErrorReason {
     }
 }
 
-/// A failed operation on a store. Its text is `<operation> <path>: <what went wrong>`.
+/// Column decoders identify a stored field without including the store path or the value.
 #[derive(Debug, thiserror::Error)]
-#[error("{operation} {}: {failure}", path.display())]
+#[error("{operation}{}: {failure}", location(.path, .failure))]
 pub struct StoreError {
     operation: &'static str,
     path: PathBuf,
     reason: StoreErrorReason,
     #[source]
     failure: StoreFailure,
+}
+
+fn location(path: &Path, failure: &StoreFailure) -> String {
+    match failure {
+        StoreFailure::Stated {
+            operation:
+                Some(
+                    "decodeReviewAttempt"
+                    | "decodeDelegationJob"
+                    | "decodeDelegationEvaluation"
+                    | "readDelegationQualification",
+                ),
+            reason: StoreErrorReason::Corrupt,
+            ..
+        } => String::new(),
+        StoreFailure::Sqlite(_) | StoreFailure::PrivateFile(_) | StoreFailure::Stated { .. } => {
+            format!(" {}", path.display())
+        }
+    }
 }
 
 /// What went wrong inside an operation, before the operation and its store are named.

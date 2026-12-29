@@ -1,5 +1,6 @@
 //! The closed lists of words of the protocol.
 
+use ai_usage_domain::review::{AttemptState, JobRefusal, JobState, QualificationPurpose};
 use ai_usage_domain::work_command::WorkThreadFailure;
 use ai_usage_domain::work_thread::{FollowState, LinkKind, TaskIntent, WaitKind};
 
@@ -23,6 +24,7 @@ macro_rules! words_of_the_domain {
         })+
     };
 }
+words_of_the_domain!(AttemptState, JobState, JobRefusal, QualificationPurpose);
 words_of_the_domain!(FollowState, TaskIntent, LinkKind, WaitKind, WorkThreadFailure);
 
 /// An enum whose variants are written as the given words.
