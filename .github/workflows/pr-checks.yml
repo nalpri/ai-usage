@@ -228,6 +228,8 @@ jobs:
         run: cargo test --locked --package ai-usage-web --test compare -- --ignored
       - name: Drive the engine with the TypeScript application
         run: cargo test --locked --package ai-usage-engine --test live -- --ignored
+      - name: Share the edits of a Skill with the TypeScript application
+        run: cargo test --locked --package ai-usage-skills --lib cross -- --ignored
       - name: Compare random data with the TypeScript application
         # Each run makes data of its own. A test that fails prints the seed of it.
         env:
