@@ -350,9 +350,7 @@ async fn no_probe_for_bad_markers_and_unresolved_executables() {
 #[tokio::test]
 async fn config_of_any_kind_prevents_even_the_first_probe() {
     for kind in ["file", "link", "broken", "directory", "blocked"] {
-        let mut f = Fixture::codex("success");
-        // Codex is told nothing of it.
-        f.spec.limits.turns = 0;
+        let f = Fixture::codex("success");
         let dir = f.spec.checkout.join(".codex");
         let path = dir.join("config.toml");
         if kind == "blocked" {
@@ -430,14 +428,30 @@ async fn private_paths_and_arguments_cannot_redirect_a_run() {
     let f = Fixture::codex("success");
     fs::remove_dir(&f.spec.private_directory).unwrap();
     fs::write(&f.spec.private_directory, "").unwrap();
+    let error = f.refused().await;
+    assert_eq!(error.kind, Failure::SpawnFailed);
     assert_eq!(
-        f.refused().await.to_string(),
+        error.to_string(),
         "the output schema could not be written to the private directory: ENOTDIR"
     );
     for mode in ["link", "pipe"] {
         let result = Fixture::codex(mode).run().await;
         assert!(result.final_text.is_none());
         assert_eq!(result.kind, Kind::Failed);
+    }
+}
+
+#[tokio::test]
+async fn a_cap_of_no_turn_is_left_to_the_client() {
+    for harness in ExecutorHarness::ALL {
+        let mut f = Fixture::new(harness, "success");
+        f.spec.limits.turns = 0;
+        let launch = f.start().await.unwrap();
+        let cap = launch.args.iter().skip_while(|arg| *arg != "--max-turns").nth(1);
+        // Codex knows no such option.
+        let expected = (harness == ExecutorHarness::ClaudeCode).then_some("0");
+        assert_eq!(cap.map(String::as_str), expected);
+        assert_eq!(f.finish(launch).await.kind, Kind::Finished);
     }
 }
 
