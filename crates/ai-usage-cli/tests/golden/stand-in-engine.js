@@ -79,7 +79,7 @@ export const runForFile = async (program, home, line, zone) => {
 };
 
 /** Serves the store of this home until it is disposed of, and tells each command that it is given. */
-export const startEngine = async (home, changes, tell = () => undefined) => {
+export const standIn = (changes, tell, complete = completionOf) => {
   const events = [];
   let hasEnded = false;
   let sequence = 0;
@@ -100,7 +100,7 @@ export const startEngine = async (home, changes, tell = () => undefined) => {
       tell(command);
       sequence += 1;
       events.push({
-        completion: completionOf(command, commandId, changes),
+        completion: complete(command, commandId, changes),
         event: 'command-completed',
         eventId: `completion:${sequence}`,
         instanceId,
@@ -113,6 +113,15 @@ export const startEngine = async (home, changes, tell = () => undefined) => {
     status: () => Promise.resolve(STATUS),
   };
   const token = createUsageEngineBearerToken(randomBytes(32).toString('hex'));
+  const finish = () => {
+    hasEnded = true;
+    wake();
+  };
+  return { finish, runtime, token };
+};
+
+export const startEngine = async (home, changes, tell = () => undefined) => {
+  const { finish, runtime, token } = standIn(changes, tell);
   const { dispose, port } = await server.startUsageEngineControlServer({ runtime, token });
   const published = await rendezvous.publishUsageEngineRendezvous({
     instanceId,
@@ -127,8 +136,7 @@ export const startEngine = async (home, changes, tell = () => undefined) => {
   return async () => {
     await published.remove();
     // The server waits for the last event before it stops.
-    hasEnded = true;
-    wake();
+    finish();
     await dispose();
   };
 };

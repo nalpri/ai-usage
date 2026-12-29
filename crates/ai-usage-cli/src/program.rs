@@ -15,8 +15,6 @@ use crate::error::CliError;
 use crate::output::Output;
 use crate::style::{Colours, Style};
 
-/// `EX_USAGE` of sysexits.h: nothing was attempted.
-const NOT_PORTED: u8 = 64;
 pub(crate) const FAILED: u8 = 1;
 
 /// Generated from the reference by `tests/golden/make.js`.
@@ -44,13 +42,14 @@ impl Program<'_> {
                 return Ok(0);
             }
             Command::Cursor(arguments) => self.cursor(arguments, output).await?,
+            Command::Delegation(arguments) => self.delegation(arguments, output).await?,
             Command::Machine(arguments) => self.machine(arguments, output).await?,
             Command::Merge(arguments) => self.merge(arguments, output, errors).await?,
-            Command::NotPorted(family) => return Ok(refuse(family, errors).await),
             Command::Projects(arguments) => self.projects(arguments, output, errors).await?,
             Command::Quota(arguments) => self.quota(arguments, output, errors).await?,
             Command::Report(arguments) => self.report(arguments, output, errors).await?,
             Command::Snapshot(arguments) => self.snapshot(arguments, output, errors).await?,
+            Command::Work(arguments) => self.work(arguments, output).await?,
         }
         Ok(0)
     }
@@ -103,14 +102,6 @@ impl Program<'_> {
         });
         async move { Ok(reading.await.map_err(|_| CliError::UnfinishedRead)??) }
     }
-}
-
-/// Says that the command waits for its port, and gives the exit code for it.
-async fn refuse(family: &str, errors: &Output) -> u8 {
-    let refusal =
-        format!("The Rust command line does not have the command `{family}` yet. Use the TypeScript application.\n");
-    errors.tell(refusal).await;
-    NOT_PORTED
 }
 
 /// Says why, in one line. A person who stopped the program is told nothing.
