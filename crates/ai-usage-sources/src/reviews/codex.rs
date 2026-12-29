@@ -129,7 +129,14 @@ impl Server {
         loop {
             tokio::select! {
                 biased;
-                saved = &mut record => return if saved { Ok(failure) } else { Err(LaunchError::RecordFailed) },
+                saved = &mut record => {
+                    if !saved {
+                        return Err(LaunchError::RecordFailed);
+                    }
+                    // TypeScript hears of the end of a client before it hears that no turn can be asked for.
+                    let is_over = failure.is_some() && self.process.has_ended();
+                    return Ok(if is_over { Some(CONTACT_LOST) } else { failure });
+                }
                 message = self.next(), if failure.is_none() => match message {
                     Ok(Some(_)) => {}
                     Ok(None) => failure = Some(CONTACT_LOST),
@@ -524,7 +531,7 @@ impl State {
                         self.stop.cancel();
                         continue;
                     }
-                    _ = heartbeat.tick(), if beats.is_empty() && stopping.is_none() => {
+                    _ = heartbeat.tick(), if beats.is_empty() => {
                         beats.push(events.record(Event::Heartbeat));
                         continue;
                     }

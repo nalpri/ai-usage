@@ -492,13 +492,13 @@
       },
       "init-bad": {
         "exitCode": null,
-        "failureReason": "Codex turn launch acknowledgement was lost; reservation retained",
+        "failureReason": "Codex app-server contact lost before a terminal turn; reservation retained",
         "kind": "lost",
         "resultKind": "error"
       },
       "init-long": {
         "exitCode": null,
-        "failureReason": "Codex turn launch acknowledgement was lost; reservation retained",
+        "failureReason": "Codex app-server contact lost before a terminal turn; reservation retained",
         "kind": "lost",
         "resultKind": "error"
       },

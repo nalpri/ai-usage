@@ -1,4 +1,9 @@
-// Run with Bun. Only local Git reads and the two synthetic clients in the temporary home.
+/**
+ * Writes `reviews.json`: what the TypeScript launchers of a review ask of Git and of a stand-in for both clients, and how
+ * they say that it ended: `bun crates/ai-usage-sources/tests/golden/make-reviews.js`.
+ *
+ * Nothing but Git and the stand-in is started, each time in a temporary home.
+ */
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
@@ -13,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
 const reference = (name) =>
@@ -89,6 +94,9 @@ const revisions = {
 const pin =
   codexAccountFingerprint({ type: 'chatgpt', email: 'client@example.invalid' }, { accountId: 'synthetic' }) ?? '';
 
+/** The tools of the stand-ins are where the own path of this machine leads. The answers name another one. */
+const tools = process.env.PATH.split(':').filter(isAbsolute).join(':');
+
 /** Gives `use` a home with the checkout, the stand-in for both clients and what it is to do. */
 const withHome = async (mode, use) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'review-')));
@@ -106,7 +114,7 @@ const withHome = async (mode, use) => {
       HOME: home,
       LANG: 'C',
       LC_ALL: 'C',
-      PATH: '/usr/bin:/bin',
+      PATH: tools,
       TZ: 'UTC',
       XDG_CONFIG_HOME: join(home, 'xdg'),
       CLAUDE_CONFIG_DIR: join(home, 'claude'),
@@ -248,10 +256,12 @@ const outcomeOf = (client, mode) =>
     const onInit = async () => {
       if (mode.startsWith('init-')) {
         writeFileSync(join(place.home, 'go'), '');
-        const signal = mode === 'init-quota' ? 'refused' : 'failed';
-        // Keep the process alive until after the protocol failure has been observed.
-        await within(() => existsSync(join(place.home, signal)));
-      } else if (mode === 'gone') {
+        if (mode === 'init-quota') {
+          await within(() => existsSync(join(place.home, 'refused')));
+          return;
+        }
+      }
+      if (['gone', 'init-bad', 'init-long'].includes(mode)) {
         await ended(place.home);
       }
     };
@@ -285,7 +295,10 @@ const reviewOf = (client) =>
     if (outcome.kind !== 'finished') {
       throw new Error('Synthetic review failed');
     }
-    const read = (name) => readFileSync(join(place.home, name), 'utf8').replaceAll(place.home, '$HOME');
+    const read = (name) =>
+      readFileSync(join(place.home, name), 'utf8')
+        .replaceAll(place.home, '$HOME')
+        .replaceAll(`PATH=${tools}`, 'PATH=/usr/bin:/bin');
     const lines = (name) => read(name).trimEnd().split('\n');
     const isCodex = client === 'codex';
     return {
@@ -376,4 +389,8 @@ const result = {
   claude: await reviewOf('claude'),
   codex: await reviewOf('codex'),
 };
-writeFileSync(join(import.meta.dir, 'reviews.json'), `${JSON.stringify(result, null, 2)}\n`);
+const text = `${JSON.stringify(result, null, 2)}\n`;
+if (text.includes(tools)) {
+  throw new Error('The answers name the path of this machine.');
+}
+writeFileSync(join(import.meta.dir, 'reviews.json'), text);

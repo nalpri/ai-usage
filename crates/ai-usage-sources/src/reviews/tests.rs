@@ -147,6 +147,21 @@ fn script(program: &Path, text: &str) {
     }
 }
 
+/// Where the own path of the tests leads: some systems have nothing in `/usr/bin`. The recorded answers name another path.
+fn tools() -> String {
+    let path = std::env::var_os("PATH").unwrap();
+    let absolute = std::env::split_paths(&path).filter(|directory| directory.is_absolute());
+    std::env::join_paths(absolute).unwrap().into_string().unwrap()
+}
+
+/// A path that leads here first.
+fn before_tools(directory: &Path) -> String {
+    format!("{}:{}", directory.display(), tools())
+}
+
+/// What a program named `git` that comes first on the path ends with: the installed one does the work.
+const AS_GIT: &str = "PATH=${PATH#*:}\nexec git \"$@\"\n";
+
 struct Fixture {
     _dir: TempDir,
     home: PathBuf,
@@ -172,7 +187,7 @@ impl Fixture {
         fs::write(home.join("mode"), mode).unwrap();
         let env = Environment::default()
             .with("HOME", &home)
-            .with("PATH", "/usr/bin:/bin")
+            .with("PATH", tools())
             .with("LANG", "C")
             .with("LC_ALL", "C")
             .with("TZ", "UTC")
@@ -310,6 +325,7 @@ async fn compare(codex: bool) {
         fs::read_to_string(fixture.home.join(name))
             .unwrap()
             .replace(fixture.home.to_str().unwrap(), "$HOME")
+            .replace(&format!("PATH={}", tools()), "PATH=/usr/bin:/bin")
     };
     for name in ["args", "environment"] {
         assert!(
@@ -517,6 +533,10 @@ async fn repeated_termination_before_and_after_the_ack_sends_one_interrupt() {
                     while f.asked("turn/interrupt") == 0 {
                         sleep(Duration::from_millis(5)).await;
                     }
+                    // The beats go on while a stop waits. The first two may be from before it.
+                    for _ in 0..3 {
+                        f.observer.heartbeat.notified().await;
+                    }
                 })
                 .await;
                 settle().await;
@@ -722,12 +742,11 @@ async fn moving_head_during_preparation_fails() {
             r#"for arg in "$@"; do
  if [ "$arg" = status ]; then printf '%s\n' '{}' > .git/refs/heads/main; fi
 done
-exec /usr/bin/git "$@"
-"#,
+{AS_GIT}"#,
             GOLDEN["base"].as_str().unwrap()
         ),
     );
-    f.env = f.env.with("PATH", format!("{}:/usr/bin:/bin", f.home.display()));
+    f.env = f.env.with("PATH", before_tools(&f.home));
     assert_eq!(
         f.prepare().await.err().unwrap().to_string(),
         format!(
@@ -797,7 +816,7 @@ async fn macos_ps_requires_self_for_absence_but_a_match_is_evidence_on_its_own()
     let env = f.env.clone().with("PATH", &f.home);
     script(
         &f.home.join("ps"),
-        "[ \"$*\" = '-axww -o pid=,command=' ] || exit 1\n/bin/cat \"$HOME/processes\"\n",
+        "[ \"$*\" = '-axww -o pid=,command=' ] || exit 1\nwhile IFS= read -r line; do echo \"$line\"; done < \"$HOME/processes\"\n",
     );
     let table = f.home.join("processes");
     fs::write(
@@ -880,7 +899,7 @@ const UNCONFIRMED: &str = "Codex stop requested without a confirmed interrupted 
 
 #[tokio::test]
 async fn an_early_stop_waits_for_the_turn_record() {
-    let mut f = Fixture::new("early");
+    let mut f = Fixture::new("early-asks");
     f.observer.block_turn = true;
     f.spec.limits.stop_grace = LONG / 2;
     let launch = f.start(true).await.unwrap();
@@ -888,6 +907,8 @@ async fn an_early_stop_waits_for_the_turn_record() {
     settle().await;
     f.go();
     within(f.observer.turn.notified()).await;
+    // An interruption that left with the turn would have come before this refusal.
+    written(&f.home.join("refused")).await;
     settle().await;
     pass(LONG / 2).await;
     let outcome = finish(launch).await;
@@ -1005,7 +1026,7 @@ async fn codex_init_must_succeed_and_can_be_cancelled() {
 /// The client says that the window ends some seconds later. The init is recorded once that moment passed.
 #[tokio::test]
 async fn codex_checks_capacity_again_after_recording_the_session() {
-    for window in [4, 16, 60] {
+    for window in [4, 12, 30] {
         let mut f = Fixture::new("crossed");
         f.clock = Clock::from_environment().unwrap();
         fs::write(f.home.join("window"), window.to_string()).unwrap();
@@ -1155,7 +1176,7 @@ async fn env_shebang_never_finds_an_interpreter_in_the_checkout() {
     script(&f.repo().join("node"), "touch \"$HOME/invoked\"\nexit 1\n");
     // The synthetic interpreter is given the client first, by env.
     script(&f.home.join("node"), &format!("shift\n. '{CLIENTS}/reviewer'\n"));
-    f.env = f.env.with("PATH", format!(".::bin:{}:/usr/bin:/bin", f.home.display()));
+    f.env = f.env.with("PATH", format!(".::bin:{}", before_tools(&f.home)));
     assert_eq!(f.run(false).await.kind, Kind::Finished);
     assert!(!f.home.join("invoked").exists());
 }
@@ -1216,9 +1237,9 @@ async fn a_range_is_not_checked_by_a_git_that_was_killed() {
     let mut f = Fixture::new("success");
     script(
         &f.home.join("git"),
-        "for arg; do if [ \"$arg\" = merge-base ]; then kill -KILL $$; fi; done\nexec /usr/bin/git \"$@\"\n",
+        &format!("for arg; do if [ \"$arg\" = merge-base ]; then kill -KILL $$; fi; done\n{AS_GIT}"),
     );
-    f.env = f.env.with("PATH", format!("{}:/usr/bin:/bin", f.home.display()));
+    f.env = f.env.with("PATH", before_tools(&f.home));
     let error = freeze(
         f.repo(),
         Revision::Range {

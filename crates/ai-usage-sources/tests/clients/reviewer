@@ -6,6 +6,11 @@ mode=$(cat "$HOME/mode")
 stay() {
   exec sleep 120
 }
+# Writes these lines at once. A shell may write each of them on its own, and the reader may wake up in between.
+at_once() {
+  printf '%s\n' "$@" > "$HOME/lines"
+  cat "$HOME/lines"
+}
 # Returns once the test made `go`, or took the home away.
 wait_for_go() {
   until [ -e "$HOME/go" ]; do
@@ -33,7 +38,7 @@ printf %s "$$" > "$HOME/leader"
 pwd -P > "$HOME/directory"
 printf '%s\n' "$@" > "$HOME/args"
 # Without what a shell adds, and sorted: each shell hands its variables on in an order of its own.
-/usr/bin/env | grep -Ev '^(_|PWD|OLDPWD|SHLVL)=' | LC_ALL=C sort > "$HOME/environment"
+env | grep -Ev '^(_|PWD|OLDPWD|SHLVL)=' | LC_ALL=C sort > "$HOME/environment"
 
 stall() {
   case "$mode" in
@@ -138,7 +143,7 @@ while read_request; do
       data='[]'
       if [ "$mode" = mcp ]; then data='[{}]'; fi
       if [ "$mode" = stale ]; then
-        printf '%s\n%s\n' '{"id":6,"result":{"data":[],"nextCursor":null}}' '{"method":"turn/completed","params":{"threadId":"native-thread","turn":{"id":"old","status":"failed"}}}'
+        at_once '{"id":6,"result":{"data":[],"nextCursor":null}}' '{"method":"turn/completed","params":{"threadId":"native-thread","turn":{"id":"old","status":"failed"}}}'
         continue
       fi
       printf '{"id":6,"result":{"data":%s,"nextCursor":null}}\n' "$data"
@@ -152,18 +157,17 @@ while read_request; do
           case "$line" in *'"code":-32000'*) echo yes > "$HOME/refused" ;; *) exit 1 ;; esac ;;
         init-bad|init-long)
           wait_for_go
-          trap 'echo yes > "$HOME/failed"; trap - TERM' TERM
           if [ "$mode" = init-bad ]; then echo 'not json'; else printf '%065536d' 1; fi
-          while [ -d "$HOME" ]; do sleep 0.01; done ;;
+          stay ;;
       esac ;;
     *'"method":"turn/start"'*)
       stall
       case "$mode" in
         invalid) echo '{"id":7,"result":{}}'; continue ;;
         refused) echo '{"id":7,"error":{"message":"private response"}}'; continue ;;
-        early) wait_for_go ;;
+        early|early-asks) wait_for_go ;;
         together)
-          printf '%s\n%s\n' '{"id":7,"result":{"turn":{"id":"native-turn"}}}' '{"method":"turn/completed","params":{"threadId":"native-thread","turn":{"id":"native-turn","status":"completed"}}}'
+          at_once '{"id":7,"result":{"turn":{"id":"native-turn"}}}' '{"method":"turn/completed","params":{"threadId":"native-thread","turn":{"id":"native-turn","status":"completed"}}}'
           continue ;;
       esac
       echo '{"id":7,"result":{"turn":{"id":"native-turn"}}}'
@@ -175,6 +179,13 @@ while read_request; do
         quota) notify account/rateLimits/updated '"rateLimits":{"spendControlReached":true}'; continue ;;
         fail) finish failed; continue ;;
         lost) exit 0 ;;
+        early-asks)
+          # Whatever was sent before the refusal of this is in the trace once the refusal is.
+          echo '{"id":"after","method":"item/permissions/requestApproval","params":{}}'
+          while read_request; do
+            case "$line" in *'"code":-32000'*) echo yes > "$HOME/refused"; break ;; esac
+          done
+          continue ;;
         wait|early|unconfirmed|stop-lost) continue ;;
       esac
       descendant
