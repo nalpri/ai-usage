@@ -162,7 +162,7 @@ pub struct Session {
     pub source_session_id: String,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Default, Serialize)]
 pub struct Attempts {
     pub attempts: Vec<Value>,
     pub unreadable: Vec<Value>,

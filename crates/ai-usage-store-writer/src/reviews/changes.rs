@@ -11,7 +11,10 @@ use ai_usage_store::{
     StoreFailure,
     reviews::{LIVE_SQL, MAX_RECORDS, check_size},
 };
-use rusqlite::{Connection, OptionalExtension as _, params_from_iter, types::Value as Sql};
+use rusqlite::{
+    Connection, OptionalExtension as _, params_from_iter,
+    types::{Value as Sql, ValueRef},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -64,7 +67,7 @@ pub struct Transition<S, P> {
 pub struct LiveRow {
     pub id: String,
     /// Recovery must still visit a live row when the stored PID has the wrong SQLite type.
-    pub pid: Sql,
+    pub pid: Value,
     pub state: String,
 }
 
@@ -166,7 +169,7 @@ impl Update {
 
     pub(crate) fn json(&mut self, column: &str, field: &Field<Option<Value>>) {
         if let Field::Set(value) = field {
-            self.set(column, value.as_ref().map(stringify));
+            self.set(column, value.as_ref().filter(|v| !v.is_null()).map(stringify));
         }
     }
 }
@@ -229,7 +232,20 @@ pub(crate) fn mark_lost(
         .query_map((machine, MAX_RECORDS + 1), |r| {
             Ok(LiveRow {
                 id: r.get(0)?,
-                pid: r.get(1)?,
+                pid: match r.get_ref(1)? {
+                    ValueRef::Null => Value::Null,
+                    ValueRef::Integer(n) => Value::from(n),
+                    ValueRef::Real(n) => Value::from(n),
+                    ValueRef::Text(text) => Value::from(String::from_utf8_lossy(text)),
+                    // Bun exposes a blob as a Uint8Array with indexed JSON properties.
+                    ValueRef::Blob(bytes) => Value::Object(
+                        bytes
+                            .iter()
+                            .enumerate()
+                            .map(|(index, byte)| (index.to_string(), Value::from(*byte)))
+                            .collect(),
+                    ),
+                },
                 state: r.get(2)?,
             })
         })?

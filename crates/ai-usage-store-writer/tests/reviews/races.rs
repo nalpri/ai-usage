@@ -209,7 +209,7 @@ fn wait_until(deadline: Instant, mut ready: impl FnMut() -> bool) {
     }
 }
 
-fn cross_process_race(deadline: Instant, rust_job: bool, bun_job: bool, pool: bool) {
+fn cross_process_race(deadline: Instant, rust_job: bool, bun_job: bool, pool: bool, first: Option<&str>) {
     let (temp, mut w) = store();
     let dir = temp.path();
     let rust = race_input("rust", rust_job, "/a");
@@ -233,17 +233,25 @@ fn cross_process_race(deadline: Instant, rust_job: bool, bun_job: bool, pool: bo
         ]),
         &rust,
     );
-    let mut reference = spawn(
-        Command::new("bun")
-            .arg("--no-env-file")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/typescript/review-race.js")),
-        &bun,
-    );
+    let mut script = Command::new("bun");
+    script
+        .arg("--no-env-file")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/typescript/review-race.js"));
+    let mut reference = spawn(&mut script, &bun);
     wait_until(deadline, || {
         assert!(native.0.try_wait().unwrap().is_none());
         assert!(reference.0.try_wait().unwrap().is_none());
         dir.join("bun.ready").exists() && dir.join("rust.ready").exists()
     });
+    // Keep the simultaneous start as well as deterministic wins by each implementation.
+    if let Some(side) = first {
+        std::fs::write(dir.join(format!("{side}.start")), "").unwrap();
+        wait_until(deadline, || {
+            assert!(native.0.try_wait().unwrap().is_none());
+            assert!(reference.0.try_wait().unwrap().is_none());
+            dir.join(format!("{side}.committed")).exists()
+        });
+    }
     std::fs::write(dir.join("start"), "").unwrap();
     wait_until(deadline, || {
         for (name, child) in [("rust", &mut native), ("bun", &mut reference)] {
@@ -268,7 +276,10 @@ fn cross_process_race(deadline: Instant, rust_job: bool, bun_job: bool, pool: bo
     } else {
         ("bun", "rust", &bun, &mut reference, &mut native)
     };
-    assert!(dir.join(format!("{winner}.committed")).exists());
+    if let Some(side) = first {
+        assert_eq!(winner, side);
+    }
+    assert!(!dir.join(format!("{winner}.reply")).exists());
     process.0.kill().unwrap();
     wait_until(deadline, || {
         process.0.try_wait().unwrap().is_some() && other.0.try_wait().unwrap().is_some()
@@ -278,21 +289,27 @@ fn cross_process_race(deadline: Instant, rust_job: bool, bun_job: bool, pool: bo
         std::fs::read_to_string(dir.join(format!("{loser}.reply"))).unwrap(),
         if pool { "pool-busy" } else { "target-reserved" }
     );
-    for replay in [false, true] {
-        if replay {
-            let answer = admit(&mut w, request);
-            assert_eq!(answer["kind"], "reused");
-            let id = if request.get("job").is_some() {
-                &answer["job"]["jobId"]
-            } else {
-                &answer["attempt"]["attemptId"]
-            };
-            assert_eq!(id, winner);
-        }
-        let held = query_review_reservations(&snapshot(&w), "desk").unwrap();
+    let check_holder = |w: &StoreWriter| {
+        let held = query_review_reservations(&snapshot(w), "desk").unwrap();
         assert_eq!(held.holders.len(), 1);
         assert_eq!(held.holders[0].id, winner);
-    }
+    };
+    check_holder(&w);
+    // Replay the dead process's exact request through both implementations.
+    let mut replay = spawn(script.arg("replay"), request);
+    wait_until(deadline, || replay.0.try_wait().unwrap().is_some());
+    assert!(replay.0.wait().unwrap().success());
+    let reference: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("bun.replay")).unwrap()).unwrap();
+    assert_eq!(reference["kind"], "reused");
+    let id = if request.get("job").is_some() {
+        &reference["job"]["jobId"]
+    } else {
+        &reference["attempt"]["attemptId"]
+    };
+    assert_eq!(id, winner);
+    check_holder(&w);
+    assert_eq!(admit(&mut w, request), reference);
+    check_holder(&w);
 }
 
 #[test]
@@ -306,7 +323,9 @@ fn typescript_and_rust_replay_after_commit() {
         let mut w = open(&directory.join("store.sqlite"));
         let request = serde_json::from_str(&input).unwrap();
         std::fs::write("rust.ready", "").unwrap();
-        wait_until(deadline, || Path::new("start").exists());
+        wait_until(deadline, || {
+            Path::new("start").exists() || Path::new("rust.start").exists()
+        });
         let reply = admit(&mut w, &request);
         if reply["kind"] == "inserted" {
             std::fs::write("rust.committed", "").unwrap();
@@ -318,7 +337,9 @@ fn typescript_and_rust_replay_after_commit() {
     }
     for (rust_job, bun_job) in [(false, false), (true, true), (false, true), (true, false)] {
         for pool in [false, true] {
-            cross_process_race(deadline, rust_job, bun_job, pool);
+            for first in [None, Some("rust"), Some("bun")] {
+                cross_process_race(deadline, rust_job, bun_job, pool, first);
+            }
         }
     }
 }

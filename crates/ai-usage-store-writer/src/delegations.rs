@@ -24,10 +24,10 @@ mod patch;
 pub use patch::{JobResult, Outcome, Patch};
 pub type Transition = crate::reviews::StateChange<JobState, Patch>;
 
-pub const MAX_EVALUATIONS_PER_JOB_AUTHOR: usize = 10;
-pub const MAX_QUALIFICATIONS_PER_MACHINE: usize = 500;
-pub const QUALIFICATION_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-pub const MAX_QUALIFICATION_BYTES: usize = 48 * 1024;
+const MAX_EVALUATIONS_PER_JOB_AUTHOR: usize = 10;
+const MAX_QUALIFICATIONS_PER_MACHINE: usize = 500;
+const QUALIFICATION_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const MAX_QUALIFICATION_BYTES: usize = 48 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

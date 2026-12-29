@@ -5,7 +5,7 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { damage, mixed } from './review-fixtures.js';
+import { completeWrites, damage, mixed, pruning } from './review-fixtures.js';
 import { load, runPromise } from './steps.js';
 
 const { initializeUsageStore } = await load('packages/usage-store/src/testing.ts');
@@ -317,6 +317,8 @@ const randomStep = (i) => {
 };
 function* operations() {
   yield* steps;
+  yield* completeWrites({ attempt, job, limits, baseSha, headSha, at, later, result });
+  yield* pruning({ machineId, qualification });
   yield* boundaries();
   if (!golden) {
     for (let i = 0; i < 240; i++) {
