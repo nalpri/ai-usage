@@ -13,6 +13,8 @@ mod origin;
 mod rollout;
 mod rows;
 mod session;
+#[path = "session_analysis/mod.rs"]
+pub mod session_analysis;
 mod skills;
 mod threads;
 mod warnings;

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use ai_usage_domain::text_order::TextOrder;
 use sha2::{Digest as _, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use super::fields::object_in;
 use super::record::label;
@@ -49,6 +50,8 @@ pub(super) struct Sidecars {
 }
 
 pub(super) struct Sidecar {
+    pub(super) description: Option<String>,
+    pub(super) agent_type: Option<String>,
     pub(super) agent: String,
     /// The call of a tool that started the agent.
     pub(super) call: Option<String>,
@@ -150,18 +153,21 @@ impl SidecarFiles {
         hex::encode(digest.finalize())
     }
 
-    pub(super) fn read(&self) -> Sidecars {
+    pub(super) fn read(&self, cancel: &CancellationToken) -> Option<Sidecars> {
         let mut sidecars = Sidecars {
             read: Vec::new(),
             unreadable: self.unlisted,
         };
         for file in &self.files {
+            if cancel.is_cancelled() {
+                return None;
+            }
             match file.read() {
                 Some(sidecar) => sidecars.read.push(sidecar),
                 None => sidecars.unreadable += 1,
             }
         }
-        sidecars
+        Some(sidecars)
     }
 }
 
@@ -172,9 +178,9 @@ impl Sidecars {
         self.read.iter().rfind(started).map(|sidecar| sidecar.agent.as_str())
     }
 
-    pub(super) fn of_workflow(&self, run: Option<&str>) -> impl Iterator<Item = &str> {
+    pub(super) fn of_workflow(&self, run: Option<&str>) -> impl Iterator<Item = &Sidecar> {
         let of_run = move |sidecar: &&Sidecar| run.is_some() && sidecar.workflow_run.as_deref() == run;
-        self.read.iter().filter(of_run).map(|sidecar| sidecar.agent.as_str())
+        self.read.iter().filter(of_run)
     }
 }
 
@@ -185,6 +191,8 @@ impl SidecarFile {
         }
         let said = object_in(&text_of(&self.path, MAX_FILE_BYTES).ok()?)?;
         Some(Sidecar {
+            description: label(&said, "description").map(|l| l.text),
+            agent_type: label(&said, "agentType").map(|l| l.text),
             agent: self.agent.clone(),
             call: label(&said, "toolUseId")
                 .filter(|label| !label.is_broken)
@@ -241,7 +249,12 @@ mod tests {
         let directory = TempDir::new().unwrap();
         let transcript = directory.path().join("session.jsonl");
         let order = TextOrder::new().unwrap();
-        let unreadable = || SidecarFiles::beside(&transcript, &order).read().unreadable;
+        let unreadable = || {
+            SidecarFiles::beside(&transcript, &order)
+                .read(&CancellationToken::new())
+                .unwrap()
+                .unreadable
+        };
         assert_eq!(unreadable(), 0);
         fs::write(directory.path().join("session"), "").unwrap();
         assert_eq!(unreadable(), 0);
@@ -260,7 +273,11 @@ mod tests {
             }
             let transcript = place.path().join(format!("{session}.jsonl"));
             let found = SidecarFiles::beside(&transcript, &TextOrder::new().unwrap());
-            assert_eq!(found.read().unreadable, unreadable, "{session}");
+            assert_eq!(
+                found.read(&CancellationToken::new()).unwrap().unreadable,
+                unreadable,
+                "{session}"
+            );
         }
     }
 

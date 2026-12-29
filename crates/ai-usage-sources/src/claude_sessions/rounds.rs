@@ -3,6 +3,8 @@
 //! An answer is written as several records, each with the usage so far, and a Session that goes on may repeat records it
 //! wrote. Each answer counts once.
 
+pub(super) mod detail;
+
 use std::collections::{HashMap, HashSet};
 
 use ai_usage_domain::instant::Instant;
@@ -24,6 +26,11 @@ const MAX_REQUESTS_BYTES: usize = 1024 * 1024;
 /// What was counted in a transcript.
 pub(super) struct Counted {
     pub(super) requests: usize,
+    prompts: Requests,
+    placed: Placed,
+    rounds: Rounds,
+    cycle: bool,
+    exhausted: bool,
     /// Why there may be no usage when there is neither a request nor an answer.
     pub(super) answers: Answers,
     /// The time that Claude Code says it worked. `None` when it never does.
@@ -90,12 +97,20 @@ pub(super) fn count(events: &[Event], graph: &Graph) -> Counted {
         answers,
         active_ms: rounds.active_ms(),
         is_partial: is_partial || rounds.is_partial,
+        prompts: requests,
+        placed,
+        rounds,
+        cycle: ancestry.cycle,
+        exhausted: ancestry.exhausted,
     }
 }
 
 #[derive(Default)]
 struct Requests {
     count: usize,
+    indices: Vec<usize>,
+    omitted: usize,
+    grouping_partial: bool,
     by_uuid: HashMap<Name, usize>,
     by_prompt_id: HashMap<Name, usize>,
     is_partial: bool,
@@ -108,22 +123,26 @@ impl Requests {
             ..Self::default()
         };
         let mut all_bytes = 0;
-        for event in events {
+        for (index, event) in events.iter().enumerate() {
             let Content::Request { bytes } = event.content else {
                 continue;
             };
             if requests.count >= MAX_REQUESTS {
                 requests.is_partial = true;
-                break;
+                requests.grouping_partial = true;
+                requests.omitted += 1;
+                continue;
             }
             let uuid = graph.identity(event);
             if uuid.is_some_and(|uuid| requests.by_uuid.contains_key(&uuid)) {
                 requests.is_partial = true;
+                requests.grouping_partial = true;
                 continue;
             }
             // The reference keeps the texts, for another reader, and says when it cuts one.
             all_bytes += bytes;
             requests.is_partial |= bytes > MAX_REQUEST_BYTES || all_bytes > MAX_REQUESTS_BYTES;
+            requests.indices.push(index);
             let place = requests.count;
             requests.count += 1;
             requests.by_uuid.extend(uuid.map(|uuid| (uuid, place)));
@@ -148,6 +167,7 @@ impl Requests {
 /// The round of each record of an answer that has an identity.
 #[derive(Default)]
 struct Placed {
+    unattributed: u64,
     rounds: HashMap<Name, Round>,
     is_partial: bool,
 }
@@ -214,6 +234,7 @@ impl Reading {
             return;
         };
         let round = round();
+        placed.unattributed += u64::from(round.is_none());
         placed.is_partial |= round.is_none();
         placed.rounds.insert(uuid, round.unwrap_or(Round::Alone(uuid)));
     }
@@ -241,6 +262,8 @@ impl Answer {
 }
 
 struct Rounds {
+    timing_partial: bool,
+    ungrouped: bool,
     known: HashMap<Round, RoundTimes>,
     is_partial: bool,
 }
@@ -260,6 +283,8 @@ impl Rounds {
         let rounds = (0..requests).map(|place| (Round::Of(place), RoundTimes::default()));
         Self {
             known: rounds.collect(),
+            timing_partial: false,
+            ungrouped: false,
             is_partial: false,
         }
     }
@@ -271,6 +296,7 @@ impl Rounds {
                 round.unwrap_or(Round::Alone(uuid))
             });
             if !self.known.contains_key(&round) {
+                self.ungrouped = true;
                 self.is_partial = true;
                 if self.known.len() >= MAX_ROUNDS {
                     continue;
@@ -299,6 +325,7 @@ impl Rounds {
             let answer = ancestry.nearest(event.parent);
             let round = answer.and_then(|uuid| placed.rounds.get(&uuid));
             let Some(round) = round.and_then(|round| self.known.get_mut(round)) else {
+                self.timing_partial = true;
                 self.is_partial = true;
                 continue;
             };
@@ -312,6 +339,7 @@ impl Rounds {
                 Some(from) => round.spans.push((from, end)),
                 None => {
                     round.is_refused = true;
+                    self.timing_partial = true;
                     self.is_partial = true;
                 }
             }
@@ -321,21 +349,23 @@ impl Rounds {
     /// The time in at least one of the rounds: several agents may work at once.
     fn active_ms(&self) -> Option<i64> {
         let rounds = self.known.values().filter(|round| !round.is_refused);
-        let mut spans: Vec<_> = rounds.flat_map(|round| &round.spans).copied().collect();
-        spans.sort_unstable();
-        let mut spans = spans.into_iter();
-        let (mut from, mut to) = spans.next()?;
-        let mut active = 0;
-        for (next_from, next_to) in spans {
-            if next_from <= to {
-                to = to.max(next_to);
-            } else {
-                active += to - from;
-                (from, to) = (next_from, next_to);
-            }
-        }
-        Some(active + to - from)
+        union(rounds.flat_map(|round| &round.spans).copied().collect())
     }
+}
+fn union(mut spans: Vec<(i64, i64)>) -> Option<i64> {
+    spans.sort_unstable();
+    let mut spans = spans.into_iter();
+    let (mut from, mut to) = spans.next()?;
+    let mut active = 0;
+    for (next_from, next_to) in spans {
+        if next_from <= to {
+            to = to.max(next_to);
+        } else {
+            active += to - from;
+            (from, to) = (next_from, next_to);
+        }
+    }
+    Some(active + to - from)
 }
 
 impl Answers {
