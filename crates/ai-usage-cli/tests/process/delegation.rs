@@ -12,6 +12,8 @@ const NO_ENGINE: &str = "No usage engine is running for this store. Delegation c
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Scenario {
     Complete,
+    /// The engine says how the command ended, and that is no answer.
+    Failed,
     NotAuthorised,
     /// The command arrives, and the connection ends without an answer.
     Lost,
@@ -61,6 +63,7 @@ fn a_start_is_never_repeated_even_when_the_connection_is_lost() {
     let golden: Value = serde_json::from_str(include_str!("../golden/work.json")).unwrap();
     let case = case_for(&golden, "start-delegation", "choice");
     for scenario in [
+        Scenario::Failed,
         Scenario::OtherStore,
         Scenario::WrongMediaType,
         Scenario::Busy,
@@ -151,8 +154,12 @@ impl Daemon {
             );
             let mut events = self.events.take().unwrap();
             match scenario {
-                Scenario::Complete => {
-                    let mut completion = case["reply"].clone();
+                Scenario::Complete | Scenario::Failed => {
+                    let mut completion = if scenario == Scenario::Failed {
+                        json!({"state":"failed","error":{"code":"transport-failed","message":"Private engine detail."}})
+                    } else {
+                        case["reply"].clone()
+                    };
                     completion["commandId"] = id.clone();
                     completion["command"] = case["command"]["command"].clone();
                     completion["completedAt"] = json!(support::GENERATED_AT);
@@ -199,6 +206,10 @@ fn exchange(golden: &Value, case: &Value, scenario: Scenario) {
         if let Ok((stream, _)) = listener.accept() {
             daemon.serve(stream, &child, case, scenario);
         } else if child.try_wait().unwrap().is_some() {
+            // It may have asked for something since the last look.
+            while let Ok((stream, _)) = listener.accept() {
+                daemon.serve(stream, &child, case, scenario);
+            }
             break;
         } else if began.elapsed() >= support::LONGEST {
             drop(child.kill());
@@ -222,7 +233,7 @@ fn exchange(golden: &Value, case: &Value, scenario: Scenario) {
     // A command that left and is not known to have ended is asked to stop.
     let may_run = !matches!(
         scenario,
-        Scenario::Complete | Scenario::OtherStore | Scenario::WrongMediaType
+        Scenario::Complete | Scenario::Failed | Scenario::OtherStore | Scenario::WrongMediaType
     );
     assert_eq!(daemon.cancellations, usize::from(may_run), "{scenario:?}: {shown:?}");
     let expected = match scenario {
@@ -231,7 +242,7 @@ fn exchange(golden: &Value, case: &Value, scenario: Scenario) {
             stdout: case["stdout"].as_str().unwrap().into(),
             stderr: String::new(),
         },
-        Scenario::OtherStore | Scenario::Lost => Answer::failed(NO_ENGINE),
+        Scenario::Failed | Scenario::OtherStore | Scenario::Lost => Answer::failed(NO_ENGINE),
         Scenario::WrongMediaType | Scenario::NotAuthorised | Scenario::Cut => Answer::failed(UNANSWERED),
         Scenario::Busy => Answer::failed("The usage engine is busy; retry shortly."),
         Scenario::Interrupt => Answer {

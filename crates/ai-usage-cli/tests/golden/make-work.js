@@ -345,7 +345,7 @@ try {
   await compare(cancel, 'engine');
   await compare(qualify, 'engine');
   await compare(`${start} --route r`, 'engine');
-  for (const code of ['engine-busy', 'command-rejected', 'command-failed', 'aborted']) {
+  for (const code of ['engine-busy', 'command-rejected', 'command-failed', 'aborted', 'transport-failed']) {
     await compare(cancel, { state: 'failed', error: { code, message: 'Private engine detail.' } });
   }
 

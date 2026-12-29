@@ -89,7 +89,7 @@ fn an_idle_request_pipe_can_be_interrupted() {
         Answer {
             code: Some(130),
             stdout: String::new(),
-            stderr: String::new()
+            stderr: "Error: The delegation command was cancelled.\n".into()
         }
     );
     drop(writer);

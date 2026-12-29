@@ -79,6 +79,17 @@ impl Program<'_> {
     ) -> Result<String, CliError> {
         let path = self.paths.database.clone();
         let clock = self.clock;
+        let ask = async |command| {
+            let answer = ask(command).await;
+            // Whoever stops the command is told that, whatever the engine had said.
+            answer.map_err(|error| {
+                if self.cancelled.is_cancelled() {
+                    DelegationError::Cancelled
+                } else {
+                    error
+                }
+            })
+        };
         let document = match args.action {
             Action::List { limit, live } => {
                 self.unless_cancelled(move || {
@@ -128,8 +139,17 @@ impl Program<'_> {
 
     async fn request(&self, source: String) -> Result<serde_json::Map<String, Value>, CliError> {
         let directory = self.paths.working_directory.clone();
-        self.unless_cancelled(move || Ok(request::read(&directory, &source)?))
-            .await
+        let read = self
+            .unless_cancelled(move || Ok(request::read(&directory, &source)?))
+            .await;
+        // TypeScript says it too, but waits for the end of a pipe first.
+        read.map_err(|error| {
+            if matches!(error, CliError::Interrupted) {
+                DelegationError::Cancelled.into()
+            } else {
+                error
+            }
+        })
     }
 
     async fn ask(&self, command: Command) -> Result<Answer, DelegationError> {
