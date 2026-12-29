@@ -1,6 +1,6 @@
 /**
  * Talks to the MCP server of the TypeScript application, in a home that is made for it and removed after it.
- * `make-protocol.js` and `make-engine.js` use it. Synthetic data only.
+ * `make-protocol.js`, `make-engine.js` and `make-reads.js` use it. Synthetic data only.
  */
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -30,8 +30,9 @@ export const withHome = async (use) => {
   }
 };
 
-export const connect = (home, environment = {}) => {
-  const server = Bun.spawn([process.execPath, '--no-env-file', path.join(root, 'apps/mcp/src/main.ts')], {
+/** The `options` are those of Bun. */
+export const connect = (home, environment = {}, options = []) => {
+  const server = Bun.spawn([process.execPath, '--no-env-file', ...options, path.join(root, 'apps/mcp/src/main.ts')], {
     cwd: home,
     env: { HOME: home, PATH: '/usr/bin:/bin', TMPDIR: home, TZ: 'Europe/Paris', ...environment },
     stderr: 'pipe',
@@ -70,11 +71,13 @@ export const connect = (home, environment = {}) => {
       await Bun.sleep(SETTLED_MS);
       return answers.splice(0);
     },
-    end: async () => {
+    /** Sends a last text and leaves at once. Gives how the server ended, and the lines that still came. */
+    end: async (text = '') => {
+      server.stdin.write(text);
       await server.stdin.end();
       await reading;
       const [code, errors] = await Promise.all([server.exited, new Response(server.stderr).text()]);
-      return { code, errors };
+      return { code, errors, lines: answers.splice(0) };
     },
   };
 };

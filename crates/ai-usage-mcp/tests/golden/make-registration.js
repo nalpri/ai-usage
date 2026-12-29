@@ -7,12 +7,14 @@
  * leads. For Codex, `answers` holds the script that answers each call, and `asked` the arguments of each. `codex` is the
  * script that runs in place of Codex.
  *
- * `<home>` stands for the home of the case. `<program>` is the command that starts the server: `"<program>"` is the one
- * text of the Rust command, and the two texts of `bun main.ts` here. Where Codex keeps them apart, they are `"<command>"`
- * and `"<arguments>"`. A run of one letter is written `<x*1000>`.
+ * `<home>` stands for the home of the case, and `<lock of .codex>` for how the lock of that directory in it is called.
+ * `<program>` is the command that starts the server: `"<program>"` is the one text of the Rust command, and the two texts of
+ * `bun main.ts` here. Where Codex keeps them apart, they are `"<command>"` and `"<arguments>"`. A run of one letter is
+ * written `<x*1000>`.
  *
  * No client is ever touched. The homes are made for the run and removed after it, and everything in them is synthetic.
  */
+import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { root, withHome } from './typescript-server.js';
@@ -26,8 +28,13 @@ const directory = (mode = '755') => ({ kind: 'directory', mode });
 const file = (text, mode = '644') => ({ kind: 'file', mode, text });
 const link = (target) => ({ kind: 'link', target });
 
+const LOCK = /<lock of ([^>]+)>/u;
+/** Each application names its locks like this. */
+const lockOf = (directoryOfHome, home) => createHash('sha256').update(path.join(home, directoryOfHome)).digest('hex');
+
 const expanded = (text, home) =>
   text
+    .replace(LOCK, (_, locked) => lockOf(locked, home))
     .replaceAll('"<program>"', `${COMMAND_TEXT},${PROGRAM_TEXT}`)
     .replaceAll('"<command>"', COMMAND_TEXT)
     .replaceAll('"<arguments>"', PROGRAM_TEXT)
@@ -37,6 +44,8 @@ const expanded = (text, home) =>
 const BOTH = new RegExp(`${RegExp.escape(COMMAND_TEXT)},\\s*${RegExp.escape(PROGRAM_TEXT)}`, 'gu');
 const shortened = (text, home) =>
   text
+    .replace(lockOf('.codex', home), '<lock of .codex>')
+    .replace(lockOf('.config/opencode', home), '<lock of .config/opencode>')
     .replace(BOTH, '"<program>"')
     .replaceAll(`${COMMAND} ${PROGRAM}`, '<program>')
     .replaceAll(home, '<home>')
@@ -57,7 +66,7 @@ const build = async (home, before, answers) => {
     await mkdir(path.join(home, name), { mode: 0o700 });
   }
   for (const [name, entry] of Object.entries(before)) {
-    const place = path.join(home, name);
+    const place = path.join(home, expanded(name, home));
     await mkdir(path.dirname(place), { recursive: true });
     if (entry.kind === 'directory') {
       await mkdir(place);
@@ -77,7 +86,7 @@ const build = async (home, before, answers) => {
   // At last, since some of them close a directory.
   for (const [name, { mode }] of Object.entries(before).toReversed()) {
     if (mode !== undefined) {
-      await chmod(path.join(home, name), Number.parseInt(mode, 8));
+      await chmod(path.join(home, expanded(name, home)), Number.parseInt(mode, 8));
     }
   }
 };
@@ -86,8 +95,8 @@ const build = async (home, before, answers) => {
 const found = async (home, place = '') => {
   const entries = {};
   for (const name of (await readdir(path.join(home, place))).toSorted()) {
-    const inside = path.join(place, name);
-    const whole = path.join(home, inside);
+    const inside = path.join(place, shortened(name, home));
+    const whole = path.join(home, place, name);
     const stats = await lstat(whole);
     // biome-ignore lint/suspicious/noBitwiseOperators: the permissions are the low bits
     const mode = (stats.mode & 0o777).toString(8);
@@ -173,6 +182,9 @@ const COMMENTED = `{
   "mcp": { "servers": {} },
 }`;
 
+const LOCKS = 'kept/skills-projection-locks';
+const lockFile = (locked) => `${LOCKS}/<lock of ${locked}>.lock`;
+
 const openCode = (about, before, more) => ({ about, before, line: ['opencode'], ...more });
 /** One configuration in its usual place. */
 const configured = (about, text, more) => openCode(about, { [JSON_FILE]: file(text) }, more);
@@ -183,9 +195,15 @@ const OPEN_CODE_CASES = [
   openCode('a file that only its owner reads', { [JSON_FILE]: file('{}\n', '600') }),
   configured('no servers yet', '{"mcp":{"timeout":5}}'),
   configured('registered already', REGISTERED),
-  configured('registered already, in another order', withServers('{"ai-usage-memory":{"command":["<program>"],"type":"local"}}')),
+  configured(
+    'registered already, in another order',
+    withServers('{"ai-usage-memory":{"command":["<program>"],"type":"local"}}'),
+  ),
   configured('another command', ANOTHER),
-  configured('a member more', withServers('{"ai-usage-memory":{"type":"local","command":["<program>"],"enabled":true}}')),
+  configured(
+    'a member more',
+    withServers('{"ai-usage-memory":{"type":"local","command":["<program>"],"enabled":true}}'),
+  ),
   configured('one argument more', withServers('{"ai-usage-memory":{"type":"local","command":["<program>","--more"]}}')),
   configured('an entry that is nothing', withServers('{"ai-usage-memory":null}')),
   configured('an entry in the older place', `{"mcp":{"ai-usage-memory":${OURS}}}`),
@@ -202,14 +220,26 @@ const OPEN_CODE_CASES = [
   configured('a trailing comma', '{"theme":"x",}'),
   configured('a byte order mark', '\ufeff{}'),
   configured('registered, with comments', `/* Mine */ ${REGISTERED}`),
-  ...['', 'no JSON', '{"theme":"x"', '[]', '3', 'null', '{"mcp":3}', '{"mcp":null}', '{"mcp":{"servers":[]}}', '{} /*'].map(
-    (text) => configured(`a file that is no configuration: ${text}`, text),
-  ),
+  ...[
+    '',
+    'no JSON',
+    '{"theme":"x"',
+    '[]',
+    '3',
+    'null',
+    '{"mcp":3}',
+    '{"mcp":null}',
+    '{"mcp":{"servers":[]}}',
+    '{} /*',
+  ].map((text) => configured(`a file that is no configuration: ${text}`, text)),
   openCode('no configuration in the other file', { [JSON_FILE]: file('{}'), [JSONC_FILE]: file('// Mine') }),
   configured('the largest file', '{"x":"<x*1048568>"}'),
   configured('a file that is too large', '{"x":"<x*1048569>"}'),
   openCode('another file that is too large', { [JSON_FILE]: file('{}'), [JSONC_FILE]: file('{"x":"<x*1048569>"}') }),
-  openCode('a link in place of the file', { [JSON_FILE]: link('elsewhere.json'), [`${OPEN_CODE}/elsewhere.json`]: file('{}') }),
+  openCode('a link in place of the file', {
+    [JSON_FILE]: link('elsewhere.json'),
+    [`${OPEN_CODE}/elsewhere.json`]: file('{}'),
+  }),
   openCode('a link that leads nowhere', { [JSON_FILE]: link('elsewhere.json') }),
   openCode('a link in place of the other file', { [JSON_FILE]: file('{}'), [JSONC_FILE]: link('opencode.json') }),
   openCode('a directory in place of the file', { [JSON_FILE]: directory() }),
@@ -239,7 +269,12 @@ const OPEN_CODE_CASES = [
   ].map(([about, environment]) =>
     openCode(
       about,
-      { [OPEN_CODE]: directory(), elsewhere: directory(), 'other/.config/opencode': directory(), 'other/opencode': directory() },
+      {
+        [OPEN_CODE]: directory(),
+        elsewhere: directory(),
+        'other/.config/opencode': directory(),
+        'other/opencode': directory(),
+      },
       { environment },
     ),
   ),
@@ -254,21 +289,55 @@ const OPEN_CODE_CASES = [
   ].map(([about, name]) =>
     openCode(about, { 'project/opencode.jsonc': file('{"theme":"x"}') }, { line: ['opencode', name] }),
   ),
-  openCode('the other file of the same directory', { 'project/opencode.json': file(ANOTHER) }, {
-    line: ['opencode', '<home>/project/opencode.jsonc'],
-  }),
+  openCode(
+    'the other file of the same directory',
+    { 'project/opencode.json': file(ANOTHER) },
+    {
+      line: ['opencode', '<home>/project/opencode.jsonc'],
+    },
+  ),
   // What is no way to ask
-  openCode('two files', { project: directory() }, {
-    line: ['opencode', '<home>/project/opencode.json', '<home>/project/opencode.jsonc'],
-  }),
+  openCode(
+    'two files',
+    { project: directory() },
+    {
+      line: ['opencode', '<home>/project/opencode.json', '<home>/project/opencode.jsonc'],
+    },
+  ),
   openCode('an unknown client', { [OPEN_CODE]: directory() }, { line: ['nothing'] }),
   openCode('no client', { [OPEN_CODE]: directory() }, { line: [] }),
-  openCode('a relative state directory', { [OPEN_CODE]: directory() }, {
-    environment: { AI_USAGE_ENGINE_STATE_DIR: 'state' },
-  }),
-  openCode('a file in place of the state directory', { [OPEN_CODE]: directory(), taken: file('') }, {
-    environment: { AI_USAGE_ENGINE_STATE_DIR: '<home>/taken' },
-  }),
+  // The state directory, which has the locks of both applications
+  openCode(
+    'a relative state directory',
+    { [OPEN_CODE]: directory() },
+    {
+      environment: { AI_USAGE_ENGINE_STATE_DIR: 'state' },
+    },
+  ),
+  ...[
+    ['no state directory yet', {}, '<home>/made/state'],
+    ['a state directory that others may read', { kept: directory() }],
+    ['a state directory that nobody may write', { kept: directory('555') }],
+    ['a file in place of the state directory', { kept: file('') }],
+    ['a link in place of the state directory', { elsewhere: directory(), kept: link('elsewhere') }],
+    ['locks that others may read', { kept: directory(), [LOCKS]: directory() }],
+    ['a link in place of the locks', { elsewhere: directory(), kept: directory(), [LOCKS]: link('../elsewhere') }],
+    ['a file in place of the locks', { kept: directory(), [LOCKS]: file('') }],
+    [
+      'a link in place of the lock',
+      { kept: directory(), [LOCKS]: directory('700'), [lockFile(OPEN_CODE)]: link('nowhere') },
+    ],
+    ['the state in the directory of the configuration', {}, `<home>/${OPEN_CODE}`],
+  ].map(([about, before, state = '<home>/kept']) =>
+    openCode(about, { [OPEN_CODE]: directory(), ...before }, { environment: { AI_USAGE_ENGINE_STATE_DIR: state } }),
+  ),
+  openCode(
+    'the state in a directory of the configuration that nobody may write',
+    { [OPEN_CODE]: directory('555') },
+    {
+      environment: { AI_USAGE_ENGINE_STATE_DIR: `<home>/${OPEN_CODE}` },
+    },
+  ),
 ];
 
 const CONFIGURATION = '.codex/config.toml';
@@ -283,7 +352,8 @@ const server = (changed = {}, transport = {}) =>
     ...changed,
   });
 const says = (...servers) => `printf '%s\\n' '[${servers.join(',')}]'`;
-const OTHER_SERVER = '{"name":"other","enabled":true,"transport":{"type":"streamable_http","url":"https://example.test"}}';
+const OTHER_SERVER =
+  '{"name":"other","enabled":true,"transport":{"type":"streamable_http","url":"https://example.test"}}';
 /** As Codex does it, to its own file. */
 const ADDS = `printf '[mcp_servers.ai-usage-memory]\\n' >> "$HOME/${CONFIGURATION}"; echo Added`;
 
@@ -315,11 +385,22 @@ const CODEX_CASES = [
     ['a relative home of Codex', '.codex'],
     ['an empty home of Codex', ''],
   ].map(([about, home]) =>
-    codex(about, [says(server())], { ...EMPTY, elsewhere: directory(), 'project/.codex': directory() }, {
-      environment: { CODEX_HOME: home },
-    }),
+    codex(
+      about,
+      [says(server())],
+      { ...EMPTY, elsewhere: directory(), 'project/.codex': directory() },
+      {
+        environment: { CODEX_HOME: home },
+      },
+    ),
   ),
   codex('a file for Codex', [], EMPTY, { line: ['codex', '<home>/.codex/config.toml'] }),
+  codex(
+    'a link in place of the lock of Codex',
+    [],
+    { ...EMPTY, kept: directory(), [LOCKS]: directory('700'), [lockFile('.codex')]: link('nowhere') },
+    { environment: { AI_USAGE_ENGINE_STATE_DIR: '<home>/kept' } },
+  ),
 ];
 
 const recorded = async (cases) => {

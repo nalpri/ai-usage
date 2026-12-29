@@ -3,16 +3,18 @@
 use std::env;
 use std::fs;
 use std::io::{BufRead as _, BufReader};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ai_usage_platform::clock::Clock;
 use rustix::process::{Signal, getpid, kill_process};
 use serde_json::json;
 
 use super::*;
+use crate::alone_at;
 use crate::directory::moment;
 use crate::library::SkillsError;
 use crate::lock;
@@ -193,8 +195,8 @@ const result = await writeSkillMarkdownWithHooks(input, {afterClaim: async () =>
 if (!result.ok) throw Error(JSON.stringify(result));
 "#;
 
-fn start(home: &Path, first: bool) -> Child {
-    let mut child = bun(home, WRITE)
+fn start(home: &Path, script: &str, first: bool) -> Child {
+    let mut child = bun(home, script)
         .env("FIRST", if first { "yes" } else { "no" })
         .stdout(Stdio::piped())
         .spawn()
@@ -216,7 +218,7 @@ fn each_writer_waits_for_the_other() {
     fs::create_dir_all(&path).unwrap();
     let directory = Directory::at(path.to_str().unwrap()).unwrap();
     fs::write(path.join(MARKDOWN), BEFORE).unwrap();
-    let mut child = start(&home, true);
+    let mut child = start(&home, WRITE, true);
     let release = home.join("release");
     let retry = move |change| {
         if change == 1 {
@@ -234,7 +236,7 @@ fn each_writer_waits_for_the_other() {
     let clock = Clock::from_environment().unwrap();
     let mut child = lock::alone_to_look(&directory, LOCK, &clock, |held| {
         held.sync()?;
-        let mut child = start(&home, false);
+        let mut child = start(&home, WRITE, false);
         std::thread::sleep(Duration::from_millis(150));
         assert!(child.try_wait().unwrap().is_none());
         assert_eq!(edit(&directory, held.owner, &Digest::of(b"both"), b"rust")?, None);
@@ -244,4 +246,64 @@ fn each_writer_waits_for_the_other() {
     assert!(child.wait().unwrap().success());
     assert_eq!(fs::read(path.join(MARKDOWN)).unwrap(), b"rust and typescript");
     assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+}
+
+const CHANGE_A_TARGET: &str = r#"
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { projectionLockIdentityForTarget, withSkillProjectionLock } from './packages/skills/src/projection-lock.ts';
+const home = process.env.HOME;
+const first = process.env.FIRST === 'yes';
+const note = home + '/target/note';
+const identity = await projectionLockIdentityForTarget(home + '/target');
+if (!first) console.log('waiting');
+await withSkillProjectionLock(home + '/state', identity, async () => {
+  if (first) console.log('holding');
+  for (let i = 0; first && i < 6000 && !existsSync(home + '/release'); i++) await Bun.sleep(10);
+  writeFileSync(note, first ? 'typescript' : readFileSync(note, 'utf8') + ' and typescript');
+});
+"#;
+
+/// Whoever comes second finds what the first one wrote at the end.
+#[test]
+#[ignore = "shares a live lock with Bun"]
+fn a_target_has_one_lock_in_both_applications() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let [state, target] = ["state", "target"].map(|name| home.join(name));
+    fs::create_dir(&target).unwrap();
+    let note = target.join("note");
+    let clock = Clock::from_environment().unwrap();
+    let [state_path, target_path] = [&state, &target].map(|path| path.to_str().unwrap());
+
+    let mut child = start(&home, CHANGE_A_TARGET, true);
+    let release = home.join("release");
+    // It changes the permissions of the locks, and tries to make its own. Then it found the one of the other.
+    let retry = move |change| {
+        if change == 2 {
+            fs::write(&release, "")?;
+        }
+        Ok(())
+    };
+    let read = || fs::read_to_string(&note).unwrap();
+    let found = moment::before_each(retry, || alone_at(state_path, target_path, &clock, read));
+    assert_eq!(found.unwrap(), "typescript");
+    assert!(child.wait().unwrap().success());
+
+    let locks = state.join("skills-projection-locks");
+    let mut child = alone_at(state_path, target_path, &clock, || {
+        // Whoever comes for a lock closes their directory to others first.
+        fs::set_permissions(&locks, fs::Permissions::from_mode(0o750)).unwrap();
+        let mut child = start(&home, CHANGE_A_TARGET, false);
+        let begun = Instant::now();
+        while fs::metadata(&locks).unwrap().permissions().mode() & 0o777 != 0o700 {
+            assert!(begun.elapsed() < Duration::from_secs(60), "nobody comes for the lock");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(child.try_wait().unwrap().is_none());
+        fs::write(&note, "rust").unwrap();
+        child
+    })
+    .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(fs::read(note).unwrap(), b"rust and typescript");
 }

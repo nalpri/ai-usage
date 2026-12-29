@@ -91,8 +91,18 @@ fn locked(
     work: impl FnOnce() -> Result<(), SkillsError>,
 ) -> Result<(), SkillsError> {
     let private = path::join(&path::absolute(home)?, &[".config", "ai-usage"]);
+    locked_in(&private, canonical, clock, work)
+}
+
+/// The locks are in the private directory of the application, which is made if it is missing, and stays as it is if not.
+fn locked_in<T>(
+    private: &str,
+    canonical: &str,
+    clock: &Clock,
+    work: impl FnOnce() -> Result<T, SkillsError>,
+) -> Result<T, SkillsError> {
     // Even the deepest existing parent of the locks may be a link. Only the lock directory itself may not be one.
-    let (existing, _) = deepest(&private)?;
+    let (existing, _) = deepest(private)?;
     let mut parent = Parent::open(existing, &path::canonical(existing)?)?;
     parent.allow_link = true;
     let missing = private.strip_prefix(existing).ok_or(SkillsError::AncestorChanged)?;
@@ -102,7 +112,7 @@ fn locked(
     let leaf = "skills-projection-locks";
     if let Some(stat) = parent.directory.entry(leaf)? {
         if kind_of(&stat) != FileType::Directory {
-            return Err(SkillsError::UnsafeLocks(path::join(&private, &[leaf])));
+            return Err(SkillsError::UnsafeLocks(path::join(private, &[leaf])));
         }
         // macOS requires read access even to open a directory for fchmod.
         #[cfg(target_os = "macos")]
@@ -133,6 +143,16 @@ fn target_parent(target: &str) -> Result<(Parent, &str), SkillsError> {
     }
     let missing = target.strip_prefix(existing).ok_or(SkillsError::AncestorChanged)?;
     Ok((parent, missing))
+}
+
+/// Runs `work` while nobody else, in either application, changes the directory `target` under its lock. The locks are in
+/// `state`, a private directory of the application. Another process is waited for up to ten seconds, on this thread. When
+/// the lock could not be kept, what came of the work is lost, as others may have worked at the same time.
+pub fn alone_at<T>(state: &str, target: &str, clock: &Clock, work: impl FnOnce() -> T) -> Result<T, SkillsError> {
+    let target = path::absolute(target)?;
+    let (parent, missing) = target_parent(&target)?;
+    let canonical = path::join(&parent.canonical, &[missing]);
+    locked_in(&path::absolute(state)?, &canonical, clock, || Ok(work()))
 }
 
 /// Keep the original parent open. Another process may have made some of the missing names while we waited.
@@ -776,6 +796,36 @@ mod tests {
             };
             moment::before_each(look, work).unwrap();
             assert!(held.get() && !lock.exists());
+        }
+    }
+
+    #[test]
+    fn other_crates_take_the_same_lock_in_the_directory_that_they_name() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let place = Place::new();
+        let target = place.target();
+        let digest = Digest::of(target.to_str().unwrap().as_bytes());
+        for (name, mode) in [("open", Some(0o755)), ("missing/state", None)] {
+            let state = place.home.join(name);
+            if let Some(mode) = mode {
+                fs::create_dir(&state).unwrap();
+                fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let lock = state
+                .join("skills-projection-locks")
+                .join(format!("{}.lock", digest.as_str()));
+            let alone = || {
+                let target = format!("{}/../target/", target.display());
+                alone_at(state.to_str().unwrap(), &target, &clock(), || lock.exists())
+            };
+            assert!(alone().unwrap() && !lock.exists());
+            // Only a directory that was missing is closed to others.
+            assert_eq!(
+                fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+                mode.unwrap_or(0o700)
+            );
+            symlink("no-lock", &lock).unwrap();
+            assert!(matches!(alone(), Err(SkillsError::Lock(lock::LockError::IsLink(_)))));
         }
     }
 

@@ -486,6 +486,20 @@ bun crates/ai-usage-work/tests/golden/make-attention.js
 cargo test -p ai-usage-work --test attention -- --include-ignored
 ```
 
+The MCP server answers the messages that `apps/mcp` answered, in homes made for them. `make-protocol.js` has the
+conversation itself, and writes `src/tools.json`, the definitions of the tools. `make-engine.js` adds an engine that
+answers from a script, and `make-reads.js` the stores that the TypeScript application wrote. `make-registration.js` has
+the configurations of OpenCode and Codex. A script stands in for Codex, and no client of this machine is touched. The
+reads use the synthetic work of `ai-usage-work`, so regenerate them after its files:
+
+```sh
+bun crates/ai-usage-mcp/tests/golden/make-protocol.js
+bun crates/ai-usage-mcp/tests/golden/make-engine.js
+bun crates/ai-usage-mcp/tests/golden/make-reads.js
+bun crates/ai-usage-mcp/tests/golden/make-registration.js
+cargo test -p ai-usage-mcp
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 

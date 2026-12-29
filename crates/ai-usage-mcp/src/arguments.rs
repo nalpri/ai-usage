@@ -10,7 +10,7 @@ use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::text::is_longer;
 use serde_json::{Map, Value};
 
-use crate::message::object;
+use crate::message::{is_integer, object};
 
 /// So many items of lists and members of objects, at any depth.
 const MOST_ELEMENTS: usize = 64;
@@ -105,14 +105,21 @@ fn check(schema: &Value, value: &Value, path: &str, issues: &mut Vec<String>) {
             Some(text) => check_text(schema, text, refuse),
             None => refuse("Expected string"),
         },
-        Some("number") => {
-            let infinity = infinity_of(value);
-            if infinity.is_some() {
-                refuse("Expected a finite number");
+        Some("boolean") => {
+            if !value.is_boolean() {
+                refuse("Expected boolean");
             }
+        }
+        Some(kind @ ("integer" | "number")) => {
+            let infinity = infinity_of(value);
             let Some(number) = infinity.or_else(|| value.as_f64()) else {
                 return refuse("Expected number");
             };
+            if kind == "integer" && !is_integer(number) {
+                refuse("Expected an integer");
+            } else if kind == "number" && infinity.is_some() {
+                refuse("Expected a finite number");
+            }
             let (minimum, maximum) = (&schema["minimum"], &schema["maximum"]);
             if minimum.as_f64().is_some_and(|minimum| number < minimum)
                 || maximum.as_f64().is_some_and(|maximum| number > maximum)
@@ -166,8 +173,15 @@ fn check_items(schema: &Value, items: &[Value], path: &str, issues: &mut Vec<Str
     for (index, item) in items.iter().enumerate() {
         check(&schema["items"], item, &format!("{path}.{index}"), issues);
     }
-    if issues.len() == earlier
-        && let Some(most) = length(&schema["maxItems"])
+    if issues.len() > earlier {
+        return;
+    }
+    if let Some(fewest) = length(&schema["minItems"])
+        && items.len() < fewest
+    {
+        issues.push(format!("{path}: Expected a value with a length of at least {fewest}"));
+    }
+    if let Some(most) = length(&schema["maxItems"])
         && items.len() > most
     {
         issues.push(format!("{path}: Expected a value with a length of at most {most}"));
@@ -243,11 +257,14 @@ mod tests {
                     "properties" => said.as_object().unwrap().values().for_each(look_at),
                     "pattern" => assert!(PATTERNS.iter().any(|known| said == known.text), "{said}"),
                     "type" => assert!(
-                        ["array", "number", "object", "string"]
+                        ["array", "boolean", "integer", "number", "object", "string"]
                             .iter()
                             .any(|known| said == known)
                     ),
-                    "enum" | "maxItems" | "maxLength" | "maximum" | "minLength" | "minimum" | "required" => {}
+                    "enum" | "maxItems" | "maxLength" | "maximum" | "minItems" | "minLength" | "minimum"
+                    | "required" => {}
+                    // What reads the member knows it as well.
+                    "default" => {}
                     // The one object that is open says so here.
                     "allOf" => assert_eq!(said.to_string(), r#"[{"type":"object","additionalProperties":{}}]"#),
                     _ => panic!("{keyword} is not checked"),
