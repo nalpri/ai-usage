@@ -9,7 +9,9 @@ use ai_usage_platform::process::{
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use regex::Regex;
 use rustix::process::Signal;
-use std::{ffi::OsStr, os::unix::process::ExitStatusExt as _, process::Stdio, sync::LazyLock, time::Duration};
+use std::{
+    ffi::OsStr, os::unix::process::ExitStatusExt as _, pin::pin, process::Stdio, sync::LazyLock, time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     time::{Instant, interval_at, sleep_until},
@@ -120,6 +122,19 @@ pub(super) trait Lines {
     async fn line(&mut self, text: &str);
 }
 
+/// Tells a line while a beat is being recorded. The two may wait for the same writer, so neither can hold the other up.
+async fn tell(lines: &mut impl Lines, line: &[u8], beats: &mut FuturesUnordered<impl Future<Output = bool>>) {
+    let text = String::from_utf8_lossy(line);
+    let mut told = pin!(lines.line(&text));
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut told => return,
+            Some(_) = beats.next(), if !beats.is_empty() => {}
+        }
+    }
+}
+
 pub(super) struct Process {
     group: ProcessGroup,
     started: Instant,
@@ -210,7 +225,7 @@ impl Process {
             };
             if size == 0 {
                 if !pending.is_empty() {
-                    lines.line(&String::from_utf8_lossy(&pending)).await;
+                    tell(lines, &pending, &mut beats).await;
                     pending.clear();
                 }
                 reading = false;
@@ -227,7 +242,7 @@ impl Process {
             for part in chunk.get(..size).unwrap_or_default().split_inclusive(|b| *b == b'\n') {
                 if let Some(last) = part.strip_suffix(b"\n") {
                     pending.extend_from_slice(last);
-                    lines.line(&String::from_utf8_lossy(&pending)).await;
+                    tell(lines, &pending, &mut beats).await;
                     pending.clear();
                 } else {
                     pending.extend_from_slice(part);
@@ -241,7 +256,7 @@ impl Process {
         let exit_code = status.and_then(|s| s.code().or_else(|| s.signal().map(|n| 128 + n)));
         // The idle limit only bounds a read. An unterminated line already received is still owed.
         if !pending.is_empty() {
-            lines.line(&String::from_utf8_lossy(&pending)).await;
+            tell(lines, &pending, &mut beats).await;
         }
         End {
             exit_code,

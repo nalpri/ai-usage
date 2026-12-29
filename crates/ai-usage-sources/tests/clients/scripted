@@ -1,0 +1,3 @@
+#!/bin/sh
+# Does what the test wrote beside the link that it was started by. Nobody writes this file, so it can always be started.
+. "$0.sh"

@@ -1,17 +1,22 @@
 use rustix::{
     io::Errno,
-    process::{Pid, test_kill_process},
+    process::{Pid, WaitId, WaitIdOptions, test_kill_process, waitid},
 };
 use serde_json::json;
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt as _, symlink},
+    os::unix::fs::symlink,
     path::Path,
-    sync::{Arc, LazyLock},
+    pin::pin,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tempfile::TempDir;
 use tokio::{
-    sync::Notify,
+    sync::{Mutex, Notify},
+    task::yield_now,
     time::{sleep, timeout},
 };
 
@@ -19,26 +24,33 @@ use super::*;
 
 static GOLDEN: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("../../tests/golden/reviews.json")).unwrap());
+const CLIENTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/clients");
 const MARKER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+/// Far longer than a busy machine needs for anything that is waited for here.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// The limits of a launch, unless one of them is the subject of the test: none of them ends it.
+const LONG: Duration = Duration::from_secs(600);
+/// For a limit that ends the launch the same way whatever the client did until then.
 const SHORT: Duration = Duration::from_millis(250);
-const LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Default, Clone)]
 struct Observer {
     init: Arc<Notify>,
     turn: Arc<Notify>,
     heartbeat: Arc<Notify>,
-    init_delay: Option<Duration>,
+    /// The init is not recorded before somebody opens it.
+    door: Option<Arc<Notify>>,
     reject_init: bool,
     block_heartbeat: bool,
+    refuses_beats: Arc<AtomicBool>,
 }
 impl Events for Observer {
     async fn record(&self, event: Event) -> bool {
         match event {
             Event::Init(_) => {
                 self.init.notify_one();
-                if let Some(duration) = self.init_delay {
-                    sleep(duration).await;
+                if let Some(door) = &self.door {
+                    door.notified().await;
                 }
                 return !self.reject_init;
             }
@@ -48,9 +60,83 @@ impl Events for Observer {
                 if self.block_heartbeat {
                     std::future::pending::<()>().await;
                 }
+                return !self.refuses_beats.load(Ordering::Relaxed);
             }
         }
         true
+    }
+}
+
+/// Fails the test when this takes longer than anybody waits. The clock of Tokio may leap, so the real one is asked.
+async fn within<Done>(work: impl Future<Output = Done>) -> Done {
+    let (began, mut work) = (std::time::Instant::now(), pin!(work));
+    loop {
+        if let Ok(done) = timeout(Duration::from_secs(1), &mut work).await {
+            return done;
+        }
+        assert!(began.elapsed() < PATIENCE, "it takes too long");
+    }
+}
+
+/// Lets the clock of Tokio leap, for whoever waits for a limit.
+async fn pass(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
+/// Lets the launch take in what its client wrote until now.
+async fn settle() {
+    for _ in 0..8 {
+        yield_now().await;
+    }
+}
+
+/// What there is in a file, once there is something.
+async fn written(file: &Path) -> String {
+    within(async {
+        loop {
+            match fs::read_to_string(file) {
+                Ok(text) if !text.is_empty() => return text,
+                _ => sleep(Duration::from_millis(5)).await,
+            }
+        }
+    })
+    .await
+}
+
+/// Returns once this client ended. Its launch may not know that yet, but it can.
+async fn dead(pid: u32) {
+    let pid = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    within(async {
+        while matches!(waitid(WaitId::Pid(pid), options), Ok(None)) {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    settle().await;
+}
+
+/// Returns once there is no such process any more.
+async fn gone(pid: u32) {
+    let pid = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+    within(async {
+        while test_kill_process(pid) != Err(Errno::SRCH) {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+/// Makes a program that does this. What starts is a link to a file that no test writes: a program that was just written
+/// may not start, as long as any other child has a copy of the open file.
+fn script(program: &Path, text: &str) {
+    let mut beside = program.as_os_str().to_owned();
+    beside.push(".sh");
+    fs::write(beside, text).unwrap();
+    if !program.exists() {
+        symlink(format!("{CLIENTS}/scripted"), program).unwrap();
     }
 }
 
@@ -64,11 +150,6 @@ struct Fixture {
     clock: Clock,
 }
 
-fn executable(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-}
-
 impl Fixture {
     fn new(mode: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -80,7 +161,7 @@ impl Fixture {
             fs::write(path, hex::decode(data.as_str().unwrap()).unwrap()).unwrap();
         }
         let client = home.join("client");
-        executable(&client, include_str!("../../tests/golden/review-client.sh"));
+        symlink(format!("{CLIENTS}/reviewer"), &client).unwrap();
         fs::write(home.join("mode"), mode).unwrap();
         let env = Environment::default()
             .with("HOME", &home)
@@ -100,10 +181,10 @@ impl Fixture {
             .with("GIT_DIR", "wrong")
             .with("NODE_OPTIONS", "wrong");
         let limits = Limits {
-            timeout: Duration::from_millis(900),
+            timeout: LONG,
             heartbeat: Duration::from_millis(40),
-            request: Duration::from_millis(800),
-            stop_grace: SHORT,
+            request: LONG,
+            stop_grace: LONG,
             ..Limits::default()
         };
         let spec = Spec {
@@ -126,6 +207,9 @@ impl Fixture {
         }
     }
     async fn start(&self, codex: bool) -> Result<Launch, LaunchError> {
+        self.start_with(codex, self.observer.clone()).await
+    }
+    async fn start_with(&self, codex: bool, events: impl Events) -> Result<Launch, LaunchError> {
         let harness = if codex {
             Harness::Codex {
                 account_fingerprint: GOLDEN["pin"].as_str().unwrap(),
@@ -136,21 +220,38 @@ impl Fixture {
                 managed_settings_paths: Some(&[]),
             }
         };
-        timeout(
-            LIMIT,
-            launch(&self.spec, harness, &self.env, self.observer.clone(), &self.stop),
-        )
-        .await
-        .unwrap()
+        within(launch(&self.spec, harness, &self.env, events, &self.stop)).await
     }
     async fn run(&self, codex: bool) -> Outcome {
         finish(self.start(codex).await.unwrap()).await
+    }
+    /// Shuts the door in front of whoever records the init, and gives what opens it.
+    fn door(&mut self) -> Arc<Notify> {
+        Arc::clone(self.observer.door.insert(Arc::default()))
+    }
+    /// Lets the client go on, where its mode waits for this.
+    fn go(&self) {
+        fs::write(self.home.join("go"), "").unwrap();
+    }
+    /// The number of a process that the client wrote down.
+    async fn pid(&self, name: &str) -> u32 {
+        written(&self.home.join(name)).await.parse().unwrap()
     }
     fn trace(&self) -> Value {
         let trace = fs::read_to_string(self.home.join("trace"))
             .unwrap_or_default()
             .replace(self.home.to_str().unwrap(), "$HOME");
         Value::Array(trace.lines().map(|line| serde_json::from_str(line).unwrap()).collect())
+    }
+    /// How often the client was asked for this.
+    fn asked(&self, method: &str) -> usize {
+        let trace = self.trace();
+        trace
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| line["method"] == method)
+            .count()
     }
     fn repo(&self) -> &Path {
         &self.spec.checkout
@@ -168,25 +269,18 @@ impl Fixture {
 
 async fn finish(launch: Launch) -> Outcome {
     let pid = launch.pid;
-    let result = timeout(LIMIT, launch.outcome()).await.unwrap().unwrap();
+    let result = within(launch.outcome()).await.unwrap();
     gone(pid).await;
     result
 }
 
-async fn gone(pid: u32) {
-    let pid = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
-    timeout(Duration::from_secs(1), async {
-        while test_kill_process(pid) != Err(Errno::SRCH) {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+fn client(codex: bool) -> &'static str {
+    if codex { "codex" } else { "claude" }
 }
 
 async fn compare(codex: bool) {
     let fixture = Fixture::new("success");
-    let expected = &GOLDEN[if codex { "codex" } else { "claude" }];
+    let expected = &GOLDEN[client(codex)];
     let launch = fixture.start(codex).await.unwrap();
     assert!(launch.guarantee == expected["guarantee"]);
     assert!(json!(launch.scope) == expected["scope"]);
@@ -224,31 +318,28 @@ async fn codex_matches_the_typescript_launch_and_refuses_every_request() {
     compare(true).await;
 }
 
-async fn qualification_errors(modes: &[&str]) {
-    for &mode in modes {
+/// Each one is tried with a client that says something else than it should before the review starts.
+async fn compare_refusals(codex: bool) {
+    let refusals = GOLDEN["failures"][client(codex)].as_object().unwrap();
+    assert_eq!(refusals.len(), if codex { 24 } else { 3 });
+    for (mode, reason) in refusals {
         let fixture = Fixture::new(mode);
-        let error = fixture.start(mode != "flags").await.err().unwrap();
-        assert_eq!(error.failure_reason(), GOLDEN["failures"][mode], "{mode}");
-        if matches!(mode, "flags" | "config-race") {
-            assert!(!fixture.home.join("leader").exists());
-        }
-        assert!(!fixture.trace().to_string().contains("turn/start"));
+        let error = fixture.start(codex).await.err().unwrap();
+        assert_eq!(error.failure_reason(), *reason, "{mode}");
+        let is_early = !codex || matches!(mode.as_str(), "config-race" | "killed" | "version");
+        assert_eq!(fixture.home.join("leader").exists(), !is_early, "{mode}");
+        assert_eq!(fixture.asked("turn/start"), 0, "{mode}");
     }
 }
 
 #[tokio::test]
-async fn qualification_precedes_generation() {
-    qualification_errors(&["flags", "config-race", "hooks", "search", "docs", "provider", "mcp"]).await;
+async fn an_unqualified_claude_reviews_nothing() {
+    compare_refusals(false).await;
 }
 
 #[tokio::test]
-async fn every_thread_policy_mismatch_prevents_generation() {
-    qualification_errors(&["model", "thread-provider", "approval", "sandbox", "network", "effort"]).await;
-}
-
-#[tokio::test]
-async fn account_and_capacity_refusals_prevent_generation() {
-    qualification_errors(&["identity", "api", "credits", "included", "alias", "exhausted"]).await;
+async fn an_unqualified_codex_reviews_nothing() {
+    compare_refusals(true).await;
 }
 
 #[tokio::test]
@@ -277,20 +368,21 @@ async fn relative_executables_and_invalid_session_ids_are_refused() {
     assert!(matches!(f.start(false).await, Err(LaunchError::InvalidSession)));
 }
 
-fn compare_failure(mode: &str, outcome: &Outcome) {
-    let expected = &GOLDEN["outcomes"][mode];
-    assert_eq!(json!(outcome.kind), expected["kind"], "{mode}");
-    assert_eq!(json!(outcome.result_kind), expected["resultKind"], "{mode}");
-    assert!(json!(outcome.failure_reason) == expected["failureReason"], "{mode}");
+fn compare_end(codex: bool, mode: &str, outcome: &Outcome) {
+    let actual = json!({
+        "exitCode": outcome.exit_code,
+        "failureReason": outcome.failure_reason,
+        "kind": outcome.kind,
+        "resultKind": outcome.result_kind,
+    });
+    assert_eq!(actual, GOLDEN["outcomes"][client(codex)][mode], "{mode}");
 }
 
 #[tokio::test]
 async fn error_subtypes_and_server_errors_cannot_echo_private_text() {
-    for codex in [false, true] {
-        let f = Fixture::new(if codex { "fail" } else { "error" });
-        let outcome = f.run(codex).await;
-        assert_eq!(outcome.kind, Kind::Failed);
-        compare_failure(if codex { "fail" } else { "error" }, &outcome);
+    for (codex, mode) in [(false, "error"), (true, "fail")] {
+        let outcome = Fixture::new(mode).run(codex).await;
+        compare_end(codex, mode, &outcome);
         assert!(outcome.result_excerpt.is_some());
     }
 }
@@ -305,30 +397,26 @@ async fn result_is_bounded_even_without_a_trailing_newline() {
 
 #[tokio::test]
 async fn silence_closed_output_and_a_dead_client_settle() {
-    for mode in ["hang", "closed", "dead"] {
+    for mode in ["hang", "closed"] {
         let mut f = Fixture::new(mode);
-        f.spec.limits.timeout = SHORT;
+        (f.spec.limits.timeout, f.spec.limits.stop_grace) = (SHORT, SHORT);
         let outcome = f.run(false).await;
-        if mode == "dead" {
-            assert_eq!(outcome.exit_code, Some(7));
-            assert_eq!(
-                outcome.failure_reason.as_deref(),
-                Some("exit 7 without a result message")
-            );
-        } else {
-            assert_eq!(outcome.result_kind, ResultKind::Timeout);
-            assert_eq!(
-                outcome.failure_reason.as_deref(),
-                Some("timed out after 0 s; the process was terminated")
-            );
-        }
+        assert_eq!(outcome.result_kind, ResultKind::Timeout);
+        assert_eq!(
+            outcome.failure_reason.as_deref(),
+            Some("timed out after 0 s; the process was terminated")
+        );
     }
+    compare_end(false, "dead", &Fixture::new("dead").run(false).await);
 }
+
 #[tokio::test]
 async fn codex_lost_contact_cannot_confirm_interruption() {
     for mode in ["hang", "closed", "dead", "lost"] {
         let mut f = Fixture::new(mode);
-        f.spec.limits.timeout = SHORT;
+        if mode == "hang" {
+            (f.spec.limits.timeout, f.spec.limits.stop_grace) = (SHORT, SHORT);
+        }
         let outcome = f.run(true).await;
         assert_eq!(outcome.kind, Kind::Lost);
         match mode {
@@ -336,13 +424,28 @@ async fn codex_lost_contact_cannot_confirm_interruption() {
                 outcome.failure_reason.as_deref(),
                 Some("Codex stop requested without a confirmed interrupted turn; reservation retained")
             ),
-            "closed" => compare_failure("dead", &outcome),
-            _ => compare_failure(mode, &outcome),
+            "closed" => compare_end(true, "dead", &outcome),
+            _ => compare_end(true, mode, &outcome),
         }
         assert!(!outcome.codex.unwrap().stop_confirmed);
-        if mode == "lost" {
-            assert!(outcome.result_excerpt.is_some());
-        }
+        assert_eq!(outcome.result_excerpt.is_some(), mode == "lost");
+    }
+}
+
+/// The end of its output and the refusal of what it is sent are both there to be noticed. Which one is looked at first
+/// must not be chance, so several clients are asked.
+#[tokio::test]
+async fn a_codex_that_ended_before_the_turn_starts_is_a_lost_contact() {
+    for _ in 0..8 {
+        let mut f = Fixture::new("gone");
+        let door = f.door();
+        let open = async {
+            f.observer.init.notified().await;
+            dead(f.pid("leader").await).await;
+            door.notify_one();
+        };
+        let (launch, ()) = tokio::join!(f.start(true), open);
+        compare_end(true, "gone", &finish(launch.unwrap()).await);
     }
 }
 
@@ -352,15 +455,7 @@ async fn endless_output_including_one_long_line_is_bounded() {
         for codex in [false, true] {
             let mut f = Fixture::new(mode);
             f.spec.limits.output_bytes = 32 * 1024;
-            let outcome = f.run(codex).await;
-            if codex {
-                assert_eq!(outcome.kind, Kind::Lost);
-            } else {
-                assert_eq!(
-                    outcome.failure_reason.as_deref(),
-                    Some("stdout exceeded 32768 bytes; the process was terminated")
-                );
-            }
+            compare_end(codex, mode, &f.run(codex).await);
         }
     }
 }
@@ -369,9 +464,8 @@ async fn endless_output_including_one_long_line_is_bounded() {
 async fn inherited_output_cannot_leave_a_grandchild_running() {
     for codex in [false, true] {
         let f = Fixture::new("descendant");
-        let outcome = f.run(codex).await;
-        assert_eq!(outcome.kind, Kind::Finished);
-        gone(fs::read_to_string(f.home.join("pid")).unwrap().parse().unwrap()).await;
+        assert_eq!(f.run(codex).await.kind, Kind::Finished);
+        gone(f.pid("pid").await).await;
     }
 }
 
@@ -379,17 +473,14 @@ async fn inherited_output_cannot_leave_a_grandchild_running() {
 async fn cancellation_during_startup_reaps_the_server() {
     let f = Fixture::new("startup");
     let cancel = async {
-        while f.home.join("leader").metadata().ok().is_none_or(|m| m.len() == 0) {
-            sleep(Duration::from_millis(5)).await;
-        }
+        let pid = f.pid("leader").await;
         f.stop.cancel();
+        pid
     };
-    let (result, ()) = timeout(LIMIT, async { tokio::join!(f.start(true), cancel) })
-        .await
-        .unwrap();
+    let (result, pid) = tokio::join!(f.start(true), cancel);
     assert!(matches!(result, Err(LaunchError::Cancelled)));
-    gone(fs::read_to_string(f.home.join("leader")).unwrap().parse().unwrap()).await;
-    assert!(!f.trace().to_string().contains("turn/start"));
+    gone(pid).await;
+    assert_eq!(f.asked("turn/start"), 0);
 }
 
 #[tokio::test]
@@ -398,31 +489,55 @@ async fn repeated_termination_before_and_after_the_ack_sends_one_interrupt() {
         let f = Fixture::new(mode);
         let launch = f.start(true).await.unwrap();
         if mode != "early" {
-            timeout(SHORT, f.observer.turn.notified()).await.unwrap();
+            within(f.observer.turn.notified()).await;
         }
         launch.terminate();
         launch.terminate();
+        settle().await;
+        match mode {
+            // The stop was heard, and the client names its turn only now.
+            "early" => f.go(),
+            "unconfirmed" => {
+                within(async {
+                    while f.asked("turn/interrupt") == 0 {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await;
+                settle().await;
+                pass(LONG).await;
+            }
+            _ => {}
+        }
         let outcome = finish(launch).await;
-        assert!(outcome.result_excerpt.as_deref() == Some("partial"));
+        assert!(outcome.result_excerpt.as_deref() == Some("partial"), "{mode}");
+        match mode {
+            "stop-lost" => compare_end(true, mode, &outcome),
+            "unconfirmed" => assert_eq!(
+                outcome.failure_reason.as_deref(),
+                Some("Codex stop requested without a confirmed interrupted turn; reservation retained")
+            ),
+            _ => assert_eq!(outcome.failure_reason.as_deref(), Some(INTERRUPTED)),
+        }
         let confirmed = matches!(mode, "early" | "wait");
-        let reason = match mode {
-            "stop-lost" => GOLDEN["outcomes"][mode]["failureReason"].as_str().unwrap(),
-            "unconfirmed" => "Codex stop requested without a confirmed interrupted turn; reservation retained",
-            _ => "Codex confirmed this turn interrupted; descendant termination is not asserted",
-        };
-        assert_eq!(outcome.failure_reason.as_deref(), Some(reason));
-        assert_eq!(outcome.codex.unwrap().stop_confirmed, confirmed);
-        assert_eq!(outcome.kind, if !confirmed { Kind::Lost } else { Kind::Failed });
-        assert_eq!(f.trace().to_string().matches("turn/interrupt").count(), 1);
+        assert_eq!(outcome.codex.unwrap().stop_confirmed, confirmed, "{mode}");
+        assert_eq!(
+            outcome.kind,
+            if confirmed { Kind::Failed } else { Kind::Lost },
+            "{mode}"
+        );
+        assert_eq!(f.asked("turn/interrupt"), 1, "{mode}");
     }
 }
+const INTERRUPTED: &str = "Codex confirmed this turn interrupted; descendant termination is not asserted";
 
 #[tokio::test]
 async fn claude_shutdown_preserves_init_and_first_stop_reason() {
-    let f = Fixture::new("hang");
+    let mut f = Fixture::new("hang");
+    f.spec.limits.stop_grace = SHORT;
     let launch = f.start(false).await.unwrap();
-    timeout(SHORT, f.observer.init.notified()).await.unwrap();
-    timeout(SHORT, f.observer.heartbeat.notified()).await.unwrap();
+    within(f.observer.init.notified()).await;
+    within(f.observer.heartbeat.notified()).await;
     launch.terminate();
     launch.terminate();
     let outcome = finish(launch).await;
@@ -434,27 +549,34 @@ async fn claude_shutdown_preserves_init_and_first_stop_reason() {
 async fn deadline_tool_use_reroute_or_credit_change_interrupts_the_turn() {
     for mode in ["wait", "tool", "reroute", "quota"] {
         let mut f = Fixture::new(mode);
-        f.spec.limits.timeout = SHORT;
-        let outcome = f.run(true).await;
-        assert_eq!(
-            outcome.result_kind,
-            if mode == "wait" {
-                ResultKind::Timeout
-            } else {
-                ResultKind::Error
-            }
-        );
         if mode == "wait" {
-            assert_eq!(
-                outcome.failure_reason.as_deref(),
-                Some("Codex confirmed this turn interrupted; descendant termination is not asserted")
-            );
+            f.spec.limits.timeout = SHORT;
+        }
+        let outcome = f.run(true).await;
+        if mode == "wait" {
+            assert_eq!(outcome.result_kind, ResultKind::Timeout);
+            assert_eq!(outcome.failure_reason.as_deref(), Some(INTERRUPTED));
         } else {
-            compare_failure(mode, &outcome);
+            compare_end(true, mode, &outcome);
         }
         assert!(outcome.codex.unwrap().stop_confirmed);
         assert!(outcome.result_excerpt.is_some());
     }
+}
+
+/// The client says nothing for as long as its turn takes, and the engine is told all the same that it lives.
+#[tokio::test]
+async fn a_silent_turn_goes_on_beating_until_a_beat_is_refused() {
+    let f = Fixture::new("wait");
+    let launch = f.start(true).await.unwrap();
+    within(f.observer.turn.notified()).await;
+    for _ in 0..8 {
+        within(f.observer.heartbeat.notified()).await;
+    }
+    f.observer.refuses_beats.store(true, Ordering::Relaxed);
+    let outcome = finish(launch).await;
+    assert_eq!(outcome.failure_reason.as_deref(), Some(INTERRUPTED));
+    assert!(outcome.codex.unwrap().stop_confirmed);
 }
 
 #[tokio::test]
@@ -485,7 +607,17 @@ async fn canonical_admission_includes_subdirectories_and_linked_worktrees_but_no
             .admitted_by
             .is_none()
     );
-    assert!(resolve_checkout(Path::new("repo"), &targets, &f.env).await.is_err());
+    let refusal = async |path: &Path| {
+        resolve_checkout(path, &targets, &f.env)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        refusal(Path::new("repo")).await,
+        GOLDEN["checkouts"]["relative"]["message"]
+    );
     let linked = f.home.join("linked");
     let admin = f.repo().join(".git/worktrees/linked");
     fs::create_dir(&linked).unwrap();
@@ -500,63 +632,61 @@ async fn canonical_admission_includes_subdirectories_and_linked_worktrees_but_no
     let bare = f.home.join("bare");
     fs::rename(f.repo().join(".git"), &bare).unwrap();
     fs::write(bare.join("config"), "[core]\nbare = true\n").unwrap();
-    assert!(resolve_checkout(&bare, &targets, &f.env).await.is_err());
+    assert_eq!(refusal(&bare).await, GOLDEN["checkouts"]["bare"]["message"]);
 }
 
 #[tokio::test]
-async fn unknown_remote_aliases_keep_the_owner_list_partial() {
+async fn what_the_remotes_say_matches_typescript() {
     let f = Fixture::new("success");
-    let accounts = [("example", "user")];
-    let facts = checkout_facts(f.repo(), &accounts, &f.env).await;
-    assert_eq!(facts.github_account.value.as_deref(), Some("user"));
-    assert_eq!(facts.repositories.value.unwrap(), ["Example/Fixture"]);
-    assert_eq!(facts.git_author_email.value.as_deref(), Some("author@example.invalid"));
     let config = f.repo().join(".git/config");
     let mut text = fs::read_to_string(&config).unwrap();
-    text.push_str("[remote \"alias\"]\nurl = git@github-work:example/other.git\n[remote \"web\"]\nurl = https://github.com:443/example/Fixture.git\n");
-    fs::write(config, text).unwrap();
-    let facts = checkout_facts(f.repo(), &accounts, &f.env).await;
-    assert_eq!(facts.github_owners.provenance, "partial");
-    assert_eq!(facts.github_owners.value.unwrap().len(), 1);
-    assert!(facts.github_account.value.is_none());
-    assert!(!facts.repositories.source.contains("github-work"));
+    for with in GOLDEN["remotes"].as_array().unwrap() {
+        let added = with["config"].as_str().unwrap();
+        text.push_str(added);
+        fs::write(&config, &text).unwrap();
+        let facts = checkout_facts(f.repo(), &[("example", "user")], &f.env).await;
+        assert_eq!(json!(facts), with["facts"], "with {added}");
+    }
+}
+
+#[tokio::test]
+async fn revisions_are_frozen_and_refused_as_in_typescript() {
+    let f = Fixture::new("success");
+    for frozen in GOLDEN["frozen"].as_array().unwrap() {
+        let (scope, expected) = (&frozen["scope"], &frozen["answer"]);
+        let name = |key: &str| scope[key].as_str().unwrap();
+        let revision = if scope["kind"] == "commit" {
+            Revision::Commit(name("commit"))
+        } else {
+            Revision::Range {
+                base: name("base"),
+                head: name("head"),
+            }
+        };
+        let actual = match freeze(f.repo(), revision, &f.env).await {
+            Ok(revision) => json!(revision),
+            Err(error) => json!({"failure": "scope-unavailable", "message": error.to_string()}),
+        };
+        assert_eq!(actual, *expected, "{scope}");
+    }
 }
 
 #[tokio::test]
 async fn frozen_history_survives_a_branch_move_before_launch() {
     let mut f = Fixture::new("success");
-    let root = freeze(f.repo(), Revision::Commit("HEAD~1"), &f.env).await.unwrap();
-    assert_eq!(root.base, Base::EmptyTree);
-    let range = freeze(
-        f.repo(),
-        Revision::Range {
-            base: "HEAD~1",
-            head: "main",
-        },
-        &f.env,
-    )
-    .await
-    .unwrap();
-    assert_eq!(range.commit_count, 1);
+    let head = async |revision| freeze(f.repo(), revision, &f.env).await.unwrap();
+    let root = head(Revision::Commit("HEAD~1")).await;
+    let range = Revision::Range {
+        base: "HEAD~1",
+        head: "main",
+    };
+    let range = head(range).await;
+    let main = head(Revision::Commit("main")).await;
     let prepared = prepare_scope(f.repo(), &f.env, Some(&range), PatchLimits::default())
         .await
         .unwrap();
     assert_eq!(prepared.scope.base, Base::RangeBase);
-    for revision in [
-        Revision::Commit("--help"),
-        Revision::Commit("a b"),
-        Revision::Range {
-            base: "main",
-            head: "HEAD~1",
-        },
-        Revision::Range {
-            base: "HEAD",
-            head: "HEAD",
-        },
-    ] {
-        assert!(freeze(f.repo(), revision, &f.env).await.is_err());
-    }
-    f.spec.revision = Some(freeze(f.repo(), Revision::Commit("main"), &f.env).await.unwrap());
+    f.spec.revision = Some(main);
     fs::write(f.repo().join(".git/refs/heads/main"), format!("{}\n", root.head_sha)).unwrap();
     let launch = f.start(false).await.unwrap();
     assert_eq!(launch.scope.head_sha, range.head_sha);
@@ -568,11 +698,10 @@ async fn frozen_history_survives_a_branch_move_before_launch() {
 #[tokio::test]
 async fn moving_head_during_preparation_fails() {
     let mut f = Fixture::new("success");
-    executable(
+    script(
         &f.home.join("git"),
         &format!(
-            r#"#!/bin/sh
-for arg in "$@"; do
+            r#"for arg in "$@"; do
  if [ "$arg" = status ]; then printf '%s\n' '{}' > .git/refs/heads/main; fi
 done
 exec /usr/bin/git "$@"
@@ -616,8 +745,8 @@ async fn newline_in_a_filename_is_counted_but_not_listed_and_the_patch_is_a_line
 #[tokio::test]
 async fn diff_drivers_and_monitors_do_not_run_even_on_dirty_status() {
     let f = Fixture::new("success");
-    let script = f.home.join("trap");
-    executable(&script, "#!/bin/sh\ntouch \"$HOME/invoked\"\nexit 1\n");
+    let trap = f.home.join("trap");
+    script(&trap, "touch \"$HOME/invoked\"\nexit 1\n");
     let config = f.repo().join(".git/config");
     let text = fs::read_to_string(&config).unwrap();
     fs::write(
@@ -633,7 +762,7 @@ async fn diff_drivers_and_monitors_do_not_run_even_on_dirty_status() {
  command = {0}
  textconv = {0}
 "#,
-            script.display()
+            trap.display()
         ),
     )
     .unwrap();
@@ -648,9 +777,9 @@ async fn diff_drivers_and_monitors_do_not_run_even_on_dirty_status() {
 async fn macos_ps_requires_self_for_absence_but_a_match_is_evidence_on_its_own() {
     let f = Fixture::new("success");
     let env = f.env.clone().with("PATH", &f.home);
-    executable(
+    script(
         &f.home.join("ps"),
-        "#!/bin/sh\n[ \"$*\" = '-axww -o pid=,command=' ] || exit 1\n/bin/cat \"$HOME/processes\"\n",
+        "[ \"$*\" = '-axww -o pid=,command=' ] || exit 1\n/bin/cat \"$HOME/processes\"\n",
     );
     let table = f.home.join("processes");
     fs::write(
@@ -701,10 +830,9 @@ async fn losing_the_start_acknowledgement_is_never_permission_to_retry() {
     for mode in ["invalid", "refused"] {
         let f = Fixture::new(mode);
         let outcome = f.run(true).await;
-        assert_eq!(outcome.kind, Kind::Lost);
+        compare_end(true, mode, &outcome);
         assert_eq!(outcome.num_turns, Some(0));
-        compare_failure(mode, &outcome);
-        assert_eq!(f.trace().to_string().matches("turn/start").count(), 1);
+        assert_eq!(f.asked("turn/start"), 1);
     }
 }
 
@@ -713,7 +841,7 @@ async fn dropping_a_launch_leaves_no_client() {
     for codex in [false, true] {
         let f = Fixture::new(if codex { "wait" } else { "hang" });
         let launch = f.start(codex).await.unwrap();
-        timeout(SHORT, f.observer.init.notified()).await.unwrap();
+        within(f.observer.init.notified()).await;
         let pid = launch.pid;
         drop(launch);
         gone(pid).await;
@@ -733,14 +861,42 @@ async fn a_slow_turn_recorder_cannot_prevent_a_stop() {
     }
 
     let f = Fixture::new("wait");
-    let harness = Harness::Codex {
-        account_fingerprint: GOLDEN["pin"].as_str().unwrap(),
-        clock: &f.clock,
-    };
-    let launch = launch(&f.spec, harness, &f.env, Busy, &f.stop).await.unwrap();
+    let launch = f.start_with(true, Busy).await.unwrap();
     launch.terminate();
-    let outcome = finish(launch).await;
-    assert!(outcome.codex.unwrap().stop_confirmed);
+    assert!(finish(launch).await.codex.unwrap().stop_confirmed);
+}
+
+/// The beat holds the writer until the client says its init, and the init needs that writer.
+#[tokio::test]
+async fn an_init_and_a_beat_can_wait_for_the_same_writer() {
+    struct Writer {
+        turn: Mutex<()>,
+        init: Notify,
+        go: PathBuf,
+    }
+    impl Events for Writer {
+        async fn record(&self, event: Event) -> bool {
+            if matches!(event, Event::Init(_)) {
+                self.init.notify_one();
+            }
+            let _turn = self.turn.lock().await;
+            if matches!(event, Event::Heartbeat) && !self.go.exists() {
+                fs::write(&self.go, "").unwrap();
+                self.init.notified().await;
+            }
+            true
+        }
+    }
+
+    let f = Fixture::new("heartbeat");
+    let writer = Writer {
+        turn: Mutex::default(),
+        init: Notify::default(),
+        go: f.home.join("go"),
+    };
+    let outcome = finish(f.start_with(false, writer).await.unwrap()).await;
+    assert_eq!(outcome.kind, Kind::Finished);
+    assert!(outcome.native_session_id.is_some());
 }
 
 #[tokio::test]
@@ -751,20 +907,14 @@ async fn an_expired_window_refuses_generation() {
         f.start(true).await,
         Err(LaunchError::CapacityUnavailable(CapacityReason::UnknownCapacity))
     ));
-    assert!(!f.trace().to_string().contains("turn/start"));
+    assert_eq!(f.asked("turn/start"), 0);
 }
 
 #[tokio::test]
 async fn a_result_received_before_shutdown_is_retained_even_if_the_client_stays_alive() {
     let f = Fixture::new("reported");
     let launch = f.start(false).await.unwrap();
-    timeout(SHORT, async {
-        while !f.home.join("reported").exists() {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    written(&f.home.join("reported")).await;
     launch.terminate();
     let outcome = finish(launch).await;
     assert_eq!(outcome.kind, Kind::Failed);
@@ -775,9 +925,14 @@ async fn a_result_received_before_shutdown_is_retained_even_if_the_client_stays_
 #[tokio::test]
 async fn codex_init_can_take_longer_than_a_request() {
     let mut f = Fixture::new("success");
-    f.spec.limits.request = SHORT;
-    f.observer.init_delay = Some(Duration::from_millis(450));
-    assert_eq!(f.run(true).await.kind, Kind::Finished);
+    let door = f.door();
+    let open = async {
+        f.observer.init.notified().await;
+        pass(f.spec.limits.request * 2).await;
+        door.notify_one();
+    };
+    let (launch, ()) = tokio::join!(f.start(true), open);
+    assert_eq!(finish(launch.unwrap()).await.kind, Kind::Finished);
 }
 
 #[tokio::test]
@@ -785,87 +940,136 @@ async fn codex_init_must_succeed_and_can_be_cancelled() {
     for cancel in [true, false] {
         let mut f = Fixture::new("wait");
         f.observer.reject_init = true;
-        f.observer.init_delay = cancel.then_some(LIMIT);
-        let cancel_write = async {
+        if cancel {
+            // Nobody opens it.
+            f.door();
+        }
+        let watch = async {
             f.observer.init.notified().await;
             if cancel {
                 f.stop.cancel();
             }
         };
-        let (result, ()) = timeout(LIMIT, async { tokio::join!(f.start(true), cancel_write) })
-            .await
-            .unwrap();
-        assert_eq!(
-            result.err(),
-            Some(if cancel {
-                LaunchError::Cancelled
-            } else {
-                LaunchError::RecordFailed
-            })
-        );
-        assert!(!f.trace().to_string().contains("turn/start"));
-        gone(fs::read_to_string(f.home.join("leader")).unwrap().parse().unwrap()).await;
+        let (result, ()) = tokio::join!(f.start(true), watch);
+        let error = result.err().unwrap();
+        if cancel {
+            assert_eq!(error, LaunchError::Cancelled);
+        } else {
+            assert_eq!(error.failure_reason(), "executor-unavailable: UsageStoreError");
+        }
+        assert_eq!(f.asked("turn/start"), 0);
+        gone(f.pid("leader").await).await;
     }
 }
 
+/// The client says that the window ends some seconds later. The init is recorded once that moment passed.
 #[tokio::test]
 async fn codex_checks_capacity_again_after_recording_the_session() {
     let mut f = Fixture::new("crossed");
     f.clock = Clock::from_environment().unwrap();
-    let reset = f.clock.now().as_millisecond() + 1000;
-    fs::write(f.home.join("reset"), format!("{}.{:03}", reset / 1000, reset % 1000)).unwrap();
-    f.observer.init_delay = Some(Duration::from_millis(1100));
-    let error = f.start(true).await.err().unwrap();
-    timeout(SHORT, f.observer.init.notified()).await.unwrap();
+    let door = f.door();
+    let open = async {
+        f.observer.init.notified().await;
+        let reset: i64 = written(&f.home.join("reset")).await.parse().unwrap();
+        within(async {
+            while f.clock.now().as_second() <= reset {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        door.notify_one();
+    };
+    let (result, ()) = tokio::join!(f.start(true), open);
     assert_eq!(
-        error.failure_reason(),
-        "capacity-unavailable: Codex included usage is denied, unknown, stale or not attributable to the selected model (unknown-capacity); review was not generated; no credits or retry used"
+        result.err(),
+        Some(LaunchError::CapacityUnavailable(CapacityReason::UnknownCapacity))
     );
-    assert!(!f.trace().to_string().contains("turn/start"));
+    assert_eq!(f.asked("turn/start"), 0);
 }
 
 #[tokio::test]
 async fn stalled_heartbeat_does_not_block_claude_output() {
     let mut f = Fixture::new("heartbeat");
     f.observer.block_heartbeat = true;
-    let outcome = f.run(false).await;
-    timeout(SHORT, f.observer.heartbeat.notified()).await.unwrap();
+    let launch = f.start(false).await.unwrap();
+    within(f.observer.heartbeat.notified()).await;
+    f.go();
+    let outcome = finish(launch).await;
     assert_eq!(outcome.kind, Kind::Finished);
     assert!(outcome.result_excerpt.as_deref() == Some("fixture result"));
 }
 
+/// More time passes after the end of the client than is given to the rest of an output.
 #[tokio::test]
 async fn unterminated_result_survives_slow_init_recording() {
     let mut f = Fixture::new("success");
-    f.spec.limits.timeout = Duration::from_millis(3500);
-    f.observer.init_delay = Some(Duration::from_millis(2150));
-    let outcome = f.run(false).await;
+    let door = f.door();
+    let launch = f.start(false).await.unwrap();
+    within(f.observer.init.notified()).await;
+    dead(launch.pid).await;
+    pass(Duration::from_secs(3)).await;
+    door.notify_one();
+    let outcome = finish(launch).await;
     assert_eq!(outcome.kind, Kind::Finished);
     assert!(outcome.result_excerpt.as_deref() == Some("fixture result"));
+}
+
+/// A descendant that left the group of the client goes on writing after it. Each line that is told takes six seconds, and
+/// the next part is there by then: two seconds are given to each part, and ten to all of them.
+#[tokio::test]
+async fn the_rest_of_an_output_is_awaited_for_a_while() {
+    struct Slow {
+        home: PathBuf,
+        lines: Vec<String>,
+    }
+    impl common::Lines for Slow {
+        async fn line(&mut self, text: &str) {
+            self.lines.push(text.to_owned());
+            pass(Duration::from_secs(6)).await;
+            let told = self.lines.len();
+            fs::write(self.home.join(format!("told-{told}")), "").unwrap();
+            written(&self.home.join(format!("written-{}", told + 1))).await;
+        }
+    }
+
+    let f = Fixture::new("success");
+    let mut command = common::command(&f.env, false).unwrap();
+    command.program = Environment::of_this_process().find("bash").unwrap();
+    let descendant = r#"set -m
+        (
+            n=1
+            while printf '%s\nrest of ' "$n" && echo yes > "$HOME/written-$n"; do
+                until [ -e "$HOME/told-$n" ]; do [ -d "$HOME" ] || exit; sleep 0.01; done
+                n=$((n + 1))
+            done
+        ) 2> /dev/null &"#;
+    command.arguments = vec!["-c".into(), descendant.into()];
+    let process = common::Process::start(&command).unwrap();
+    written(&f.home.join("written-1")).await;
+    dead(process.pid).await;
+    let mut slow = Slow {
+        home: f.home.clone(),
+        lines: Vec::new(),
+    };
+    let end = within(process.run("", f.spec.limits, &f.stop, &mut slow, &f.observer)).await;
+    assert_eq!(slow.lines, ["1", "rest of 2", "rest of "]);
+    assert_eq!(end.exit_code, Some(0));
+    assert!(end.stop.is_none());
 }
 
 #[tokio::test]
 async fn stop_after_exit_before_reaping_preserves_the_unterminated_result_and_ends_the_descendant() {
-    use rustix::process::{WaitId, WaitIdOptions, waitid};
     let mut f = Fixture::new("descendant");
-    f.observer.init_delay = Some(LIMIT);
-    f.spec.limits.timeout = LIMIT;
+    // Nobody opens it: the stop ends the wait for the record.
+    f.door();
     let launch = f.start(false).await.unwrap();
-    timeout(SHORT, f.observer.init.notified()).await.unwrap();
-    let pid = Pid::from_raw(i32::try_from(launch.pid).unwrap()).unwrap();
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    timeout(SHORT, async {
-        while waitid(WaitId::Pid(pid), options).unwrap().is_none() {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    within(f.observer.init.notified()).await;
+    dead(launch.pid).await;
     launch.terminate();
     let outcome = finish(launch).await;
     assert_eq!(outcome.kind, Kind::Finished);
     assert!(outcome.result_excerpt.as_deref() == Some("fixture result"));
-    gone(fs::read_to_string(f.home.join("pid")).unwrap().parse().unwrap()).await;
+    gone(f.pid("pid").await).await;
 }
 
 #[tokio::test]
@@ -873,7 +1077,7 @@ async fn a_live_codex_without_an_argv_marker_cannot_be_declared_absent() {
     use ai_usage_domain::executor::ExecutorHarness;
     let f = Fixture::new("wait");
     let launch = f.start(true).await.unwrap();
-    timeout(SHORT, f.observer.turn.notified()).await.unwrap();
+    within(f.observer.turn.notified()).await;
     assert_eq!(
         find_processes(ExecutorHarness::Codex, MARKER, &f.env).await,
         ProcessScan::Unavailable {
@@ -900,14 +1104,12 @@ async fn an_absolute_missing_claude_is_a_version_probe_failure() {
 #[tokio::test]
 async fn env_shebang_never_finds_an_interpreter_in_the_checkout() {
     let mut f = Fixture::new("success");
-    executable(&f.home.join("client"), "#!/usr/bin/env node\n");
-    executable(&f.repo().join("node"), "#!/bin/sh\ntouch \"$HOME/invoked\"\nexit 1\n");
-    // Discard the script argument supplied by env to the synthetic interpreter.
-    let script = include_str!("../../tests/golden/review-client.sh");
-    executable(
-        &f.home.join("node"),
-        &script.replacen("#!/bin/sh", "#!/bin/sh\nshift", 1),
-    );
+    let client = f.home.join("client");
+    fs::remove_file(&client).unwrap();
+    symlink(format!("{CLIENTS}/of-node"), client).unwrap();
+    script(&f.repo().join("node"), "touch \"$HOME/invoked\"\nexit 1\n");
+    // The synthetic interpreter is given the client first, by env.
+    script(&f.home.join("node"), &format!("shift\n. '{CLIENTS}/reviewer'\n"));
     f.env = f.env.with("PATH", format!(".::bin:{}:/usr/bin:/bin", f.home.display()));
     assert_eq!(f.run(false).await.kind, Kind::Finished);
     assert!(!f.home.join("invoked").exists());
@@ -943,7 +1145,7 @@ async fn synthetic_scopes_and_refusals_match_typescript() {
 async fn status_uses_clean_filters_and_refuses_a_failed_required_filter() {
     let f = Fixture::new("success");
     let filter = f.home.join("clean");
-    executable(&filter, "#!/bin/sh\nsed 's/six/two/'\n");
+    script(&filter, "sed 's/six/two/'\n");
     let path = f.repo().join(".git/config");
     let config = fs::read_to_string(&path).unwrap();
     fs::write(
@@ -957,7 +1159,7 @@ async fn status_uses_clean_filters_and_refuses_a_failed_required_filter() {
     fs::write(f.repo().join(".gitattributes"), "*.txt filter=fixture\n").unwrap();
     fs::write(f.repo().join("a.txt"), "one\nsix\n").unwrap();
     assert!(!f.prepare().await.unwrap().scope.working_tree_dirty);
-    executable(&filter, "#!/bin/sh\necho 'private response' >&2\nexit 1\n");
+    script(&filter, "echo 'private response' >&2\nexit 1\n");
     assert_eq!(
         f.prepare().await.err().unwrap().to_string(),
         "git status failed; whether the working tree matches the commit is unknown"
@@ -965,33 +1167,11 @@ async fn status_uses_clean_filters_and_refuses_a_failed_required_filter() {
 }
 
 #[tokio::test]
-async fn range_refusals_distinguish_ancestry_empty_and_killed_git() {
+async fn a_range_is_not_checked_by_a_git_that_was_killed() {
     let mut f = Fixture::new("success");
-    let head = GOLDEN["head"].as_str().unwrap();
-    let base = GOLDEN["base"].as_str().unwrap();
-    for (name, reason) in [
-        ("HEAD~1", format!("main ({head}) is not an ancestor of HEAD~1 ({base})")),
-        (
-            "HEAD",
-            format!("main and HEAD resolve to the same commit {head}; the range is empty"),
-        ),
-    ] {
-        let error = freeze(
-            f.repo(),
-            Revision::Range {
-                base: "main",
-                head: name,
-            },
-            &f.env,
-        )
-        .await
-        .err()
-        .unwrap();
-        assert_eq!(error.to_string(), reason);
-    }
-    executable(
+    script(
         &f.home.join("git"),
-        "#!/bin/sh\nfor arg; do if [ \"$arg\" = merge-base ]; then kill -KILL $$; fi; done\nexec /usr/bin/git \"$@\"\n",
+        "for arg; do if [ \"$arg\" = merge-base ]; then kill -KILL $$; fi; done\nexec /usr/bin/git \"$@\"\n",
     );
     f.env = f.env.with("PATH", format!("{}:/usr/bin:/bin", f.home.display()));
     let error = freeze(
@@ -1015,7 +1195,7 @@ async fn range_refusals_distinguish_ancestry_empty_and_killed_git() {
 async fn git_that_cannot_start_is_unavailable() {
     let f = Fixture::new("success");
     let program = f.home.join("git");
-    executable(&program, "#!/bin/sh\nexit 0\n");
+    script(&program, "exit 0\n");
     let env = f.env.clone().with("PATH", &f.home);
     // A regular file as cwd makes spawn fail with ENOTDIR even on systems that
     // transparently retry an unrecognized executable with /bin/sh.

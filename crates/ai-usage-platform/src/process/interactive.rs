@@ -106,18 +106,12 @@ impl InteractiveProcess {
         self.received.rest()
     }
 
-    /// Writes a part of what is to be sent or reads a part of what there is, whichever can be done first. `false` when the
-    /// output is closed.
+    /// Reads a part of what there is, or writes a part of what is to be sent. `false` when the output is closed.
+    ///
+    /// What there is to read goes first, so of a program that ended one learns that, not that it takes no more questions.
     async fn exchange(&mut self) -> Result<bool, ProcessError> {
         tokio::select! {
-            written = write_some(&mut self.input, &self.to_send), if !self.to_send.is_empty() => {
-                let Ok(written) = written else {
-                    self.hang_up();
-                    return Err(ProcessError::Closed);
-                };
-                self.to_send.drain(..written);
-                self.sent += written;
-            }
+            biased;
             read = self.output.read(&mut self.chunk) => {
                 // An output that cannot be read has nothing more to give either.
                 let chunk = self.chunk.get(..read.unwrap_or(0)).unwrap_or_default();
@@ -132,6 +126,14 @@ impl InteractiveProcess {
                 };
                 self.output_left = output_left;
                 self.received.push(chunk);
+            }
+            written = write_some(&mut self.input, &self.to_send), if !self.to_send.is_empty() => {
+                let Ok(written) = written else {
+                    self.hang_up();
+                    return Err(ProcessError::Closed);
+                };
+                self.to_send.drain(..written);
+                self.sent += written;
             }
         }
         Ok(true)

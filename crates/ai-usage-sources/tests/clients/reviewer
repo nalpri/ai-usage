@@ -1,13 +1,27 @@
 #!/bin/sh
-# Fixed protocol sequence for a synthetic Claude print client or Codex app-server.
+# Stands for the print client of Claude or the app-server of Codex, with one fixed sequence of the protocol. It does what
+# the test wrote in the `mode` of its home. One that has to stay outlives the patience of the tests.
 set -e
 mode=$(cat "$HOME/mode")
+stay() {
+  exec sleep 120
+}
+# Returns once the test made `go`, or took the home away.
+wait_for_go() {
+  until [ -e "$HOME/go" ]; do
+    [ -d "$HOME" ] || exit 0
+    sleep 0.01
+  done
+}
 case "$1" in
   --version)
-    if [ "$mode" = config-race ]; then
-      mkdir -p "$HOME/repo/.codex"
-      : > "$HOME/repo/.codex/config.toml"
-    fi
+    case "$mode" in
+      config-race)
+        mkdir -p "$HOME/repo/.codex"
+        : > "$HOME/repo/.codex/config.toml" ;;
+      version) echo 'an unknown build'; exit 0 ;;
+      killed) kill -KILL $$ ;;
+    esac
     if [ -n "$CODEX_HOME" ]; then echo 'codex-cli 0.163.0'; else echo '2.1.306 (Claude Code)'; fi
     exit 0 ;;
   --help)
@@ -18,39 +32,39 @@ esac
 printf %s "$$" > "$HOME/leader"
 pwd -P > "$HOME/directory"
 printf '%s\n' "$@" > "$HOME/args"
-# Ignore shell bookkeeping only.
-/usr/bin/env | grep -Ev '^(_|PWD|OLDPWD|SHLVL)=' > "$HOME/environment"
+# Without what a shell adds, and sorted: each shell hands its variables on in an order of its own.
+/usr/bin/env | grep -Ev '^(_|PWD|OLDPWD|SHLVL)=' | LC_ALL=C sort > "$HOME/environment"
 
 stall() {
   case "$mode" in
     overflow) while :; do printf '%08192d\n' 1; done ;;
     line) while :; do printf '%08192d' 1; done ;;
-    closed) exec 1>&-; exec sleep 20 ;;
+    closed) exec 1>&-; stay ;;
     dead) exit 7 ;;
-    hang) trap '' TERM; exec sleep 20 ;;
+    hang) trap '' TERM; stay ;;
   esac
 }
 descendant() {
   if [ "$mode" = descendant ]; then
-    (trap '' TERM; exec sleep 20) &
+    (trap '' TERM; stay) &
     printf %s "$!" > "$HOME/pid"
   fi
 }
 if [ -z "$CODEX_HOME" ]; then
   cat > "$HOME/input"
+  if [ "$mode" = heartbeat ]; then wait_for_go; fi
   echo '{"type":"system","subtype":"init","session_id":"native-session"}'
   echo 'private response' >&2
   stall
   descendant
-  if [ "$mode" = heartbeat ]; then sleep 0.15; fi
   error=false subtype=success result='fixture\u0001 result'
   if [ "$mode" = error ]; then error=true subtype=error_future; fi
   if [ "$mode" = long ]; then result=$(printf '%05000d' 1); fi
   printf '{"type":"result","is_error":%s,"subtype":"%s","duration_ms":19,"num_turns":2,"result":"%s"}' "$error" "$subtype" "$result"
   if [ "$mode" = reported ]; then
     echo
-    : > "$HOME/reported"
-    exec sleep 20
+    echo yes > "$HOME/reported"
+    stay
   fi
   exit 0
 fi
@@ -68,7 +82,7 @@ read_request() {
 while read_request; do
   case "$line" in
     *'"method":"initialize"'*)
-      if [ "$mode" = startup ]; then exec sleep 20; fi
+      if [ "$mode" = startup ]; then stay; fi
       echo '{"id":1,"result":{}}' ;;
     *'"method":"account/read"'*)
       kind=chatgpt
@@ -80,20 +94,30 @@ while read_request; do
         exhausted) used=100 ;;
         credits) credits=true ;;
         identity) account=different ;;
-        crossed) reset=$(cat "$HOME/reset") ;;
+        crossed)
+          reset=$(($(date +%s) + 4))
+          printf %s "$reset" > "$HOME/reset" ;;
         included) allowed=false ;;
         alias) alias='""' ;;
       esac
       printf '{"id":3,"result":{"accountId":"%s","ordinaryUsageAllowed":%s,"rateLimitsByLimitId":null,"rateLimits":{"normalModelSlug":%s,"limitId":"codex","spendControlReached":false,"rateLimitReachedType":null,"primary":{"usedPercent":%s,"windowDurationMins":60,"resetsAt":%s},"secondary":null,"credits":{"hasCredits":%s,"unlimited":false}}}}\n' "$account" "$allowed" "$alias" "$used" "$reset" "$credits" ;;
     *'"method":"config/read"'*)
-      hooks=false search=disabled docs=0 provider=openai
+      hooks=false search=disabled docs=0 provider=openai servers='"fixture":{}'
       case "$mode" in
         hooks) hooks=true ;;
         search) search=live ;;
         docs) docs=4096 ;;
         provider) provider=other ;;
+        config) echo '{"id":4,"result":{"config":null}}'; continue ;;
+        mcp-name) servers='"a b":{}' ;;
+        many-mcp)
+          count=0
+          while [ "$count" -lt 64 ]; do
+            count=$((count + 1))
+            servers="$servers,\"server$count\":{}"
+          done ;;
       esac
-      printf '{"id":4,"result":{"config":{"features":{"apps":false,"plugins":false,"hooks":%s,"multi_agent":false,"shell_tool":false,"browser_use":false,"computer_use":false,"image_generation":false,"goals":false,"memories":false},"model_provider":"%s","web_search":"%s","project_doc_max_bytes":%s,"mcp_servers":{"fixture":{}}}}}\n' "$hooks" "$provider" "$search" "$docs" ;;
+      printf '{"id":4,"result":{"config":{"features":{"apps":false,"plugins":false,"hooks":%s,"multi_agent":false,"shell_tool":false,"browser_use":false,"computer_use":false,"image_generation":false,"goals":false,"memories":false},"model_provider":"%s","web_search":"%s","project_doc_max_bytes":%s,"mcp_servers":{%s}}}}\n' "$hooks" "$provider" "$search" "$docs" "$servers" ;;
     *'"method":"thread/start"'*)
       model=fixture-model provider=openai approval=never sandbox=readOnly network=false effort=high
       case "$mode" in
@@ -103,18 +127,20 @@ while read_request; do
         sandbox) sandbox=workspaceWrite ;;
         network) network=true ;;
         effort) effort=low ;;
+        thread) echo '{"id":5,"result":{"thread":{}}}'; continue ;;
       esac
       printf '{"id":5,"result":{"thread":{"id":"native-thread"},"model":"%s","modelProvider":"%s","approvalPolicy":"%s","sandbox":{"type":"%s","networkAccess":%s},"reasoningEffort":"%s"}}\n' "$model" "$provider" "$approval" "$sandbox" "$network" "$effort" ;;
     *'"method":"mcpServerStatus/list"'*)
       data='[]'
       if [ "$mode" = mcp ]; then data='[{}]'; fi
-      printf '{"id":6,"result":{"data":%s,"nextCursor":null}}\n' "$data" ;;
+      printf '{"id":6,"result":{"data":%s,"nextCursor":null}}\n' "$data"
+      if [ "$mode" = gone ]; then exit 0; fi ;;
     *'"method":"turn/start"'*)
       stall
       case "$mode" in
         invalid) echo '{"id":7,"result":{}}'; continue ;;
         refused) echo '{"id":7,"error":{"message":"private response"}}'; continue ;;
-        early) sleep 0.07 ;;
+        early) wait_for_go ;;
       esac
       echo '{"id":7,"result":{"turn":{"id":"native-turn"}}}'
       notify item/agentMessage/delta '"delta":"partial"'
