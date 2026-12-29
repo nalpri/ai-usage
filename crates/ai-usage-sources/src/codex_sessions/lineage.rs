@@ -111,7 +111,7 @@ enum Root<'session> {
 }
 
 /// The file whose counters went further is the more complete one, and the later one if they are equal.
-fn is_better(reading: &Reading, other: &Reading) -> bool {
+pub(super) fn is_better(reading: &Reading, other: &Reading) -> bool {
     let by_name = || utf16_order(stem_of_path(&reading.path), stem_of_path(&other.path));
     let order = (reading.session.largest_total.cmp(&other.session.largest_total))
         .then_with(by_name)

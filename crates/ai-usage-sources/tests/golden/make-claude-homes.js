@@ -129,7 +129,7 @@ const changeOf = (files, modified) => {
   ]);
 };
 
-const homeOf = () => {
+export const homeOf = () => {
   const { ids, files } = transcriptsOf();
   const modified = () => 1_790_000_000 + below(40);
   const first = [...files, ...checkoutsOf(), ...settingsOf()].map((change) => ({
@@ -155,7 +155,10 @@ const homeOf = () => {
   };
 };
 
-const apply = (home, { path: name, text, size = 0, modified, mode, link, isGone = false, isDirectory = false }) => {
+export const apply = (
+  home,
+  { path: name, text, size = 0, modified, mode, link, isGone = false, isDirectory = false },
+) => {
   const target = path.join(home, name);
   const written = (value) => value.replaceAll('{home}', home);
   // Written again and not written to, for it may be closed.
@@ -169,7 +172,9 @@ const apply = (home, { path: name, text, size = 0, modified, mode, link, isGone 
   }
   if (text !== undefined) {
     writeFileSync(target, written(text).padStart(size));
-    utimesSync(target, modified, modified);
+    if (import.meta.main) {
+      utimesSync(target, modified, modified);
+    }
     chmodSync(target, mode ?? 0o600);
   }
 };
@@ -228,30 +233,32 @@ const collect = async (home, budget) => {
   };
 };
 
-const temporary = mkdtempSync(path.join(tmpdir(), 'claude-golden-'));
-const homes = [];
-let sessions = 0;
-try {
-  const fixed = fixedHomes();
-  for (let index = 0; index < fixed.length + Number(count); index += 1) {
-    const { budget, passes } = fixed[index] ?? homeOf();
-    // Its name is the one of a project too.
-    const home = path.join(temporary, 'home');
-    mkdirSync(home);
-    const collected = [];
-    for (const { changes } of passes) {
-      for (const one of changes) {
-        apply(home, one);
+if (import.meta.main) {
+  const temporary = mkdtempSync(path.join(tmpdir(), 'claude-golden-'));
+  const homes = [];
+  let sessions = 0;
+  try {
+    const fixed = fixedHomes();
+    for (let index = 0; index < fixed.length + Number(count); index += 1) {
+      const { budget, passes } = fixed[index] ?? homeOf();
+      // Its name is the one of a project too.
+      const home = path.join(temporary, 'home');
+      mkdirSync(home);
+      const collected = [];
+      for (const { changes } of passes) {
+        for (const one of changes) {
+          apply(home, one);
+        }
+        const found = await collect(home, budget);
+        sessions += found.rows?.length ?? 0;
+        collected.push({ changes, ...found });
       }
-      const found = await collect(home, budget);
-      sessions += found.rows?.length ?? 0;
-      collected.push({ changes, ...found });
+      rmSync(home, { recursive: true });
+      homes.push({ budget, passes: collected });
     }
-    rmSync(home, { recursive: true });
-    homes.push({ budget, passes: collected });
+  } finally {
+    rmSync(temporary, { recursive: true });
   }
-} finally {
-  rmSync(temporary, { recursive: true });
+  await Bun.write(file, `[\n${homes.map((home) => JSON.stringify(home)).join(',\n')}\n]\n`);
+  process.stdout.write(`seed ${seed}: ${homes.length} homes, ${sessions} rows\n`);
 }
-await Bun.write(file, `[\n${homes.map((home) => JSON.stringify(home)).join(',\n')}\n]\n`);
-process.stdout.write(`seed ${seed}: ${homes.length} homes, ${sessions} rows\n`);

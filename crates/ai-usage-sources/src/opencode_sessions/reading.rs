@@ -87,7 +87,7 @@ pub(super) struct Records {
 
 /// The messages that were read. One that an earlier layout has is a copy in a later one.
 #[derive(Default)]
-struct MessageIds {
+pub(super) struct MessageIds {
     of_earlier_layouts: HashSet<String>,
     /// Only kept when another layout comes after this one.
     of_this_layout: Option<HashSet<String>>,
@@ -96,14 +96,14 @@ struct MessageIds {
 }
 
 impl MessageIds {
-    fn begin_layout(&mut self, is_last: bool) {
+    pub(super) fn begin_layout(&mut self, is_last: bool) {
         self.of_earlier_layouts
             .extend(self.of_this_layout.take().into_iter().flatten());
         self.of_this_layout = (!is_last).then(HashSet::new);
     }
 
     /// Whether a record belongs to a message that no earlier layout has. One without an id cannot be told, and counts.
-    fn claim(&mut self, id: Option<&str>) -> bool {
+    pub(super) fn claim(&mut self, id: Option<&str>) -> bool {
         let Some(id) = id else {
             return true;
         };

@@ -1,0 +1,11 @@
+[
+  [
+    "SEARCH skill_observations USING INDEX idx_skill_observations_machine (machine_id=?)"
+  ],
+  [
+    "SEARCH skill_observations USING INDEX idx_skill_observations_machine (machine_id=?)"
+  ],
+  [
+    "SEARCH skill_observation_collection_state USING PRIMARY KEY (machine_id=? AND harness_key=?)"
+  ]
+]

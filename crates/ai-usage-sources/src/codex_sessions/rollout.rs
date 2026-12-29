@@ -20,6 +20,7 @@ use self::tokens::{Counter, Pending, PendingResponse};
 use super::fields::{instant, is, is_name, is_number, is_object, object, text};
 use super::origin::{Subagent, reviewed_session};
 use super::session::{CodexSession, Phase, SubagentKind, UNNAMED_MODEL};
+use super::session_analysis::codex::Capture;
 use super::skills::SkillReader;
 use super::work::WorkObserver;
 use crate::session_label::{derived_label, is_usable};
@@ -32,6 +33,7 @@ pub(super) const MAX_UNKNOWN_TYPES: usize = 8;
 pub(super) struct RolloutReader<'zone> {
     /// Of the dates without an offset.
     zone: &'zone TimeZone,
+    pub(super) detail: Option<&'zone mut Capture>,
     session: CodexSession,
     work: WorkObserver,
     skills: SkillReader,
@@ -40,6 +42,7 @@ pub(super) struct RolloutReader<'zone> {
     current: Effort,
     tasks: OpenTasks,
     intervals: Vec<Interval>,
+    pub(super) activity: Option<&'zone mut dyn FnMut(i64, i64)>,
     /// From the start of the first task that did something to the end of the last one.
     task_start: Option<Instant>,
     task_end: Option<Instant>,
@@ -93,6 +96,7 @@ impl<'zone> RolloutReader<'zone> {
     pub(super) fn new(zone: &'zone TimeZone) -> Self {
         Self {
             zone,
+            detail: None,
             session: CodexSession {
                 model: UNNAMED_MODEL.to_owned(),
                 ..CodexSession::default()
@@ -106,6 +110,7 @@ impl<'zone> RolloutReader<'zone> {
             },
             tasks: OpenTasks::default(),
             intervals: Vec::new(),
+            activity: None,
             task_start: None,
             task_end: None,
             child: None,
@@ -163,7 +168,9 @@ impl<'zone> RolloutReader<'zone> {
         for mut task in std::mem::take(&mut self.tasks).into_unfinished() {
             self.session.is_partial = true;
             self.settle_title(&mut task);
-            self.intervals.push(Interval {
+            let seen = task.seen;
+            self.finish_turn(&mut task, seen, true);
+            self.interval(Interval {
                 start: task.start,
                 end: task.seen,
             });
@@ -178,6 +185,14 @@ impl<'zone> RolloutReader<'zone> {
         session.work = self.work.finish();
         session.skills = self.skills.finish(session.id.as_deref(), session.directory.as_deref());
         session
+    }
+
+    fn interval(&mut self, span: Interval) {
+        if let Some(visit) = &mut self.activity {
+            visit(span.start.ms(), span.end.ms());
+        } else {
+            self.intervals.push(span);
+        }
     }
 
     fn count_unknown(&mut self, name: Option<&str>) {
@@ -325,6 +340,9 @@ impl<'zone> RolloutReader<'zone> {
             && task.has_context
         {
             task.seen = task.seen.max(at);
+            if let Some(detail) = &mut task.detail {
+                detail.tools += 1;
+            }
             self.session.tools += 1;
         }
     }
@@ -357,10 +375,18 @@ impl<'zone> RolloutReader<'zone> {
             self.session.reviewed = reviewed_session(written).map(str::to_owned);
         }
         let has_title = self.session.title.is_some();
-        let Some(task) = self.task_of(payload).filter(|task| task.has_context) else {
+        let Some(task) = self
+            .tasks
+            .position(turn_of(payload))
+            .and_then(|i| self.tasks.get_mut(i))
+            .filter(|task| task.has_context)
+        else {
             return;
         };
         task.seen = task.seen.max(at);
+        if let (Some(capture), Some(turn)) = (&mut self.detail, &mut task.detail) {
+            capture.request(turn, written, at, is_event, task.has_request_event);
+        }
         let title = || {
             Some(written)
                 .filter(|written| !has_title && is_usable(written))
@@ -373,6 +399,19 @@ impl<'zone> RolloutReader<'zone> {
             self.session.title = self.session.title.take().or(title);
         } else if !task.has_request_event {
             task.title = title();
+        }
+    }
+
+    fn finish_turn(&mut self, task: &mut Task, end: Instant, open: bool) {
+        if let (Some(capture), Some(turn)) = (&mut self.detail, task.detail.take()) {
+            capture.finish(
+                turn,
+                task.start,
+                end,
+                &task.effort.model,
+                task.effort.effort.as_deref(),
+                open,
+            );
         }
     }
 

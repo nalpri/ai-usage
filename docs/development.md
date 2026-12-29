@@ -389,6 +389,14 @@ cargo test -p ai-usage-sources --test claude_sessions -- --include-ignored
 The engine keeps what it read of each transcript, with its price. After a change of what is read, or of the prices in
 `ai-usage-domain`, raise `CACHE_VERSION` in `claude_sessions.rs`. A test fails until that is done for the prices.
 
+The course of one Session is read from the same homes. `session_analysis` compares it for Claude Code, Codex and
+OpenCode, with `SEED` and `HOMES`. The first command keeps the answers to the homes that each show a rule or a bound:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/keep-session-analysis.js
+cargo test -p ai-usage-sources --test session_analysis -- --include-ignored
+```
+
 The registry of Claude Desktop is compared from its files to the rows of the store, over several looks at each.
 `SEED` and `REGISTRIES` choose the random ones. A case for a rule belongs in `desktop-registry-cases.js`:
 
@@ -406,7 +414,17 @@ bun crates/ai-usage-store-writer/tests/golden/make-skills.js
 cargo test -p ai-usage-store-writer --lib skills -- --include-ignored
 ```
 
-So is what it keeps of the questions that the Sessions of Codex asked (`packages/usage-store/src/codex-work-store.ts`):
+What is said of them in the end is compared too, up to whether a Skill was ever used
+(`packages/report-data/src/skill-observation-read.ts` and `apps/web/src/server/skill-observation-join.ts`). `SEED` and
+`HOMES` choose other stores and other Skills on the disk:
+
+```sh
+bun crates/ai-usage-reports/tests/golden/make-skills.js
+cargo test -p ai-usage-reports --test skills -- --include-ignored
+```
+
+So is what the store keeps of the questions that the Sessions of Codex asked
+(`packages/usage-store/src/codex-work-store.ts`):
 
 ```sh
 bun crates/ai-usage-store-writer/tests/golden/make-codex-work.js

@@ -82,9 +82,15 @@ impl Reading {
 
     /// The most complete one comes first. The path decides between equal ones, so that it is always the same.
     fn completeness(&self, other: &Self, order: &TextOrder) -> Ordering {
+        self.compare(other, order, Session::tokens_of_row)
+    }
+
+    /// The local reader ranks copies before row normalization. Answers that overflow the aggregate
+    /// are still in the row's segments, but absent from the transcript counter.
+    pub(super) fn compare(&self, other: &Self, order: &TextOrder, tokens: fn(&Session) -> u64) -> Ordering {
         let known = |reading: &Self| {
             let session = reading.session();
-            Reverse(session.map(|session| (session.tokens_of_row(), session.end)))
+            Reverse(session.map(|session| (tokens(session), session.end)))
         };
         known(self)
             .cmp(&known(other))
