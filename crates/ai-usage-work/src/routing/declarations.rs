@@ -69,7 +69,8 @@ impl Declaration {
     /// The entries of `routing.executors`, and what is wrong with the others.
     pub fn read_all(entries: &[Value], here: Here<'_>) -> (Vec<Self>, Vec<Issue>) {
         let mut issues = Issues::default();
-        if entries.iter().any(has_lost_text) {
+        // Those that are too many are left out anyway, whatever they say.
+        if entries.iter().take(MAX_ENTRIES).any(has_lost_text) {
             issues.add("routing.executors", LOST_TEXT);
             return (Vec::new(), issues.into_vec());
         }

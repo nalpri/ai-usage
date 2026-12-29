@@ -304,6 +304,13 @@ fn settings_with_a_name_that_was_cut_allow_no_account() {
         let other = from_str(&own.replace("\"work\"", &format!("\"work{half}\""))).unwrap();
         let (declarations, issues) = declared(&[question["declarations"][0].clone(), other]);
         assert_eq!((declarations.len(), issues.len()), (0, 1), "{half}");
+        // One beyond the last that is read changes nothing for those before it.
+        let mut many: Vec<Value> = (0..64)
+            .map(|number| from_str(&own.replace("\"work\"", &format!("\"work-{number}\""))).unwrap())
+            .collect();
+        many.push(from_str(&own.replace("\"work\"", &format!("\"work{half}\""))).unwrap());
+        let (declarations, issues) = declared(&many);
+        assert_eq!((declarations.len(), issues.len()), (64, 1), "{half}");
         // Two checkouts may have this name.
         let one = from_str(&format!(r#"{{"checkoutPath":"/one{half}"}}"#)).unwrap();
         let (targets, issues) = ReviewTarget::read_all(&[one, json!({ "checkoutPath": "/two" })]);
