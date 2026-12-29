@@ -241,8 +241,8 @@ impl Lines<'_> {
 /// What JavaScript makes of a text that is no whole date. The last one of a file may be cut, and in a line that was cut a
 /// count, a cost or a model may stand in its place. A year or a month is in UTC. In another text the numbers are a day of
 /// `zone`: its month, day and year, or its year first when the first one is no day. What is missing is a one, which for the
-/// year is 2001. Words may only stand before the numbers. JavaScript also reads times, offsets, names of months, years with
-/// a sign and comments in parentheses there. This takes a text with one of them for no date.
+/// year is 2001. Words may only stand before the numbers. In such a text JavaScript also reads times, offsets, names of
+/// months, years before the first one and comments in parentheses. Here it is no date when it has one of them.
 fn loose_date(text: &str, zone: &TimeZone) -> Option<i64> {
     static NUMBERS: LazyLock<Regex> = LazyLock::new(|| {
         // What may follow a number. Any character from `A` on is one of a word.
@@ -251,14 +251,14 @@ fn loose_date(text: &str, zone: &TimeZone) -> Option<i64> {
             r"^(?:[^(\d]*[^(\dA-\u{{10ffff}}])?(\d+){marks}(?:(\d+){marks}(?:(\d+){marks})?)?$"
         ))
     });
-    static YEAR_OR_MONTH: LazyLock<Regex> = LazyLock::new(|| {
-        pattern(r"(?i)^[+-]\d{6}(?:[^\d]|$)|(?:^|[^a-z])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)")
+    static EARLY_YEAR_OR_MONTH: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?i)^-\d{6}(?:[^\d]|$)|(?:^|[^a-z])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)")
     });
     let whole = |rest| instant_ms(&format!("{text}{rest}"));
     if let Some(at) = whole("-01-01").or_else(|| whole("-01")) {
         return Some(at);
     }
-    if YEAR_OR_MONTH.is_match(text) {
+    if EARLY_YEAR_OR_MONTH.is_match(text) {
         return None;
     }
     let found = NUMBERS.captures(text)?;
