@@ -275,57 +275,137 @@ fn a_choice_begins_for_its_own_request_and_in_its_time() {
     );
 }
 
-/// Half of a character reads as U+FFFD. Where that is in a name, nobody knows which account is meant, or forbidden.
-#[test]
-fn settings_with_a_name_that_was_cut_allow_no_account() {
-    let mut question = sound("qualification");
-    assert!(!qualify(&question).admissible_route_ids.is_empty());
-    let route = r#"{"accountScope":"work","context":"professional","harness":"claude-code"}"#;
+/// Half of a character reads as U+FFFD, and so does the one that the TypeScript application tells apart from it.
+const CUT: [&str; 4] = [r"\ud800", r"\udc00x", r"\ufffd", "\u{fffd}"];
+const ROUTE: &str = r#"{"accountScope":"work","context":"professional","harness":"claude-code"}"#;
+
+fn settings_of(section: &str) -> (Settings, Vec<Issue>) {
     let zone = TimeZone::get("Europe/Paris").unwrap();
     let here = Here {
         machine: Some(MACHINE),
         zone: &zone,
     };
-    let own = question["declarations"][0].to_string();
-    for half in [r"\ud800", r"\udc00x", r"\ufffd", "\u{fffd}"] {
-        let named = route.replace("work", &format!("work{half}"));
+    Settings::read(Some(&from_str(section).unwrap()), here)
+}
+
+/// The account of the first declaration, with these texts in place of its name.
+fn accounts_like(declaration: &Value, names: impl IntoIterator<Item = String>) -> Vec<Value> {
+    let own = declaration.to_string();
+    let like = |name: String| from_str(&own.replace("\"work\"", &format!("\"{name}\""))).unwrap();
+    names.into_iter().map(like).collect()
+}
+
+/// Nobody knows which account a cut name means, or forbids.
+#[test]
+fn settings_with_a_name_that_was_cut_allow_no_account() {
+    let mut question = sound("qualification");
+    assert!(!qualify(&question).admissible_route_ids.is_empty());
+    for cut in CUT {
+        let named = ROUTE.replace("work", &format!("work{cut}"));
+        let forbids = format!(r#"{{"id":"no","effect":"forbid","routes":{{"accountScopes":["work{cut}"]}}}}"#);
+        let model = format!(
+            r#"{{"id":"one","nativeId":"one{cut}","provider":"anthropic","declaredAt":"2026-10-01T00:00:00Z"}}"#
+        );
         for section in [
             format!(r#"{{"routes":[{named}]}}"#),
-            // The rule alone would be left out, and the account allowed that it forbids.
-            format!(r#"{{"routes":[{route}],"rules":[{{"id":"no{half}","effect":"deny"}}]}}"#),
-            format!(r#"{{"routes":[{route}],"preferences":{{"models{half}":[]}}}}"#),
+            format!(r#"{{"routes":[{ROUTE}],"rules":[{forbids}]}}"#),
+            format!(r#"{{"routes":[{ROUTE}],"models":[{model}]}}"#),
+            format!(r#"{{"routes":[{ROUTE}],"preferences":{{"models":["one{cut}"]}}}}"#),
         ] {
-            let section = from_str(&section).unwrap();
-            let (settings, issues) = Settings::read(Some(&section), here);
+            // With another text in its place it is read.
+            let (settings, issues) = settings_of(&section.replace(cut, "x"));
+            assert_eq!((settings.routes.len(), issues.len()), (1, 0), "{section}");
+            let (settings, issues) = settings_of(&section);
             assert_eq!(settings, Settings::default(), "{section}");
             assert_eq!(issues.len(), 1, "{section}");
         }
         // With one of two accounts left out the limits would be taken for those of the other.
-        let other = from_str(&own.replace("\"work\"", &format!("\"work{half}\""))).unwrap();
-        let (declarations, issues) = declared(&[question["declarations"][0].clone(), other]);
-        assert_eq!((declarations.len(), issues.len()), (0, 1), "{half}");
-        // One beyond the last that is read changes nothing for those before it.
-        let mut many: Vec<Value> = (0..64)
-            .map(|number| from_str(&own.replace("\"work\"", &format!("\"work-{number}\""))).unwrap())
-            .collect();
-        many.push(from_str(&own.replace("\"work\"", &format!("\"work{half}\""))).unwrap());
-        let (declarations, issues) = declared(&many);
-        assert_eq!((declarations.len(), issues.len()), (64, 1), "{half}");
+        let two = accounts_like(&question["declarations"][0], ["work".to_owned(), format!("work{cut}")]);
+        let (declarations, issues) = declared(&two);
+        assert_eq!((declarations.len(), issues.len()), (0, 1), "{cut}");
         // Two checkouts may have this name.
-        let one = from_str(&format!(r#"{{"checkoutPath":"/one{half}"}}"#)).unwrap();
+        let one = from_str(&format!(r#"{{"checkoutPath":"/one{cut}"}}"#)).unwrap();
         let (targets, issues) = ReviewTarget::read_all(&[one, json!({ "checkoutPath": "/two" })]);
-        assert_eq!((targets.len(), issues.len()), (1, 1), "{half}");
-        // Its label is only shown.
-        let shown = from_str(&format!(r#"{{"checkoutPath":"/one","label":"The {half} shop"}}"#)).unwrap();
-        let (targets, issues) = ReviewTarget::read_all(&[shown]);
-        assert_eq!((targets.len(), issues.len()), (1, 0), "{half}");
-        assert!(
-            targets[0].admits("/one/below") && !targets[0].admits("/one-beside"),
-            "{half}"
-        );
+        assert_eq!((targets.len(), issues.len()), (1, 1), "{cut}");
     }
     question["settings"] = json!({});
     assert!(qualify(&question).admissible_route_ids.is_empty());
+}
+
+/// The TypeScript application leaves these out for what else is wrong with them, and keeps the others.
+#[test]
+fn a_cut_name_has_no_say_in_what_is_left_out_anyway() {
+    let many = |count: usize, last: &str| {
+        let mut routes: Vec<_> = (0..count)
+            .map(|number| ROUTE.replace("work", &format!("work-{number}")))
+            .collect();
+        routes.push(ROUTE.replace("work", last));
+        routes.join(",")
+    };
+    let names = |count: usize, last: &str| {
+        let mut names: Vec<_> = (0..count).map(|number| format!(r#""one-{number}""#)).collect();
+        names.push(format!(r#""{last}""#));
+        names.join(",")
+    };
+    let account = &sound("qualification")["declarations"][0];
+    for cut in CUT {
+        let sections = |last: &str| {
+            let unknown = ROUTE.replace("work", last).replace('{', r#"{"other":1,"#);
+            [
+                format!(r#"{{"routes":[{}]}}"#, many(64, last)),
+                format!(r#"{{"routes":[{ROUTE},{unknown}]}}"#),
+                format!(r#"{{"routes":[{ROUTE}],"rules":[{{"id":"no {last}","effect":"forbid"}}]}}"#),
+                format!(
+                    r#"{{"routes":[{ROUTE}],"preferences":{{"models":[{}]}}}}"#,
+                    names(64, last)
+                ),
+            ]
+        };
+        for (section, plain) in sections(&format!("last{cut}")).iter().zip(&sections("last")) {
+            let (settings, issues) = settings_of(section);
+            assert!(
+                !settings.routes.is_empty() && issues.len() == 1,
+                "{section}: {issues:?}"
+            );
+            assert_eq!((settings, issues), settings_of(plain), "{section}");
+        }
+        let last = format!("last{cut}");
+        let beyond = accounts_like(
+            account,
+            (0..64).map(|number| format!("work-{number}")).chain([last.clone()]),
+        );
+        let (declarations, issues) = declared(&beyond);
+        assert_eq!((declarations.len(), issues.len()), (64, 1), "{cut}");
+        let mut two = accounts_like(account, ["work".to_owned(), "other".to_owned()]);
+        two[1]["alternateModels"] = from_str(&format!("[{}]", names(8, &last))).unwrap();
+        let (declarations, issues) = declared(&two);
+        assert_eq!((declarations.len(), issues.len()), (1, 1), "{cut}");
+    }
+}
+
+#[test]
+fn a_cut_text_that_is_only_shown_is_shown() {
+    for cut in CUT {
+        let route = ROUTE.replace('{', &format!(r#"{{"label":"The {cut} account","#));
+        let rule = format!(r#"{{"id":"no","effect":"forbid","description":"Not {cut} here"}}"#);
+        let model = format!(
+            r#"{{"id":"one","nativeId":"one","provider":"anthropic","declaredAt":"2026-10-01T00:00:00Z","note":"{cut}"}}"#
+        );
+        let section = format!(r#"{{"routes":[{route}],"rules":[{rule}],"models":[{model}]}}"#);
+        let (settings, issues) = settings_of(&section);
+        assert_eq!(issues, [], "{section}");
+        assert_eq!(
+            (settings.routes.len(), settings.rules.len(), settings.models.len()),
+            (1, 1, 1)
+        );
+        let shown = from_str(&format!(r#"{{"checkoutPath":"/one","label":"The {cut} shop"}}"#)).unwrap();
+        let (targets, issues) = ReviewTarget::read_all(&[shown]);
+        assert_eq!((targets.len(), issues.len()), (1, 0), "{cut}");
+        assert!(
+            targets[0].admits("/one/below") && !targets[0].admits("/one-beside"),
+            "{cut}"
+        );
+    }
 }
 
 #[test]

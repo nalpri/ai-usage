@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::request::checkout_path;
-use crate::issues::{Here, Issue, Issues, LOST_TEXT, has_lost_text, moment, printable, record, unknown_members, words};
+use crate::issues::{Here, Issue, Issues, has_lost_name, lost_name, moment, printable, record, unknown_members, words};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_LIST: usize = 16;
@@ -306,10 +306,6 @@ impl Settings {
         let Some(section) = section else {
             return (Self::default(), issues.into_vec());
         };
-        if has_lost_text(section) {
-            issues.add("delegation", LOST_TEXT);
-            return (Self::default(), issues.into_vec());
-        }
         let Some(section) = record(section).filter(|section| has_shape(section)) else {
             issues.add(
                 "delegation",
@@ -321,6 +317,7 @@ impl Settings {
         let mut entries = Entries {
             issues: &mut issues,
             section,
+            has_lost_name: false,
         };
         let settings = Self {
             defaults: read_defaults(section, entries.issues),
@@ -333,16 +330,28 @@ impl Settings {
                         && one.machine_id == other.machine_id
                 },
                 "(same machineId, harness and accountScope)",
+                "label",
             ),
-            rules: entries.read("rules", read_rule, |one, other| one.id == other.id, "(same id)"),
+            rules: entries.read(
+                "rules",
+                read_rule,
+                |one, other| one.id == other.id,
+                "(same id)",
+                "description",
+            ),
             preferences: read_preferences(section, entries.issues),
             models: entries.read(
                 "models",
                 |entry, path, issues| read_model(entry, path, here.zone, issues),
                 |one, other| one.id == other.id,
                 "(same id)",
+                "note",
             ),
         };
+        let mut preferred = settings.preferences.models.iter();
+        if entries.has_lost_name || preferred.any(|model| model.contains(char::REPLACEMENT_CHARACTER)) {
+            return (Self::default(), lost_name("delegation"));
+        }
         (settings, issues.into_vec())
     }
 }
@@ -360,15 +369,19 @@ pub fn has_shape(section: &Map<String, Value>) -> bool {
 struct Entries<'a> {
     issues: &'a mut Issues,
     section: &'a Map<String, Value>,
+    /// Of an entry that was read, wherever it is.
+    has_lost_name: bool,
 }
 
 impl Entries<'_> {
+    /// `shown` is the member that is no name.
     fn read<T>(
         &mut self,
         name: &str,
         read: impl Fn(&Value, &str, &mut Issues) -> Option<T>,
         is_same: impl Fn(&T, &T) -> bool,
         sameness: &str,
+        shown: &str,
     ) -> Vec<T> {
         let mut kept: Vec<(usize, T)> = Vec::new();
         let entries = self.section.get(name).and_then(Value::as_array).into_iter().flatten();
@@ -379,15 +392,16 @@ impl Entries<'_> {
                     .add(path, format!("exceeds the {MAX_ENTRIES}-entry bound; ignored"));
                 continue;
             }
-            let Some(entry) = read(entry, &path, self.issues) else {
+            let Some(read) = read(entry, &path, self.issues) else {
                 continue;
             };
-            if let Some((first, _)) = kept.iter().find(|(_, other)| is_same(other, &entry)) {
+            self.has_lost_name |= has_lost_name(entry, &[shown]);
+            if let Some((first, _)) = kept.iter().find(|(_, other)| is_same(other, &read)) {
                 self.issues
                     .add(path, format!("duplicates {name}[{first}] {sameness}; ignored"));
                 continue;
             }
-            kept.push((index, entry));
+            kept.push((index, read));
         }
         kept.into_iter().map(|(_, entry)| entry).collect()
     }
