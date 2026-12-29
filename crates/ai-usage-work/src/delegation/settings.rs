@@ -714,7 +714,23 @@ pub fn catalog_revision(section: Option<&Value>) -> String {
 }
 
 fn revision(value: &Value) -> String {
-    let mut digest = sha256_hex(&canonical(value));
+    let mut digest = sha256_hex(&canonical(&without_prototypes(value)));
     digest.truncate(16);
     digest
+}
+
+/// The TypeScript application sorts the members into new objects for this digest. With this name it gives such an object a
+/// prototype and no member.
+fn without_prototypes(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(without_prototypes).collect()),
+        Value::Object(members) => {
+            let kept = members.iter().filter(|(name, _)| *name != "__proto__");
+            Value::Object(
+                kept.map(|(name, member)| (name.clone(), without_prototypes(member)))
+                    .collect(),
+            )
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => value.clone(),
+    }
 }
