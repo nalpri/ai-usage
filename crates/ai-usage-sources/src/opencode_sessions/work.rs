@@ -32,14 +32,15 @@ impl Names {
 }
 
 /// One call of a model.
+#[derive(Clone)]
 pub(super) struct Call {
-    provider: Rc<str>,
-    model: Rc<str>,
-    start: Option<Instant>,
-    end: Option<Instant>,
-    tokens: TokenCounts,
+    pub(super) provider: Rc<str>,
+    pub(super) model: Rc<str>,
+    pub(super) start: Option<Instant>,
+    pub(super) end: Option<Instant>,
+    pub(super) tokens: TokenCounts,
     /// In US dollars, when OpenCode says it.
-    cost: Option<f64>,
+    pub(super) cost: Option<f64>,
 }
 
 pub(super) enum Message {
@@ -105,7 +106,7 @@ impl Call {
     }
 
     /// How long it took, and `None` when it does not say both dates or ends before it begins.
-    fn interval(&self) -> Option<(Instant, Instant)> {
+    pub(super) fn interval(&self) -> Option<(Instant, Instant)> {
         self.start.zip(self.end).filter(|(start, end)| start <= end)
     }
 }
@@ -195,7 +196,7 @@ impl Work {
     }
 }
 
-fn sum_of(left: &TokenCounts, right: &TokenCounts) -> Option<TokenCounts> {
+pub(super) fn sum_of(left: &TokenCounts, right: &TokenCounts) -> Option<TokenCounts> {
     let sum = TokenCounts {
         input: left.input.checked_add(right.input)?,
         output: left.output.checked_add(right.output)?,
@@ -238,7 +239,7 @@ fn payee_of(calls: &[Call], model: &str) -> Option<String> {
 }
 
 /// How long at least one of them lasted.
-fn length_of_union(intervals: &mut [(Instant, Instant)]) -> i64 {
+pub(super) fn length_of_union(intervals: &mut [(Instant, Instant)]) -> i64 {
     intervals.sort_unstable();
     let mut reached = i64::MIN;
     intervals.iter().fold(0, |length, (start, end)| {

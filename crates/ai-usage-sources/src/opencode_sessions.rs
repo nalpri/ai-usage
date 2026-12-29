@@ -10,6 +10,7 @@
 //!
 //! What it says of Skills is not read yet.
 
+pub(crate) mod analysis;
 mod fields;
 mod layout;
 mod reading;

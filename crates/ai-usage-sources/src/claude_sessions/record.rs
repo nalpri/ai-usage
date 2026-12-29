@@ -24,6 +24,7 @@ const MAX_LABEL_UNITS: usize = 256;
 
 /// A record with a date.
 pub(super) struct Event {
+    pub(super) index: usize,
     pub(super) at: Instant,
     pub(super) uuid: Option<Name>,
     pub(super) parent: Option<Name>,
@@ -94,6 +95,8 @@ pub(super) enum Usage {
 
 /// The call of a tool that may start another Session.
 pub(super) struct LaunchCall {
+    pub(super) label: Option<Name>,
+    pub(super) agent_type: Option<Name>,
     pub(super) id: Option<Name>,
     pub(super) kind: LaunchKind,
 }
@@ -140,6 +143,7 @@ impl RecordReader<'_> {
             _ => Content::Other,
         };
         Some(Event {
+            index: 0,
             at,
             uuid: self.some_name(record, "uuid"),
             parent: self.some_name(record, "parentUuid"),
@@ -267,7 +271,14 @@ impl RecordReader<'_> {
             }
             _ => return None,
         };
+        let mut field = |key| input.and_then(|v| label(v, key)).map(|l| self.names.name(&l.text));
         Some(LaunchCall {
+            label: field(if matches!(kind, LaunchKind::Message { .. }) {
+                "summary"
+            } else {
+                "description"
+            }),
+            agent_type: field("subagent_type"),
             id: some_text(call, "id").map(|id| self.id(id, line)),
             kind,
         })
@@ -290,7 +301,7 @@ fn is_block(block: &Value, kind: &str) -> bool {
 }
 
 /// What the person typed, on one line. What a harness puts in their place is none of it.
-fn request(message: &Value) -> Option<String> {
+pub(super) fn request(message: &Value) -> Option<String> {
     if message.get("role").is_some_and(|role| role != "user") {
         return None;
     }

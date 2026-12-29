@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::fields::{instant, object, object_in, text};
 use super::graph::Graph;
-use super::launches::Launches;
+use super::launches::{LaunchRecords, Launches};
 use super::names::{Name, Names};
 use super::record::{Content, Event, RecordReader};
 use super::rounds::{self, Counted};
@@ -279,7 +279,8 @@ impl<'a> TranscriptReader<'a> {
         if own.entry_point.is_none() {
             own.entry_point = text(record, "entrypoint").map(str::to_owned);
         }
-        if let Some(event) = self.records.event(record, line) {
+        if let Some(mut event) = self.records.event(record, line) {
+            event.index = own.count - 1;
             own.has_dates = true;
             own.events.push(event);
         } else if matches!(type_name, None | Some("user" | "assistant")) {
@@ -289,7 +290,18 @@ impl<'a> TranscriptReader<'a> {
 
     /// `oversized_lines` were never visited.
     pub(super) fn finish(self, oversized_lines: u64, sidecars: &Sidecars, order: &TextOrder) -> Transcript {
+        self.finish_with(oversized_lines, sidecars, order, None)
+    }
+
+    pub(super) fn finish_with(
+        self,
+        oversized_lines: u64,
+        sidecars: &Sidecars,
+        order: &TextOrder,
+        detail: Option<&mut rounds::detail::Detail>,
+    ) -> Transcript {
         let Self {
+            record_count,
             records,
             unreadable_lines,
             has_dated_copy,
@@ -335,7 +347,22 @@ impl<'a> TranscriptReader<'a> {
             session_id: id, names, ..
         } = records;
         let unread = unreadable_lines + oversized_lines + omitted + own.unplaced;
-        let launches = Launches::of(&own.events, sidecars, &names, order);
+        let launches = LaunchRecords::of(&own.events, sidecars, &names);
+        let mut detail = detail;
+        if let Some(detail) = &mut detail {
+            detail.capture(
+                &counted,
+                &own.events,
+                &names,
+                &graph,
+                &launches,
+                record_count - own.count,
+            );
+        }
+        let launches = Launches::of(launches, &names, order);
+        if let Some(detail) = detail {
+            detail.omitted_threads = launches.omitted_threads;
+        }
         let is_agent_file = is_agent(id);
         let is_agent = is_agent_file || own.events.iter().any(|event| event.is_sidechain);
         let last_name = |of: &dyn Fn(&Event) -> Option<Name>| own.events.iter().rev().find_map(of);
@@ -382,7 +409,7 @@ impl<'a> TranscriptReader<'a> {
             requests: *requests,
             tools: answers.tools(),
             active_ms: counted.active_ms,
-            is_partial: counted.is_partial || launches.are_codex_threads_cut || omitted > 0,
+            is_partial: counted.is_partial || launches.omitted_threads > 0 || omitted > 0,
             workplace: Workplace::of(&own.events, is_agent_file, &names, order),
             is_lineage_incomplete: launches.is_incomplete,
             launches: launches.evidence(id, unread, &names),

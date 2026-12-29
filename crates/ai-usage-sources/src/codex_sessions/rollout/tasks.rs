@@ -12,6 +12,7 @@ const MAX_OPEN_TASKS: usize = 1024;
 pub(super) const REPLAY_LAG_MS: i64 = 2000;
 
 pub(super) struct Task {
+    pub(super) detail: Option<Box<super::super::session_analysis::codex::Turn>>,
     pub(super) id: String,
     pub(super) start: Instant,
     /// The last sign of it.
@@ -103,6 +104,7 @@ impl RolloutReader<'_> {
         let is_replayed = self.is_replayed(&id, recorded, at);
         let start = recorded.unwrap_or(at);
         self.tasks.open(Task {
+            detail: self.detail.as_ref().map(|_| Box::default()),
             id,
             start,
             seen: start.max(at),
@@ -167,9 +169,11 @@ impl RolloutReader<'_> {
         }
         self.settle_title(&mut task);
         let measured = duration.and_then(|duration| Instant::from_ms(task.start.ms().checked_add(duration)?));
-        self.intervals.push(Interval {
+        let until = measured.map_or(end, |measured| measured.min(end));
+        self.finish_turn(&mut task, until, false);
+        self.interval(Interval {
             start: task.start,
-            end: measured.map_or(end, |measured| measured.min(end)),
+            end: until,
         });
         self.task_end = self.task_end.max(Some(end));
         self.phase_at(end, None, None);

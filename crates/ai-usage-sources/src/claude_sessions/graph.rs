@@ -85,6 +85,8 @@ pub(super) struct Ancestry<'a> {
     known: HashMap<Name, Option<Name>>,
     /// A chain came back to itself, or was too deep: something of the transcript cannot be placed.
     pub(super) is_broken: bool,
+    pub(super) cycle: bool,
+    pub(super) exhausted: bool,
 }
 
 impl<'a> Ancestry<'a> {
@@ -94,6 +96,8 @@ impl<'a> Ancestry<'a> {
             targets,
             known: HashMap::new(),
             is_broken: false,
+            cycle: false,
+            exhausted: false,
         }
     }
 
@@ -116,6 +120,7 @@ impl<'a> Ancestry<'a> {
                 break;
             }
             if !visited.insert(uuid) {
+                self.cycle = true;
                 self.is_broken = true;
                 break;
             }
@@ -125,6 +130,7 @@ impl<'a> Ancestry<'a> {
                 None => break,
                 Some(Parents::One(parent)) => current = *parent,
                 Some(Parents::Conflicting(_)) if depth >= MAX_CONFLICT_DEPTH => {
+                    self.exhausted = true;
                     self.is_broken = true;
                     break;
                 }
