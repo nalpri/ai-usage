@@ -1,12 +1,11 @@
 /** Synthetic stored rows, proposed evaluations and qualifications for delegation/views.rs.
  * With a seed and count, print fresh cases instead of replacing the fixed answers. */
 import assert from 'node:assert/strict';
-import path from 'node:path';
+import { resolve } from 'node:path';
 import { at, OTHER_UUID, REQUEST, SCOPE, UUID } from './route-cases.js';
 import { writeVectors } from './vectors.js';
 
-const root = path.resolve(import.meta.dir, '../../../..');
-const reference = (name) => import(path.join(root, 'packages/report-core/src', name));
+const reference = (name) => import(resolve(import.meta.dir, '../../../..', 'packages/report-core/src', name));
 const {
   DelegationJobViewBoundError,
   parseDelegationEvaluation,
