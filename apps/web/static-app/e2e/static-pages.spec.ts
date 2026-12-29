@@ -90,12 +90,7 @@ test('Quotas follows the provider, the machine and the period of its address', a
 const NOT_ANSWERED = [
   ['/delegation', 'This server does not answer delegation.settings yet.'],
   ['/work/sessions', 'This server does not answer delegation.jobs yet.'],
-  ['/skills', 'Skills is unavailable.'],
-  ['/skills/global', 'Skills is unavailable.'],
-  ['/skills/matrix', 'Skills is unavailable.'],
-  ['/skills/global/one', 'Skills is unavailable.'],
-  ['/skills/projects/one', 'Skills is unavailable.'],
-  ['/skills/projects/one/two', 'Skills is unavailable.'],
+  ['/skills', 'This server does not answer skills.observations yet.'],
 ] as const;
 
 for (const [address, message] of NOT_ANSWERED) {
@@ -105,6 +100,27 @@ for (const [address, message] of NOT_ANSWERED) {
     expect(response?.status()).toBe(200);
     await expect(page.getByRole('main').getByText(message).first()).toBeVisible();
     await expect(quotaRail(page)).toBeVisible();
+    expect(seen).toEqual([]);
+  });
+}
+
+const LEAD_TO_THE_SKILLS = [
+  // Pages of earlier versions.
+  '/skills/global',
+  '/skills/matrix',
+  '/skills/projects/one',
+  // Skills that are not there.
+  '/skills/global/one',
+  '/skills/projects/one/two',
+];
+
+for (const address of LEAD_TO_THE_SKILLS) {
+  test(`${address} leads to the page of the Skills`, async ({ page }) => {
+    const seen = troubles(page);
+    const response = await page.goto(address);
+    expect(response?.status()).toBe(200);
+    await expect(page.locator('[data-skills-workspace]')).toBeVisible();
+    await expect(page).toHaveURL('/skills');
     expect(seen).toEqual([]);
   });
 }

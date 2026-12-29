@@ -33,7 +33,7 @@
 //! - With `AI_USAGE_PERF` the size of what the pages carry of the answers is always zero, for they are files and carry none.
 //!   A demo measures nothing.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
-//!   that sends a byte now and then can keep one. One that waits for the engine to change something stays open.
+//!   that sends a byte now and then can keep one. One that waits for something to be changed stays open.
 //! - The pages are files, the same document for each, with a policy that names its inline scripts by their hash instead of
 //!   a nonce. They are found in `web` beside the directory of the program. Without it the server is the API only, and says
 //!   so on its error output.
@@ -69,6 +69,7 @@ mod report;
 mod services;
 mod session;
 mod settings;
+mod skills;
 mod source_control;
 mod store_readers;
 mod sync;
@@ -107,6 +108,9 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// How long the requests under way may take to end once the server has to stop.
 const DRAIN: Duration = Duration::from_secs(2);
+/// How long a change of the files of the Skills may still take then. It gives up by itself when another program has had one
+/// of them for this long.
+const CHANGING: Duration = Duration::from_secs(10);
 /// How long the ones that did not may take to be given up, and to tell the log so.
 const GIVING_UP: Duration = Duration::from_secs(1);
 
@@ -130,7 +134,7 @@ fn main() -> ExitCode {
     let ended = Runtime::new().map_err(StartError::from).and_then(|runtime| {
         let ended = runtime.block_on(run());
         // The search for a host may still run on a thread of its own, and a read of the store is only told to stop.
-        // Nothing here waits for their end: they write nothing, and they end with the process.
+        // Nothing here waits for their end: they write nothing, and they end with the process. What does write was waited for.
         if matches!(ended, Ok(Stopped { has_requests: true, .. })) {
             runtime.shutdown_timeout(GIVING_UP);
         } else {
@@ -191,6 +195,7 @@ async fn run() -> Result<Stopped, StartError> {
             let services = Services::new(
                 Places {
                     database: paths.database.clone(),
+                    home: paths.home.clone(),
                     inbox: paths.inbox.clone(),
                 },
                 ConfigFiles::of(&paths),
@@ -205,6 +210,7 @@ async fn run() -> Result<Stopped, StartError> {
         }
         None => None,
     };
+    let changes = services.as_ref().map(|services| services.skills.under_way());
 
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         .await
@@ -229,13 +235,7 @@ async fn run() -> Result<Stopped, StartError> {
         _ = terminated.recv() => {}
     }
     stopping.cancel();
-    // The clock of the runtime depends on the threads that answer the requests, and one of those may hold them all.
-    let is_over = CancellationToken::new();
-    let over = is_over.clone();
-    thread::Builder::new().spawn(move || {
-        thread::sleep(DRAIN);
-        over.cancel();
-    })?;
+    let is_over = after(DRAIN)?;
     let has_requests = tokio::select! {
         ended = &mut server => {
             ended?;
@@ -243,5 +243,26 @@ async fn run() -> Result<Stopped, StartError> {
         }
         () = is_over.cancelled() => true,
     };
+    if let Some(changes) = changes {
+        // No other begins any more, and whoever asked for one may have left long ago.
+        changes.close();
+        let is_over = after(CHANGING)?;
+        tokio::select! {
+            () = changes.wait() => {}
+            () = is_over.cancelled() => {}
+        }
+    }
     Ok(Stopped { has_requests, log })
+}
+
+/// Is cancelled after this time. The clock of the runtime depends on the threads that answer the requests, and one of those
+/// may hold them all.
+fn after(time: Duration) -> std::io::Result<CancellationToken> {
+    let is_over = CancellationToken::new();
+    let over = is_over.clone();
+    thread::Builder::new().spawn(move || {
+        thread::sleep(time);
+        over.cancel();
+    })?;
+    Ok(is_over)
 }

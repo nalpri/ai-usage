@@ -14,6 +14,7 @@ pub mod delegations;
 mod error;
 pub mod local_context;
 pub mod local_machine;
+pub mod local_projects;
 mod local_time;
 pub mod machine_fleet;
 pub mod merge_bundle;

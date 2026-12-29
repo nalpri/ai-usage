@@ -130,7 +130,7 @@ where
         Ok(input) => input,
         Err(stopped) => return stopped.response(),
     };
-    // Whatever changes something is done by the engine.
+    // Whatever changes something may have to wait for the engine, or for another program that has the same files.
     let _held = (O::ACCESS == Access::Mutation).then(|| connection.hold());
     // When the client leaves, nobody ends it, and it tells that.
     let event = events::begin::<O>(application.services.log());

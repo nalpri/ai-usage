@@ -477,6 +477,14 @@ bun crates/ai-usage-skills/tests/golden/make.js
 cargo test -p ai-usage-skills -- --include-ignored
 ```
 
+What the pages are told of them, and what becomes of the files that a page changes (`apps/web/src/lib/server/rpc/skills.ts`),
+is compared over a home, a library and projects made for it:
+
+```sh
+bun crates/ai-usage-web/tests/golden/skills.js
+cargo test -p ai-usage-web --bin ai-usage-web skills
+```
+
 What needs the attention of the operator, and what is known of the work in a directory, are read from stores that the
 TypeScript application wrote, and compared byte for byte with `packages/report-data/src/work-attention-read.ts` and
 `work-context-read.ts`. `SEED` chooses other stores:
@@ -586,13 +594,13 @@ checkout, with a script in the place of the Codex client:
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
-The scenarios about the Overview, the Observatory, campaigns, tasks, the machines and
-what the server refuses hold for the application in use too. After `bun run build`, this
-opens them there. It tells whether an expectation is the application's or only that of its port:
+The scenarios about the Overview, the Observatory, campaigns, tasks, the machines, the
+Skills and what the server refuses hold for the application in use too. After `bun run build`,
+this opens them there. It tells whether an expectation is the application's or only that of its port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
-  bun run --cwd apps/web test:e2e-static campaigns observatory overview refused sync e2e/work
+  bun run --cwd apps/web test:e2e-static campaigns observatory overview refused sync e2e/skills e2e/work
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

@@ -17,6 +17,7 @@ use std::sync::LazyLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
@@ -745,4 +746,79 @@ fn it_does_not_start_on_a_port_that_is_none() {
         String::from_utf8(output.stderr).unwrap(),
         "PORT must be a canonical integer between 1 and 65535.\n"
     );
+}
+
+/// A library with one Skill that belongs into two directories, and the lock that another program has for the second one.
+fn plant_skills(home: &Path) -> PathBuf {
+    let targets = ["first", "second"].map(|name| home.join(name));
+    let locks = home.join(".config/ai-usage/skills-projection-locks");
+    let skill = home.join("library/skills/write-notes");
+    for directory in targets.iter().chain([&locks, &skill]) {
+        fs::create_dir_all(directory).unwrap();
+    }
+    fs::set_permissions(&locks, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: write-notes\ndescription: To write notes\n---\n",
+    )
+    .unwrap();
+    let target = |path: &Path| json!({ "enabled": true, "kind": "native", "path": path, "scope": "system" });
+    let [first, second] = &targets;
+    let skills = json!({
+        "sourceRepoPath": home.join("library"),
+        "targets": { "first": target(first), "second": target(second) },
+    });
+    let settings = json!({ "skills": skills }).to_string();
+    fs::write(home.join(".config/ai-usage/config.json"), settings).unwrap();
+    let now = Clock::from_environment().unwrap().now().to_string();
+    let owner = json!({
+        "createdAt": now,
+        "heartbeatAt": now,
+        "hostname": "another-host",
+        "ownerId": "10000000-0000-4000-8000-000000000001",
+        "pid": 1,
+        "version": 1,
+    });
+    let lock = locks.join(format!("{}.lock", sha256_hex(second.to_str().unwrap())));
+    fs::write(&lock, owner.to_string()).unwrap();
+    lock
+}
+
+/// The links of a Skill are half made when the server is told to stop, and its page has left.
+#[test]
+fn it_ends_a_change_of_the_skills_before_it_stops() {
+    let is_there = |link: &Path| link.symlink_metadata().is_ok();
+    // The server gives up a lock that another program has for ten seconds. A machine that takes as long to get here proves
+    // nothing, so it is asked again.
+    for _ in 0..5 {
+        let directory = TempDir::new().unwrap();
+        let home = directory.path().canonicalize().unwrap();
+        let lock = plant_skills(&home);
+        let locked = Instant::now();
+        let port = free_port();
+        let mut running = Running::start(&directory, port);
+        let page = asking(port, "/api/v1/skills/reconcileAll", "{}");
+        let [first, second] = ["first", "second"].map(|target| home.join(target).join("write-notes"));
+        while !is_there(&first) {
+            assert!(locked.elapsed() < Duration::from_secs(60), "it does not begin");
+            sleep(Duration::from_millis(10));
+        }
+        drop(page);
+        running.terminate();
+        // It waits for no other request as long as this.
+        sleep(Duration::from_secs(4));
+        let is_half_done = !is_there(&second);
+        let still_runs = running.0.try_wait().unwrap().is_none();
+        fs::remove_file(&lock).unwrap();
+        if locked.elapsed() > Duration::from_secs(9) {
+            continue;
+        }
+        assert!(is_half_done);
+        assert!(still_runs, "it left a change half done");
+        assert_eq!(running.end().code(), Some(0));
+        assert!(is_there(&second));
+        assert_eq!(fs::read_dir(lock.parent().unwrap()).unwrap().count(), 0);
+        return;
+    }
+    panic!("this machine is too slow");
 }

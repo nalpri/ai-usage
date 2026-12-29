@@ -51,6 +51,7 @@ mod revision;
 mod session;
 mod session_vcs;
 mod settings_commands;
+mod skills;
 mod sync;
 mod work_commands;
 mod work_threads;
@@ -156,10 +157,11 @@ fn no_engine() -> Engine {
     Engine::new(Path::new("/no-engine/rendezvous.json"), target).unwrap()
 }
 
-/// This store, and no inbox.
+/// This store, and neither an inbox nor a home.
 fn places(database: PathBuf) -> Places {
     Places {
         database,
+        home: "/no-home".into(),
         inbox: "/no-engine/inbox".into(),
     }
 }

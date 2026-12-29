@@ -60,7 +60,8 @@ pub(crate) struct Held(ClientConnection);
 
 impl ClientConnection {
     /// For an answer that waits for the engine. That one does a thing after the other and may be at a long one, so the wait
-    /// has an end of its own, which can come later than the one of an idle connection.
+    /// has an end of its own, which can come later than the one of an idle connection. So has a wait for another program that
+    /// is at the files of a Skill.
     pub(crate) fn hold(&self) -> Held {
         self.holds.fetch_add(1, Ordering::Relaxed);
         Held(self.clone())
