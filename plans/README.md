@@ -139,7 +139,8 @@ no new scenario, because the harness needs Linux x64.
 | C3 | The view of a delegation and the strict reading of a qualification | In progress |
 | C3 | The attention of the work and the context of a directory | In progress |
 | C3 | The tool server and its registration | In progress |
-| C1 | The pull requests of a Session, asked from the web server | In progress |
+| C3 | Delegations and the context of a directory on the command line | In progress |
+| C1 | The pull requests of a Session, asked from the web server | Reviewed, draft #389 |
 | C1 | The course of a Session, read from the local histories | In progress |
 
 ### December 14 report maintenance
