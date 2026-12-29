@@ -45,16 +45,23 @@ pub fn row_ids(
         };
         // No index has the ids that clients give, so every row of these machines is looked at, and only once.
         let machines: Vec<&str> = started.iter().map(|session| session.machine).collect();
+        let clients: Vec<&str> = started.iter().map(|session| collected_as(session.harness)).collect();
         let ids: Vec<&str> = started.iter().map(|session| session.id).collect();
         let mut select = db.prepare(
             "SELECT row_id, machine_id, json_extract(source_row_json, '$.source.harnessKey'),
                json_extract(source_row_json, '$.source.sourceSessionId')
              FROM served_report_rows
              WHERE revision = ? AND machine_id IN (SELECT value FROM json_each(?))
+               AND json_extract(source_row_json, '$.source.harnessKey') IN (SELECT value FROM json_each(?))
                AND json_extract(source_row_json, '$.source.sourceSessionId') IN (SELECT value FROM json_each(?))
              ORDER BY ordinal",
         )?;
-        let mut rows = select.query(params![revision, json_list(&machines)?, json_list(&ids)?])?;
+        let mut rows = select.query(params![
+            revision,
+            json_list(&machines)?,
+            json_list(&clients)?,
+            json_list(&ids)?
+        ])?;
         let mut found: HashMap<[String; 3], String> = HashMap::new();
         while let Some(row) = rows.next()? {
             let text = |index| row.get_ref(index).ok()?.as_str().ok().map(str::to_owned);
