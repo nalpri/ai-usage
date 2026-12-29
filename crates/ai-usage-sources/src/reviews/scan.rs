@@ -30,7 +30,7 @@ impl<'a> Listing<'a> {
     fn new(marker: &'a str, self_pid: u32) -> Self {
         Self {
             marker,
-            token: format!("ai-usage-delegation-{marker}"),
+            token: delegation_token(marker),
             self_pid,
             saw_self: false,
             pids: Vec::new(),
@@ -134,6 +134,14 @@ pub async fn find_processes(harness: ExecutorHarness, marker: &str, env: &Enviro
                     .into(),
         };
     }
+    marked_processes(marker, env).await
+}
+
+pub(super) fn delegation_token(marker: &str) -> String {
+    format!("ai-usage-delegation-{marker}")
+}
+
+pub(super) async fn marked_processes(marker: &str, env: &Environment) -> ProcessScan {
     let pid = std::process::id();
     if cfg!(target_os = "linux")
         && let Ok(Some(found)) =
