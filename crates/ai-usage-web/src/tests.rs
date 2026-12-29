@@ -49,6 +49,7 @@ mod pages;
 mod report;
 mod revision;
 mod session;
+mod session_vcs;
 mod settings_commands;
 mod sync;
 mod work_commands;

@@ -19,6 +19,7 @@ use crate::announcements::AnnouncementReader;
 use crate::idle::IDLE;
 use crate::inbox::Inbox;
 use crate::operation::Failure;
+use crate::session::PullRequests;
 use crate::source_control::following::Follower;
 use crate::store_readers::StoreReaders;
 
@@ -36,6 +37,7 @@ pub(crate) struct Services {
     pub(crate) announcements: AnnouncementReader,
     pub(crate) clock: Clock,
     pub(crate) configuration: ConfigFiles,
+    pub(crate) pull_requests: PullRequests,
     pub(crate) sessions: Arc<SessionLists>,
     pub(crate) engine: Client,
     pub(crate) inbox: Arc<Inbox>,
@@ -66,6 +68,7 @@ impl Services {
             announcements,
             clock,
             configuration,
+            pull_requests: PullRequests::default(),
             sessions: Arc::default(),
             follower: Arc::new(Follower::new(engine.clone(), PROBE)),
             engine,
