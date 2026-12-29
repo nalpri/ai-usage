@@ -6,12 +6,11 @@ use crate::claude_sessions::{
     Budget, ClaudePlaces,
     copies::Reading,
     fields::object_in,
-    files_beside,
     graph::Graph,
     launches::LaunchRecords,
     names::{Name, Names},
     record::{self, Content, Event},
-    sidecars::Sidecars,
+    sidecars::{SidecarFiles, Sidecars, is_agent},
     transcript::{Outcome, TranscriptReader},
 };
 use crate::codex_sessions::session_analysis::{
@@ -27,27 +26,15 @@ use ai_usage_domain::{
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) fn read(home: &Path, id: &str, cancel: &CancellationToken) -> Analysis {
-    if id.len() > 512
-        || !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
-        return Ok(None);
-    }
-    let root = ClaudePlaces::below(home).projects;
-    if !root.exists() {
-        return Ok(None);
-    }
-    let budget = Budget::default();
-    let order = TextOrder::new().map_err(|_| Error::Unreadable)?;
-    let zone = TimeZone::system();
+/// Every copy of the transcript of a Session.
+fn transcripts_of(id: &str, root: PathBuf, budget: &Budget, cancel: &CancellationToken) -> Result<Vec<PathBuf>, Error> {
     let mut pending = vec![(root, 0)];
     let mut visited = 0;
     let target = format!("{id}.jsonl");
-    let mut best: Option<(Reading, Detail, Snapshot)> = None;
+    let mut found = vec![];
     while let Some((directory, depth)) = pending.pop() {
         check(cancel)?;
         if depth > budget.depth {
@@ -66,34 +53,57 @@ pub(crate) fn read(home: &Path, id: &str, cancel: &CancellationToken) -> Analysi
                 if !meta.is_file() {
                     return Err(Error::Unreadable);
                 }
-                // Listed before the transcript is opened: an agent that starts from now on is not shown without its launch.
-                // The detail checks existence directly. A dangling link can only be seen by the collection walk.
-                let has_agents = path.with_extension("").join("subagents").exists();
-                let beside = has_agents.then(|| files_beside(&path, &order));
-                let mut snapshot = Snapshot::open(&path, budget.limits())?;
-                let mut reader = TranscriptReader::new(id, &zone);
-                let mut detail = Detail::default();
-                let whole = snapshot.read(&path, cancel, |line| reader.visit(line))?;
-                let sidecars = match beside {
-                    Some(files) => files.read(cancel).ok_or(Error::Cancelled)?,
-                    None => Sidecars::default(),
-                };
-                check(cancel)?;
-                let transcript = reader.finish_with(whole.oversized, &sidecars, &order, Some(&mut detail));
-                let reading = Reading {
-                    path,
-                    id: id.to_owned(),
-                    transcript: Some(transcript),
-                };
-                if best
-                    .as_ref()
-                    .is_none_or(|(prior, ..)| reading.compare(prior, &order, |s| s.tokens.counts().total()).is_lt())
-                {
-                    best = Some((reading, detail, snapshot));
-                }
+                found.push(path);
             } else if meta.is_dir() {
                 pending.push((path, depth + 1));
             }
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn read(home: &Path, id: &str, cancel: &CancellationToken) -> Analysis {
+    if id.len() > 512
+        || !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Ok(None);
+    }
+    let root = ClaudePlaces::below(home).projects;
+    if !root.exists() {
+        return Ok(None);
+    }
+    let budget = Budget::default();
+    let order = TextOrder::new().map_err(|_| Error::Unreadable)?;
+    let zone = TimeZone::system();
+    let mut best: Option<(Reading, Detail, Snapshot)> = None;
+    // The search ends before anything is read: what appears from then on cannot make it fail.
+    for path in transcripts_of(id, root, &budget, cancel)? {
+        check(cancel)?;
+        // Listed before the transcript is opened: an agent that starts from now on is not shown without its launch.
+        // The detail checks existence directly. A dangling link can only be seen by the collection walk.
+        let agents = path.with_extension("").join("subagents");
+        let beside = (!is_agent(id) && agents.exists()).then(|| SidecarFiles::listed(&agents, &order));
+        let mut snapshot = Snapshot::open(&path, budget.limits())?;
+        let mut reader = TranscriptReader::new(id, &zone);
+        let mut detail = Detail::default();
+        let whole = snapshot.read(&path, cancel, |line| reader.visit(line))?;
+        let sidecars = match beside {
+            Some(files) => files.read(cancel).ok_or(Error::Cancelled)?,
+            None => Sidecars::default(),
+        };
+        check(cancel)?;
+        let transcript = reader.finish_with(whole.oversized, &sidecars, &order, Some(&mut detail));
+        let reading = Reading {
+            path,
+            id: id.to_owned(),
+            transcript: Some(transcript),
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(prior, ..)| reading.compare(prior, &order, |s| s.tokens.counts().total()).is_lt())
+        {
+            best = Some((reading, detail, snapshot));
         }
     }
     let Some((reading, mut detail, mut snapshot)) = best else {

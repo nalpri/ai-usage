@@ -159,7 +159,7 @@ mod tests {
     }
 
     fn append(path: &Path) {
-        let mut file = File::options().append(true).open(path).unwrap();
+        let mut file = File::options().append(true).create(true).open(path).unwrap();
         if path.ends_with("session.jsonl") {
             writeln!(
                 file,
@@ -274,6 +274,31 @@ mod tests {
         assert_eq!(shown(), [r#""Early""#]);
         assert!(AFTER_OPEN.take().is_none(), "expected a read");
         assert_eq!(shown(), [r#""Early""#, r#""Late""#]);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_listed_and_comes_during_the_read_changes_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = TempDir::new().unwrap();
+        let project = tmp.path().join(".claude/projects/p");
+        fs::create_dir_all(project.join("session")).unwrap();
+        append(&project.join("session.jsonl"));
+        AFTER_OPEN.set(Some(|path| {
+            let agents = path.with_extension("").join("subagents");
+            fs::create_dir(&agents).unwrap();
+            fs::set_permissions(&agents, fs::Permissions::from_mode(0o000)).unwrap();
+        }));
+        let clock = Clock::frozen(jiff::Timestamp::UNIX_EPOCH);
+        let answer = read(
+            tmp.path(),
+            Harness::Claude,
+            "session",
+            &clock,
+            &CancellationToken::new(),
+        );
+        assert!(AFTER_OPEN.take().is_none(), "expected a read");
+        fs::set_permissions(project.join("session/subagents"), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(answer.unwrap().unwrap()["detail"]["prompts"][0]["text"], "Later");
     }
 
     #[test]
