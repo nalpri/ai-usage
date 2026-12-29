@@ -447,11 +447,14 @@ cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
 The settings, the rules, the routes, the prompt and the result of a delegation come from `delegation-policy.ts`,
 `delegation-request.ts`, `work-routing.ts`, `delegation-qualification.ts` and `delegation-result.ts` in
 `packages/report-core/src`, and what a reading of the limits may say from `provider-status.ts` there. `SEED` chooses other
-questions:
+questions. The stored qualification cases start from the first qualification in `delegation-routes.json`.
+Regenerate the views after the routes. The generator asks `delegation-job.ts` for the JSON of each view and
+summary and prints the cuts reached. The evidence counter stays at zero because that step runs only after every finding is gone.
 
 ```sh
 bun crates/ai-usage-work/tests/golden/make-delegation-rules.js
 bun crates/ai-usage-work/tests/golden/make-delegation-routes.js
+bun crates/ai-usage-work/tests/golden/make-delegation-views.js
 cargo test -p ai-usage-work --test delegation_rules --test delegation_routes -- --include-ignored
 ```
 
