@@ -167,8 +167,23 @@ fn a_name_that_somebody_wrote_by_hand_gets_its_key_first() {
         r#"{"campaignLabelOverrides":[{"label":"One","campaignKey":"one"},{"label":"\udc00 cut","campaignKey":"two"}],"later":1}"#,
     );
     update(home.path(), |draft| draft.set_campaign_label("absent", None).unwrap()).unwrap();
-    let expected = r#"{"campaignLabelOverrides":[{"campaignKey":"one","label":"One"},{"campaignKey":"two","label":"\udc00cut"}],"later":1}"#;
-    assert_eq!(text(home.path()).replace([' ', '\n'], ""), expected);
+    let expected = [
+        "{",
+        r#"  "campaignLabelOverrides": ["#,
+        "    {",
+        r#"      "campaignKey": "one","#,
+        r#"      "label": "One""#,
+        "    },",
+        "    {",
+        r#"      "campaignKey": "two","#,
+        r#"      "label": "\udc00 cut""#,
+        "    }",
+        "  ],",
+        r#"  "later": 1"#,
+        "}",
+        "",
+    ];
+    assert_eq!(text(home.path()), expected.join("\n"));
 }
 
 #[test]

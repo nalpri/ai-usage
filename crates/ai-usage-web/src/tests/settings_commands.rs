@@ -167,10 +167,10 @@ async fn names_are_those_that_the_file_has_once_the_engine_is_done() {
     }
 }
 
-/// The server asks for the events of the engine before it sends a command. The page leaves before the engine took it, or
-/// after that.
+/// The server asks for the events of the engine before it sends a command. A page that leaves by then sends none, and one
+/// that leaves later takes it back.
 #[tokio::test]
-async fn a_change_whose_page_left_is_made_all_the_same() {
+async fn a_change_whose_page_left_is_taken_back() {
     for (part, path) in [("namings", NAMING), ("savings", SAVING)] {
         for is_early in [true, false] {
             let engine = Engine::ending(None);
@@ -189,17 +189,19 @@ async fn a_change_whose_page_left_is_made_all_the_same() {
             page.abort();
             let left = json!([["web.rpc", "interrupted", null, { "transport": "mutation" }, []]]);
             server.told.assert_each(1, path, &json!({ "events": left })).await;
-            assert_eq!(sent(&engine).is_empty(), is_early, "{path}");
 
-            engine.is_silent.send_replace(false);
-            let mut under_way = engine.under_way.subscribe();
-            let taken = timeout(LONGEST, under_way.wait_for(Option::is_some)).await;
-            assert!(taken.unwrap().unwrap().is_some());
-            let mut taken_back = engine.taken_back.subscribe();
-            timeout(SHORT * 2, taken_back.wait_for(Option::is_some))
-                .await
-                .unwrap_err();
-            assert_eq!(sent(&engine).len(), 1, "{path}");
+            if is_early {
+                engine.is_silent.send_replace(false);
+                timeout(SHORT * 2, under_way.wait_for(Option::is_some))
+                    .await
+                    .unwrap_err();
+                assert_eq!(sent(&engine), Vec::<Value>::new(), "{path}");
+            } else {
+                let mut taken_back = engine.taken_back.subscribe();
+                let taken_back = timeout(LONGEST, taken_back.wait_for(Option::is_some)).await;
+                assert_eq!(*taken_back.unwrap().unwrap(), *under_way.borrow(), "{path}");
+                assert_eq!(sent(&engine).len(), 1, "{path}");
+            }
         }
     }
 }

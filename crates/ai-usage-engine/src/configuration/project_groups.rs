@@ -149,3 +149,45 @@ fn reference_of(selector: &Value) -> String {
     ]);
     format!("project-source:{}", sha256_hex(&stringify(&key)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each digest is what `projectSourceReferenceForSelector` of the page made of the selector in Bun.
+    #[test]
+    fn a_reference_is_the_one_that_a_page_makes() {
+        for (selector, digest) in [
+            (
+                json!({ "machineId": "10000000-0000-4000-8000-000000000001", "sourcePath": "/work/one" }),
+                "99aa5bcdcb0c8615db2cad689975d577ce429f73c10c4c489de83d7e30ede8b9",
+            ),
+            (
+                json!({
+                    "machineId": "m",
+                    "project": "Été İstanbul ΟΔΥΣΣΕΥΣ ẞ \u{212a}",
+                    "gitRemote": "git@example.com:Garden/One.git",
+                }),
+                "7ac314c052ad9329969d3c27ba0ed45999b335dc72fc1f76f06bfc67fa974502",
+            ),
+            (
+                json!({ "sourcePath": "/a \"b\" \\ \u{1f680} \u{1}\t\u{7f}\u{2028}/" }),
+                "605480977e84bbb4957bbb9ca7c2836a29fcc0704250f94eb6d5c48148fc635a",
+            ),
+            (
+                json!({ "project": "ONE" }),
+                "392654bd05cb2f750de52558b09ff372d01e50793bcfdd1e0fb81e0ad4c26031",
+            ),
+            (
+                json!({ "gitRemote": "ONE" }),
+                "20c36f111fc54f1540f28fb22d4c12d5f5d0734874b2a83d11f02a156eec200b",
+            ),
+        ] {
+            assert_eq!(
+                reference_of(&selector),
+                format!("project-source:{digest}"),
+                "{selector}"
+            );
+        }
+    }
+}

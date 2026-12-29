@@ -4671,11 +4671,13 @@
         "properties": {
           "id": {
             "type": "string",
+            "description": "The engine takes no more than 240 bytes of UTF-8.",
             "maxLength": 240,
             "minLength": 1
           },
           "name": {
             "type": "string",
+            "description": "The engine takes no more than 240 bytes of UTF-8.",
             "maxLength": 240,
             "minLength": 1
           },

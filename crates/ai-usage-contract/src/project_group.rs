@@ -65,8 +65,10 @@ pub enum ProjectGroupsCommand {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewProjectGroup {
+    /// The engine takes no more than 240 bytes of UTF-8.
     #[schema(min_length = 1, max_length = 240)]
     pub id: String,
+    /// The engine takes no more than 240 bytes of UTF-8.
     #[schema(min_length = 1, max_length = 240)]
     pub name: String,
     /// Each is there once.

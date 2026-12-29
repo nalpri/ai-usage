@@ -25,13 +25,16 @@ impl Answer<contract::Save> for Services {
     }
 }
 
-/// Has the engine change the configuration of the home. A client that leaves takes nothing back: the next page finds what
-/// came of it.
+/// Has the engine change the configuration of the home. Who leaves takes the command back, which does nothing once the
+/// engine has begun.
 pub(crate) async fn complete(engine: &Client, command: &impl Serialize) -> Result<(), Cause> {
     let command = Command::read_from_web(&serde_json::to_value(command)?)?;
     let execution = Execution::new(command, USAGE_STORE_SCHEMA_VERSION.unsigned_abs());
     let engine = engine.clone();
-    tokio::spawn(async move { engine.complete(&execution, &CancellationToken::new()).await }).await??;
+    // A dropped wait alone would leave it running.
+    let is_left = CancellationToken::new();
+    let _leaves = is_left.clone().drop_guard();
+    tokio::spawn(async move { engine.complete(&execution, &is_left).await }).await??;
     Ok(())
 }
 
