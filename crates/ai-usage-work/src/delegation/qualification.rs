@@ -13,20 +13,20 @@ use ai_usage_control::routing::IdentityState;
 use ai_usage_domain::delegation::{IdentityEvidence, ModelProvider, RouteBlocker, RouteContext, TaskCategory};
 use ai_usage_domain::executor::{ExecutorHarness, ExecutorObservation};
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::json_output::to_vec;
+use ai_usage_domain::json_output::{stringify, to_vec};
 use ai_usage_domain::quota::window::{QuotaWindow, QuotaWindowScope};
 use ai_usage_domain::text::{cut, is_longer, utf16_order};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::request::checkout_path;
+use super::request::is_checkout_path;
 use super::revision::FrozenScope;
 use super::rules::{AppliedRule, CheckoutFacts, Holding, RouteFacts, RouteRequirements, is_same_text};
 use super::selection::{Choice, Selection};
 use super::settings::{Model, RouteDeclaration, Settings};
 use crate::routing::candidates::{Candidate, EXECUTOR_FRESH_MS, Known, QUOTA_FRESH_MS, candidates};
-use crate::routing::evaluation::Evaluation;
-use crate::routing::recommendation::{MAX_CANDIDATES, Unsettled};
+use crate::routing::evaluation::{Evaluation, MAX_CANDIDATES, evaluate};
+use crate::routing::recommendation::Unsettled;
 use crate::routing::{Target, TargetKind, windows};
 
 const MAX_BYTES: usize = 48 * 1024;
@@ -81,7 +81,8 @@ pub struct Controls {
     pub limits: &'static [&'static str],
 }
 
-/// The moment at which another account was signed in, as the store remembers it.
+/// The moment at which another account was signed in, as the store remembers it. Of several for one client of one machine,
+/// the last one counts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccountChange {
     pub changed_at: Option<Instant>,
@@ -230,7 +231,7 @@ impl Qualification {
             );
             return refuse(JobRefusal::CheckoutNotAdmitted, message, Some(checkout));
         }
-        if checkout_path(&Value::from(path.as_str())).as_ref() != Some(path) {
+        if !is_checkout_path(path) {
             let message = "The resolved checkout path is not canonical (absolute, without . or .. segments, duplicate \
                            or trailing slashes).";
             return refuse(JobRefusal::CheckoutUnavailable, message.to_owned(), None);
@@ -297,7 +298,9 @@ impl Qualification {
 
     fn with_routes(question: &Question<'_>, checkout: &Checkout, scope: Option<&FrozenScope>) -> Self {
         let target = Target {
-            kind: TargetKind::Checkout,
+            kind: TargetKind::Checkout {
+                path: checkout.path.clone(),
+            },
             machine_id: question.machine_id.to_owned(),
             project: Some(checkout.project_label.clone()),
         };
@@ -310,6 +313,10 @@ impl Qualification {
         for candidate in &found {
             *pools.entry(&candidate.resource).or_default() += 1;
         }
+        // They are none when the id of the machine is no id, and then no route is admissible.
+        let evaluations = evaluate(&found, &target, question.known.now).unwrap_or_default();
+        let ids = found.iter().map(|candidate| candidate.id.as_str());
+        let evaluations: HashMap<&str, &Evaluation> = ids.zip(&evaluations).collect();
         let mut drafts: Vec<Draft> = found
             .iter()
             .map(|candidate| {
@@ -319,7 +326,7 @@ impl Qualification {
                     shares_with: pools.get(candidate.resource.as_str()).map_or(0, |models| models - 1),
                 };
                 if candidate.declaration.is_some() {
-                    judge.declared(&Evaluation::of(candidate, &target, question.known.now), &holding)
+                    judge.declared(evaluations.get(candidate.id.as_str()).copied(), &holding)
                 } else {
                     judge.only_observed()
                 }
@@ -502,12 +509,15 @@ impl Judge<'_, '_> {
         }
     }
 
-    fn declared(&self, evaluation: &Evaluation, holding: &Holding<'_>) -> Draft {
+    fn declared(&self, evaluation: Option<&Evaluation>, holding: &Holding<'_>) -> Draft {
         let (candidate, question) = (self.candidate, self.question);
         let annotation = self.annotation();
         let mut against = Against::default();
-        for reason in &evaluation.exclusions {
+        for reason in evaluation.into_iter().flat_map(|found| &found.exclusions) {
             against.add(blocker_of(reason, candidate.identity.state), reason);
+        }
+        if evaluation.is_none() {
+            against.add(RouteBlocker::Other, "The route was not evaluated.");
         }
         let unsettled: Vec<&str> = Unsettled::of(candidate).into_iter().map(Unsettled::label).collect();
         if !unsettled.is_empty() {
@@ -544,10 +554,8 @@ impl Judge<'_, '_> {
                 candidate.model.unwrap_or("default model")
             )
         }));
-        let missing = unsettled
-            .into_iter()
-            .map(str::to_owned)
-            .chain(evaluation.missing.iter().cloned());
+        let unknown = evaluation.into_iter().flat_map(|found| found.missing.iter().cloned());
+        let missing = unsettled.into_iter().map(str::to_owned).chain(unknown);
         route.missing = bounded_list(missing.collect());
         let (advantages, limits) = self.for_and_against(route.provider);
         route.advantages = bounded_list(advantages);
@@ -579,8 +587,10 @@ impl Judge<'_, '_> {
                 against.add(
                     RouteBlocker::Reserve,
                     format!(
-                        "Quota window {}: {left}% remaining is below the {}% reserve.",
-                        window.label, asked.reserve_percent
+                        "Quota window {}: {}% remaining is below the {}% reserve.",
+                        window.label,
+                        number(left),
+                        number(asked.reserve_percent)
                     ),
                 );
             }
@@ -654,7 +664,7 @@ impl<'a> Judge<'_, 'a> {
         let remembered = question
             .account_changes
             .iter()
-            .find(|change| is_same(change.harness, &change.machine_id))
+            .rfind(|change| is_same(change.harness, &change.machine_id))
             .and_then(|change| change.changed_at);
         let observations = question.known.executors.iter();
         observed_change(observations.filter(|one| is_same(one.harness, &one.machine_id))).max(remembered)
@@ -716,7 +726,7 @@ impl<'a> Judge<'_, 'a> {
         let minutes = self.question.settings.preferences.near_reset_minutes;
         let now = self.question.known.now.ms();
         self.resets()
-            .filter(move |(_, at)| minutes.is_some_and(|minutes| is_within(minutes, at - now)))
+            .filter(move |(_, at)| minutes.is_some_and(|minutes| is_within(minutes, now, *at)))
     }
 
     fn draft(&self, route: Route) -> Draft {
@@ -768,12 +778,16 @@ fn declared(model: &Model, what: &str, task: TaskCategory) -> String {
     )
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "the time to a date is far below 2^53 milliseconds"
-)]
-fn is_within(minutes: f64, milliseconds: i64) -> bool {
-    milliseconds as f64 <= minutes * 60_000.0
+/// Whether something happens at most that many minutes after `now`. The end is a date, so it is rounded as one: a part of
+/// a millisecond that is lost there is not looked for.
+#[expect(clippy::cast_precision_loss, reason = "a date is within the exact doubles")]
+fn is_within(minutes: f64, now: i64, at: i64) -> bool {
+    at as f64 <= now as f64 + minutes * 60_000.0
+}
+
+/// A number as the clients write it, `1e-7` for one ten-millionth.
+fn number(number: f64) -> String {
+    stringify(&Value::from(number))
 }
 
 /// How early something stands in a list of preferences.
@@ -853,11 +867,18 @@ pub enum Decision {
     Refused(Refusal),
 }
 
-/// Whether the choice `selection` may begin now. `cited` is the qualification that it names, as it was stored, and `fresh`
-/// one of the same request that was made just now.
+/// Whether the choice `selection` may begin at `now`. `cited` is the qualification that it names, as it was stored, and
+/// `fresh` one of the same request that was made just now. `request_digest` is the one of the request that would begin.
 ///
-/// A route that the cited one never offered is refused, whatever the fresh one says.
-pub fn decide(selection: &Selection, cited: Option<&Qualification>, fresh: &Qualification) -> Decision {
+/// The digest and the time are not taken from `fresh`, which cannot vouch for itself. A route that the cited one never
+/// offered is refused, whatever the fresh one says.
+pub fn decide(
+    selection: &Selection,
+    cited: Option<&Qualification>,
+    fresh: &Qualification,
+    request_digest: &str,
+    now: Instant,
+) -> Decision {
     let refuse = |reason: JobRefusal, message: String| Decision::Refused(Refusal { message, reason });
     let Selection::Choice(Choice {
         qualification_id,
@@ -875,11 +896,11 @@ pub fn decide(selection: &Selection, cited: Option<&Qualification>, fresh: &Qual
         let message = "The cited qualification was a simulation; a launch needs a qualification made for delegation.";
         return refuse(JobRefusal::QualificationMismatch, message.to_owned());
     }
-    if cited.request.digest != fresh.request.digest || cited.qualification_id != *qualification_id {
+    if cited.request.digest != request_digest || cited.qualification_id != *qualification_id {
         let message = "The cited qualification was made for another request or is not the one the selection names.";
         return refuse(JobRefusal::QualificationMismatch, message.to_owned());
     }
-    if fresh.qualified_at > cited.valid_until {
+    if now > cited.valid_until {
         let message = format!(
             "The cited qualification expired at {}; qualify again.",
             cited.valid_until

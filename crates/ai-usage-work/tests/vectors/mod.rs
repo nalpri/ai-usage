@@ -4,22 +4,45 @@ use std::path::Path;
 use std::process::Command;
 
 use ai_usage_domain::delegation::FactProvenance;
-use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::canonical;
 use ai_usage_work::delegation::rules::{CheckoutFacts, Fact};
+use serde::Deserialize;
 use serde_json::Value;
 
 const SHOWN: usize = 5;
 
+#[derive(Deserialize)]
+pub(crate) struct Vector {
+    pub(crate) kind: String,
+    pub(crate) document: Value,
+    pub(crate) expected: Value,
+    /// Whether the TypeScript application cut a text of it inside of a character. It keeps half of that one, which no text
+    /// of Rust can hold, and `expected` has U+FFFD there. That is the only difference that is let through.
+    #[serde(default)]
+    is_cut: bool,
+}
+
+/// Reads them as they are written. Half of a character anywhere is refused, and not replaced.
+pub(crate) fn all(vectors: &str) -> Vec<Vector> {
+    let vectors: Vec<Vector> = serde_json::from_str(vectors).unwrap();
+    assert!(!vectors.is_empty());
+    vectors
+}
+
 /// Fails with the first documents of which `read` makes something else.
 pub(crate) fn compare(vectors: &str, read: fn(&str, &Value) -> Value) {
-    let vectors: Vec<(String, Value, Value)> = json_input::from_str(vectors).unwrap();
-    assert!(!vectors.is_empty());
+    let vectors = all(vectors);
     let mut different = Vec::new();
-    for (kind, document, expected) in &vectors {
+    for Vector {
+        kind,
+        document,
+        expected,
+        is_cut,
+    } in &vectors
+    {
         // As texts, in which 50 and 50.0 are the same number.
         let (read, expected) = (canonical(&read(kind, document)), canonical(expected));
-        if read != expected {
+        if read != expected || read.contains('\u{fffd}') != *is_cut {
             different.push(format!("{kind} {document}\n  is       {read}\n  expected {expected}"));
         }
     }

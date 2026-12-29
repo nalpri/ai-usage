@@ -2,14 +2,34 @@
  * Which routes the TypeScript application finds for a review and for a delegation, what it decides of a choice, what it
  * tells a reviewer and what it reads of the answer, for `../delegation_routes.rs`. `docs/development.md` has the commands.
  *
- * - `bun make-delegation-routes.js` writes `delegation-routes.json`: each member of a sound document replaced by each of
- *   a list of values, then documents with random ones.
+ * - `bun make-delegation-routes.js` writes `delegation-routes.json`: a sound document of each kind and what is changed of
+ *   it, each rule against a route by itself among that, then documents with random values.
  * - `bun make-delegation-routes.js <seed> <documents>` prints random ones only.
  *
  * Synthetic data only.
  */
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import {
+  at,
+  CHECKOUT,
+  decisions,
+  eachAltered,
+  evaluations,
+  FACTS,
+  FINGERPRINTS,
+  long,
+  MACHINE,
+  OTHER_UUID,
+  PATHS,
+  questions,
+  REQUEST,
+  routings,
+  SCOPE,
+  STATUS_VALUES,
+  UUID,
+} from './route-cases.js';
+import { writeVectors } from './vectors.js';
 
 // A moment that is written without an offset is read on the clocks of the machine.
 const ZONE = 'Europe/Paris';
@@ -27,7 +47,13 @@ const [
   { decideDelegationLaunch, qualifyDelegation },
   { buildDelegationPrompt, DELEGATION_OUTPUT_JSON_SCHEMA, parseDelegationWorkerOutput },
   { parseExecutorDeclarations },
-  { buildRoutingQualification, qualifyReviewRouting },
+  {
+    buildRoutingQualification,
+    evaluateReviewCandidates,
+    QUALIFICATION_POLICY,
+    qualifyReviewCandidates,
+    qualifyReviewRouting,
+  },
 ] = await Promise.all(
   [
     'delegation-request.ts',
@@ -39,7 +65,7 @@ const [
   ].map(load),
 );
 
-const [seed, count = '45'] = process.argv.slice(2);
+const [seed, count = '20'] = process.argv.slice(2);
 let state = seed ?? '1';
 const random = () => {
   state = createHash('sha256').update(state).digest('hex');
@@ -49,36 +75,6 @@ const pick = (values) => values[Math.floor(random() * values.length)];
 const often = (value, ...others) => (random() < 0.8 ? value : pick(others));
 const some = (values) => values.filter(() => random() < 0.5);
 const times = (most, make) => Array.from({ length: Math.floor(random() * (most + 1)) }, (_, index) => make(index));
-
-const UUID = '10000000-0000-4000-8000-00000000000a';
-const OTHER_UUID = '20000000-0000-4000-8000-00000000000b';
-const MACHINE = 'machine-one';
-const NOW = Date.parse('2026-10-21T12:00:00.000Z');
-const at = (minutes) => new Date(NOW + minutes * 60_000).toISOString();
-const FINGERPRINTS = ['0123456789abcdef', 'fedcba9876543210'];
-const long = (units) => 'é'.repeat(units);
-
-/** What stands in the place of a member, whatever it is. `undefined` leaves it out. */
-const ODD = [undefined, null, 'a\u0007b', 2.5, 0, true, [], {}, '', ' \ufeff', ['one', 1]];
-/** The document with one member at a time replaced. A place is its path with points. */
-const eachAltered = (document, values) => {
-  const altered = [document];
-  const replace = (value, [first, ...rest], other) => {
-    const copy = structuredClone(value);
-    if (rest.length > 0) {
-      copy[first] = replace(copy[first], rest, other);
-    } else if (other === undefined) {
-      delete copy[first];
-    } else {
-      copy[first] = other;
-    }
-    return copy;
-  };
-  for (const [place, others] of Object.entries(values)) {
-    altered.push(...[...ODD, ...others].map((other) => replace(document, place.split('.'), other)));
-  }
-  return altered;
-};
 
 const DECLARATION = {
   accountFingerprint: FINGERPRINTS[0],
@@ -157,7 +153,7 @@ const randomDeclaration = () => {
 const randomObservation = () => ({
   accountFingerprint: pick([FINGERPRINTS[0], FINGERPRINTS[0], FINGERPRINTS[1], null]),
   authEvidence: 'status',
-  authMethod: 'subscription',
+  authMethod: often('subscription', null, 'api-key', ' Console ', 'ApiKey', 'claude.ai'),
   authState: often('logged-in', 'logged-out', 'unknown'),
   binaryPath: '/bin/client',
   harness: pick(HARNESSES),
@@ -180,11 +176,17 @@ const randomWindow = (index) => {
   return {
     blocked: random() < 0.05,
     group: pick(['5h', 'weekly', null]),
-    id: `window-${index}`,
+    id: often(
+      `window-${index}`,
+      `weekly-${index}`,
+      `model:Middle ${index}`,
+      `model:codex:Small:${index}`,
+      `availability:codex:${index}`,
+    ),
     label: pick(['5 hours', 'Weekly', 'Weekly Small', 'Large', 'Weekly Middle']),
     limitSeconds: pick([18_000, 604_800, null]),
     remainingPercent: remaining,
-    resetsAt: pick([null, at(-10), at(0), at(20), at(119), at(121), at(3000)]),
+    resetsAt: pick([null, at(-10), at(0), at(20), at(119), at(120), at(121), at(3000)]),
     scope: often('global', 'model', 'provider', 'unknown'),
     usedPercent: used,
   };
@@ -202,17 +204,33 @@ const randomStatus = () => {
     windows: times(3, randomWindow),
   };
 };
+/** Now and then the reading has one value that a source may not give. */
+const oddly = (status) => {
+  if (random() < 0.9) {
+    return status;
+  }
+  const has = ([place]) => !place.includes('.') || status[place.split('.')[0]]?.length > 0;
+  const values = Object.fromEntries(Object.entries(STATUS_VALUES).filter(has));
+  return pick(eachAltered(status, values, []));
+};
 const randomKnown = () => ({
+  besides: random() < 0.9 ? [] : times(2, randomDeclaration),
   declarations: times(5, randomDeclaration),
   executors: times(12, randomObservation),
-  providers: times(6, randomStatus),
+  now: often(at(0), at(3), at(-2), at(60 * 24)),
+  providers: times(6, randomStatus).map(oddly),
 });
 
 const randomTarget = () => {
   const project = pick(['checkout', 'Checkout', null, undefined]);
   const machineId = often(MACHINE, 'machine-two', '', ' ');
   return random() < 0.5
-    ? { checkoutPath: '/work/checkout', kind: 'checkout', machineId, projectLabel: project }
+    ? {
+        checkoutPath: often('/work/checkout', '/work/other', pick(PATHS)),
+        kind: 'checkout',
+        machineId,
+        projectLabel: project,
+      }
     : {
         harness: often('codex', '', long(513)),
         kind: 'session',
@@ -226,50 +244,43 @@ const randomRouting = () => ({
   outcome: { outcome: pick(['success', 'failed', 'not-run']), refreshed: random() < 0.5 },
   target: randomTarget(),
 });
+const randomAlteration = (index) => {
+  const members = {
+    accountScope: pick([...SCOPES, null, '']),
+    id: pick(['one', 'one', 'two', ' ', long(513)]),
+    machineId: pick([MACHINE, 'machine-two', '']),
+    quota: pick([null, oddly(randomStatus()), oddly(randomStatus())]),
+    resourceId: pick(['one', 'two']),
+  };
+  return { ...Object.fromEntries(Object.entries(members).filter(() => random() < 0.3)), index };
+};
+const randomEvaluation = () => {
+  const target = randomTarget();
+  return {
+    ...(random() < 0.3 ? randomKnown() : { ...randomKnown(), ...soundlyKnown() }),
+    altered: random() < 0.5 ? [] : times(6, randomAlteration),
+    asked: often(target, randomTarget()),
+    target,
+  };
+};
 /** So many routes, with so much to say of each, that some are left out. */
-const manyRoutes = (entries, units) => ({
-  declarations: Array.from({ length: entries }, (_, index) => ({
+const manyRoutes = {
+  declarations: Array.from({ length: 20 }, (_, index) => ({
     ...DECLARATION,
-    accountScope: `${long(units)}${index}`,
-    alternateModels: Array.from({ length: 2 }, (__, model) => `${long(units)}${model}`),
+    accountScope: `${long(200)}${index}`,
+    alternateModels: Array.from({ length: 2 }, (__, model) => `${long(200)}${model}`),
   })),
   executors: [randomObservation()],
+  now: at(0),
   outcome: { outcome: 'success', refreshed: true },
   providers: [],
   target: { checkoutPath: '/work/checkout', kind: 'checkout', machineId: MACHINE, projectLabel: 'checkout' },
-});
+};
 
-const REQUEST = {
-  action: 'read-only-review',
-  checkout: { path: '/work/checkout' },
-  client: { name: 'A client' },
-  constraints: ['Say nothing else.'],
-  criteria: ['It holds.', 'It  is \u00a0 short.'],
-  objective: 'Look at the change.',
-  schemaVersion: 1,
-  scope: { commit: 'HEAD', kind: 'commit' },
-  taskCategory: 'security',
-};
-const SCOPE = {
-  base: 'first-parent',
-  baseRef: null,
-  baseSha: 'b'.repeat(40),
-  commitCount: 1,
-  headRef: 'HEAD',
-  headSha: 'a'.repeat(40),
-  kind: 'commit',
-};
 const RANGE = { ...SCOPE, base: 'range-base', baseRef: 'main', commitCount: 3, kind: 'range' };
-const CHECKOUT = { admittedBy: '/work', path: '/work/checkout', projectLabel: 'checkout' };
 const CONTROLS = {
   'claude-code': { controls: ['tools Read Grep Glob', 'no settings'], limits: ['Files outside can be read'] },
   codex: { controls: ['sandbox read-only'], limits: [] },
-};
-const FACTS = {
-  gitAuthorEmail: { provenance: 'observed', source: 'git config user.email', value: 'one@example.test' },
-  githubAccount: { provenance: 'unknown', source: 'gh auth status', value: null },
-  githubOwners: { provenance: 'observed', source: 'git remotes', value: ['acme'] },
-  repositories: { provenance: 'observed', source: 'git remotes', value: ['acme/one'] },
 };
 const MODEL = {
   declaredAt: '2026-10-01T00:00:00Z',
@@ -294,7 +305,7 @@ const randomSettings = () => ({
     maxAttempts: pick([1, 2, 5]),
     maxConcurrentPerPool: pick([1, 2, 8]),
     qualificationTtlSeconds: pick([60, 600, 3600]),
-    reservePercent: pick([0, 12.5, 20]),
+    reservePercent: pick([0, 1e-7, 12.5, 20]),
   },
   models: some([
     MODEL,
@@ -311,7 +322,7 @@ const randomSettings = () => ({
   preferences: {
     harnesses: pick([[], ['codex'], ['codex', 'claude-code']]),
     models: pick([[], ['small', 'MIDDLE'], ['gpt-fast']]),
-    nearResetMinutes: pick([null, 20, 120, 60 * 24 * 7]),
+    nearResetMinutes: pick([null, 20, 120, 119.999_999_999_999_99, 60 * 24 * 7]),
   },
   routes: some(SCOPES).flatMap((accountScope) =>
     some(HARNESSES).map((harness) => ({
@@ -330,8 +341,8 @@ const POOLS = HARNESSES.flatMap((harness) =>
 );
 const randomQuestion = () => ({
   ...randomKnown(),
-  // The store keeps one for each client of a machine.
-  accountChanges: some(HARNESSES).map((harness) => ({
+  // The store keeps one for each client of a machine. Of more than one, the last one counts.
+  accountChanges: some([...HARNESSES, ...HARNESSES]).map((harness) => ({
     changedAt: pick([null, at(-3), at(-20), at(-300)]),
     harness,
     machineId: often(MACHINE, 'machine-two'),
@@ -395,8 +406,8 @@ const promising = {
     ['claude:work', 'codex:home'].map((key) => {
       const window = { ...randomWindow(0), blocked: false, scope: 'global' };
       const reading = { ...randomStatus(), key, machineId: MACHINE, source: 'live-api', state: 'ok' };
-      const resetsAt = () => pick([at(20), at(119), at(121), at(3000)]);
-      return {
+      const resetsAt = () => pick([at(20), at(119), at(120), at(121), at(3000)]);
+      return oddly({
         ...reading,
         generatedAt: at(-pick([0, 1, 4])),
         windows: [
@@ -413,7 +424,7 @@ const promising = {
             { ...window, id: 'window-2', label: 'Large', remainingPercent: 15, scope: 'model', usedPercent: 85 },
           ]),
         ].map((made) => ({ ...made, resetsAt: made.resetsAt ?? resetsAt() })),
-      };
+      });
     }),
 };
 const soundlyKnown = () => Object.fromEntries(Object.entries(promising).map(([name, make]) => [name, make()]));
@@ -435,11 +446,16 @@ const randomDelegation = () => {
   };
 };
 
-const known = ({ declarations, executors, providers }) => {
-  const read = parseExecutorDeclarations({ executors: declarations }, { defaultMachineId: MACHINE });
-  return { declarations: read.declarations, executorObservations: executors, now: at(0), providers };
-};
-const qualify = async (question, now = at(0)) => {
+const declarationsOf = (executors) =>
+  parseExecutorDeclarations({ executors }, { defaultMachineId: MACHINE }).declarations;
+/** The settings leave out the second declaration of an account. Those of `besides` are read one by one, which keeps them all. */
+const known = ({ besides = [], declarations, executors, now, providers }) => ({
+  declarations: [declarations, ...besides.map((entry) => [entry])].flatMap(declarationsOf),
+  executorObservations: executors,
+  now,
+  providers,
+});
+const qualify = async (question) => {
   const { config, issues } = parseDelegationConfig(question.settings, { defaultMachineId: MACHINE });
   const parsed = parseDelegationRequest(question.request);
   if (issues.length > 0 || parsed.kind !== 'ok') {
@@ -454,7 +470,6 @@ const qualify = async (question, now = at(0)) => {
     config,
     harnessControls: CONTROLS,
     machineId: MACHINE,
-    now,
     purpose: question.purpose,
     qualificationId: question.qualificationId,
     request: parsed.request,
@@ -499,10 +514,12 @@ const randomDecision = async () => {
   const fresh = { ...(cited ?? randomDelegation()), ...Object.fromEntries(kept) };
   const offered = cited === null ? null : await qualify(cited);
   const route = offered?.routes.length > 0 ? pick(offered.routes).routeId : 'none';
+  const now = pick([at(0), at(0), at(0.5), at(400)]);
   return {
     cited,
-    fresh,
-    laterMs: pick([0, 0, 0, 30_000, 24_000_000]),
+    fresh: { ...fresh, now: often(now, at(0), at(10), at(60)) },
+    now,
+    request: random() < 0.95 ? (cited?.request ?? REQUEST) : { ...REQUEST, objective: 'Something else.' },
     selection:
       random() < 0.05
         ? { kind: 'abstain', qualificationId: UUID, reason: 'keep-with-caller', selectorVersion: 'by-hand/1' }
@@ -635,22 +652,42 @@ const read = {
     const { declarations, issues } = parseExecutorDeclarations({ executors: [entry] }, { defaultMachineId: MACHINE });
     return { declarations, issues };
   },
-  decision: async ({ cited, fresh, laterMs, selection }) => {
-    const { selection: chosen } = parseDelegationSelection(selection);
-    const now = at(laterMs / 60_000);
-    const qualified = await qualify(fresh, now);
-    return decideDelegationLaunch({
+  decision: async ({ cited, fresh, now, request, selection }) =>
+    decideDelegationLaunch({
       cited: cited === null ? null : await qualify(cited),
-      fresh: qualified,
+      fresh: await qualify(fresh),
       now,
-      requestDigest: qualified.request.digest,
-      selection: chosen,
-    });
+      requestDigest: await delegationRequestDigest(parseDelegationRequest(request).request),
+      selection: parseDelegationSelection(selection).selection,
+    }),
+  evaluation: ({ altered, asked, target, ...rest }) => {
+    const candidates = qualifyReviewCandidates({ ...known(rest), target });
+    const request = {
+      action: 'read-only-review',
+      minimumQuality: 'review-capable',
+      requiredCapabilities: ['read-only-review'],
+      target: asked,
+    };
+    try {
+      return evaluateReviewCandidates({
+        candidates: candidates.map((candidate, place) =>
+          Object.assign({}, candidate, ...altered.filter(({ index }) => index === place)),
+        ),
+        policy: QUALIFICATION_POLICY,
+        referenceTime: rest.now,
+        request,
+      });
+    } catch (error) {
+      if (error instanceof RangeError) {
+        return { refused: error.message };
+      }
+      throw error;
+    }
   },
   output: parseDelegationWorkerOutput,
   prompt: ({ request, ...rest }) =>
     buildDelegationPrompt({ ...rest, request: parseDelegationRequest(request).request }),
-  qualification: (question) => qualify(question),
+  qualification: qualify,
   routing: ({ outcome, target, ...rest }) =>
     buildRoutingQualification({ ...qualifyReviewRouting({ ...known(rest), target }), executors: outcome }),
   schema: () => DELEGATION_OUTPUT_JSON_SCHEMA,
@@ -658,28 +695,19 @@ const read = {
 
 const documents = Object.fromEntries(Object.keys(read).map((kind) => [kind, []]));
 if (seed === undefined) {
+  documents.decision.push(...decisions);
   documents.declaration.push(null, [], 'one', ...eachAltered(DECLARATION, DECLARATION_VALUES));
+  documents.evaluation.push(...evaluations);
   documents.output.push(...outputs);
   documents.prompt.push(...prompts);
-  documents.routing.push(manyRoutes(20, 200), manyRoutes(42, 1), manyRoutes(43, 1));
+  documents.qualification.push(...questions);
+  documents.routing.push(...routings, manyRoutes);
   documents.schema.push(null);
 }
 for (let made = 0; made < Number(count); made += 1) {
   documents.decision.push(await randomDecision());
+  documents.evaluation.push(randomEvaluation());
   documents.qualification.push(randomDelegation());
   documents.routing.push(random() < 0.5 ? randomRouting() : { ...randomRouting(), ...soundlyKnown() });
 }
-/** Each document once, as a program that reads JSON sees it. */
-const distinct = (values) => [...new Set(values.map((value) => JSON.stringify(value)))].map((json) => JSON.parse(json));
-const lines = [];
-for (const [kind, values] of Object.entries(documents)) {
-  for (const value of distinct(values)) {
-    lines.push(JSON.stringify([kind, value, await read[kind](value)]));
-  }
-}
-const text = `[\n${lines.join(',\n')}\n]\n`;
-if (seed === undefined) {
-  await Bun.write(path.join(import.meta.dir, 'delegation-routes.json'), text);
-} else {
-  await Bun.write(Bun.stdout, text);
-}
+await writeVectors(documents, read, seed === undefined ? 'delegation-routes.json' : undefined);

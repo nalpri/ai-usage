@@ -427,7 +427,8 @@ cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
 
 The settings, the rules, the routes, the prompt and the result of a delegation come from `delegation-policy.ts`,
 `delegation-request.ts`, `work-routing.ts`, `delegation-qualification.ts` and `delegation-result.ts` in
-`packages/report-core/src`. `SEED` chooses other questions:
+`packages/report-core/src`, and what a reading of the limits may say from `provider-status.ts` there. `SEED` chooses other
+questions:
 
 ```sh
 bun crates/ai-usage-work/tests/golden/make-delegation-rules.js

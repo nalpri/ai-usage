@@ -1,6 +1,6 @@
 //! Whether a route can take a review now, and every reason why not.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ai_usage_control::routing::IdentityState;
 use ai_usage_domain::executor::ExecutorHarness;
@@ -11,9 +11,12 @@ use ai_usage_domain::quota::observation::QuotaState;
 use ai_usage_domain::quota::status::{ProviderStatus, ProviderStatusSource};
 use ai_usage_domain::quota::window::{QuotaWindow, QuotaWindowScope};
 
-use super::candidates::{Availability, Candidate, Freshness, QUOTA_FRESH_MS, without_repeats};
+use super::candidates::{Availability, Candidate, Freshness, QUOTA_FRESH_MS, account_of, family_of, without_repeats};
+use super::reading::is_sound;
 use super::{Target, is_id, windows};
 
+/// More are not judged at all: a part of them would look like the whole.
+pub(crate) const MAX_CANDIDATES: usize = 128;
 const MAX_WINDOWS: usize = 64;
 
 /// What was found of a route. Nothing here allows anything: it says what stands against it.
@@ -25,12 +28,81 @@ pub struct Evaluation {
     pub missing: Vec<String>,
 }
 
+/// Judges every route, in their order. When something is wrong with the question itself none of them is, and the sentences
+/// say what.
+pub fn evaluate(candidates: &[Candidate<'_>], target: &Target, now: Instant) -> Result<Vec<Evaluation>, Vec<String>> {
+    let refusals = refusals(candidates.len(), target);
+    if !refusals.is_empty() {
+        return Err(refusals);
+    }
+    let question = Question {
+        now,
+        repeated: repeated_ids(candidates),
+        shared: shared_limits(candidates),
+        target,
+    };
+    let evaluations = candidates.iter().map(|candidate| Evaluation::of(candidate, &question));
+    Ok(evaluations.collect())
+}
+
+/// Why nothing is judged.
+fn refusals(candidates: usize, target: &Target) -> Vec<String> {
+    let mut refusals = Vec::new();
+    if candidates > MAX_CANDIDATES {
+        refusals.push(format!(
+            "Routing accepts at most {MAX_CANDIDATES} candidates; no subset was silently selected."
+        ));
+    }
+    if !target.is_named() {
+        refusals.push(
+            "The request must name one exact session or checkout and require a review-capable read-only review."
+                .to_owned(),
+        );
+    }
+    refusals
+}
+
+/// What is asked of each route, with what only shows when they are seen together.
+struct Question<'q> {
+    now: Instant,
+    /// The ids of more than one route. None of them is taken: nothing says which one is meant.
+    repeated: HashSet<&'q str>,
+    /// The limits that more than one account would have for itself.
+    shared: HashSet<Limits<'q>>,
+    target: &'q Target,
+}
+
+/// Whose limits a reading tells: the machine, the provider and the account.
+type Limits<'q> = (&'q str, &'q str, Option<&'q str>);
+
+fn limits_of(quota: &ProviderStatus) -> Limits<'_> {
+    let (family, account) = account_of(quota);
+    (&quota.machine_id, family, account)
+}
+
+fn repeated_ids<'q>(candidates: &'q [Candidate<'_>]) -> HashSet<&'q str> {
+    let mut seen = HashSet::new();
+    let ids = candidates.iter().map(|candidate| candidate.id.as_str());
+    ids.filter(|id| !seen.insert(*id)).collect()
+}
+
+/// The models of one account are one owner.
+fn shared_limits<'q>(candidates: &'q [Candidate<'_>]) -> HashSet<Limits<'q>> {
+    let mut owners = HashMap::new();
+    let owned = candidates.iter().filter_map(|candidate| {
+        let limits = limits_of(candidate.quota?);
+        let first = *owners.entry(limits).or_insert(&candidate.resource);
+        (*first != candidate.resource).then_some(limits)
+    });
+    owned.collect()
+}
+
 impl Evaluation {
-    pub fn of(candidate: &Candidate<'_>, target: &Target, now: Instant) -> Self {
+    fn of(candidate: &Candidate<'_>, question: &Question<'_>) -> Self {
         let mut found = Self::default();
-        found.look_at_route(candidate, target, now);
+        found.look_at_route(candidate, question);
         found.look_at_identity(candidate);
-        found.look_at_quota(candidate, now);
+        found.look_at_quota(candidate, question.now);
         Self {
             exclusions: without_repeats(found.exclusions),
             missing: without_repeats(found.missing),
@@ -57,13 +129,13 @@ impl Evaluation {
         }
     }
 
-    fn look_at_route(&mut self, candidate: &Candidate<'_>, target: &Target, now: Instant) {
+    fn look_at_route(&mut self, candidate: &Candidate<'_>, question: &Question<'_>) {
         let declaration = candidate.declaration;
-        if !is_id(&candidate.id) {
+        if !is_id(&candidate.id) || question.repeated.contains(candidate.id.as_str()) {
             self.exclude("Candidate identity is invalid or duplicated.");
         }
         self.need(is_id(candidate.machine_id), "Candidate machine");
-        if candidate.machine_id != target.machine_id {
+        if candidate.machine_id != question.target.machine_id {
             self.exclude("Candidate machine cannot access this machine-scoped session.");
         }
         if declaration.is_some_and(|declaration| !declaration.is_allowed) {
@@ -71,7 +143,11 @@ impl Evaluation {
         } else {
             self.need(declaration.is_some(), "Review authorization");
         }
-        self.need(candidate.is_admitted, "Authorization bound to a target");
+        let authorized = candidate.authorized_target.as_ref();
+        self.need(authorized.is_some(), "Authorization bound to a target");
+        if authorized.is_some_and(|authorized| !authorized.is_same_as(question.target)) {
+            self.exclude("Authorization belongs to a different target.");
+        }
         if candidate.is_paid_by_use {
             self.exclude(
                 "API billing observed from the CLI sign-in contradicts the declared subscription; outside the \
@@ -95,8 +171,10 @@ impl Evaluation {
             "Read-only review capability",
         );
         self.need(declaration.is_some(), "Review-capable quality");
-        self.need(candidate.evidence_at.is_some(), "Candidate evidence observation time");
-        if candidate.evidence_at.is_some_and(|at| at > now) {
+        let evidence = &candidate.evidence;
+        self.need(is_id(&evidence.source), "Candidate evidence source");
+        self.need(evidence.said_at.is_some(), "Candidate evidence observation time");
+        if evidence.said_at.is_some_and(|at| at > question.now) {
             self.exclude("Candidate evidence is dated after the reference time.");
         }
         if candidate.model.is_none() {
@@ -104,6 +182,10 @@ impl Evaluation {
         }
         if declaration.is_none_or(|declaration| declaration.effort.is_none()) {
             self.miss("Effort was not observed (optional).");
+        }
+        let limits = candidate.quota.map(limits_of);
+        if limits.is_some_and(|limits| question.shared.contains(&limits)) {
+            self.exclude("Quota scope is attributed to multiple candidates; attribution is ambiguous.");
         }
     }
 
@@ -145,7 +227,7 @@ impl Evaluation {
             self.need(false, "Quota observation");
             return;
         };
-        if quota.windows.len() > MAX_WINDOWS {
+        if quota.windows.len() > MAX_WINDOWS || !is_sound(quota, now) {
             self.exclude("Quota observation is invalid or exceeds the window budget.");
             return;
         }
@@ -154,10 +236,14 @@ impl Evaluation {
         if read_at.is_some_and(|at| at > now) {
             self.exclude("Quota observation is dated after the reference time.");
         }
-        self.need(
-            candidate.account_scope.is_some_and(is_id),
-            "Known account scope for quota attribution",
-        );
+        let (family, account) = account_of(quota);
+        if family != family_of(candidate.harness) {
+            self.exclude("Quota provider does not match the candidate harness.");
+        }
+        if quota.machine_id != candidate.machine_id {
+            self.exclude("Quota machine does not match the candidate machine.");
+        }
+        self.look_at_account(candidate, account);
         let is_read = matches!(
             quota.source,
             ProviderStatusSource::LiveApi | ProviderStatusSource::LocalHistory
@@ -168,9 +254,8 @@ impl Evaluation {
         let state = state_at(quota, now);
         // A provider is partly known when one of its windows is blocked or cannot be judged. Each window is looked at
         // below, so that one of a single model leaves the others of the account.
-        let is_of_window = |window: &QuotaWindow| {
-            window.blocked || (candidate.harness == ExecutorHarness::Codex && is_availability_window(&window.id))
-        };
+        let is_codex = family == family_of(ExecutorHarness::Codex);
+        let is_of_window = |window: &QuotaWindow| window.blocked || (is_codex && is_availability_window(&window.id));
         let is_partly_known = state == QuotaState::Partial && quota.windows.iter().any(is_of_window);
         if state != QuotaState::Ok && !is_partly_known {
             self.exclude(format!(
@@ -185,6 +270,16 @@ impl Evaluation {
                 self.exclude("Quota observation contains duplicate window identities.");
             }
             self.look_at_window(window, candidate.model, now);
+        }
+    }
+
+    /// Limits that name no account are bound by a declaration alone, and those that name one are of that one.
+    fn look_at_account(&mut self, candidate: &Candidate<'_>, of_limits: Option<&str>) {
+        let own = candidate.account_scope.filter(|account| is_id(account));
+        let is_bound = own.is_some() && (of_limits.is_some() || candidate.declaration.is_some());
+        self.need(is_bound, "Known account scope for quota attribution");
+        if is_bound && of_limits.is_some() && of_limits != own {
+            self.exclude("Quota account scope does not match the candidate account.");
         }
     }
 

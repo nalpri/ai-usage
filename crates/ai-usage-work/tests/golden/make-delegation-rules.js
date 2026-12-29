@@ -10,6 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { writeVectors } from './vectors.js';
 
 // A moment that is written without an offset is read on the clocks of the machine.
 const ZONE = 'Europe/Paris';
@@ -429,17 +430,4 @@ for (let made = 0; made < Number(count); made += 1) {
   documents.selection.push(randomlyAltered([CHOICE, ABSTENTION], SELECTION_VALUES));
   documents.settings.push(randomlyAltered([SETTINGS], SETTINGS_VALUES));
 }
-/** Each document once, as a program that reads JSON sees it. */
-const distinct = (values) => [...new Set(values.map((value) => JSON.stringify(value)))].map((json) => JSON.parse(json));
-const lines = [];
-for (const [kind, values] of Object.entries(documents)) {
-  for (const value of distinct(values)) {
-    lines.push(JSON.stringify([kind, value, await read[kind](value)]));
-  }
-}
-const text = `[\n${lines.join(',\n')}\n]\n`;
-if (seed === undefined) {
-  await Bun.write(path.join(import.meta.dir, 'delegation-rules.json'), text);
-} else {
-  await Bun.write(Bun.stdout, text);
-}
+await writeVectors(documents, read, seed === undefined ? 'delegation-rules.json' : undefined);
