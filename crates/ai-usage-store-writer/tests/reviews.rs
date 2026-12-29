@@ -123,15 +123,14 @@ fn patch_and_outcome_decoders_reject_unknown_fields_and_states() {
 }
 
 #[test]
-fn recovery_visits_every_live_row_and_preserves_the_pid_storage_type() {
+fn recovery_visits_every_live_row_and_reports_the_pid_as_json() {
     use ai_usage_store_writer::delegations;
-    use rusqlite::types::Value as Sql;
     use serde_json::json;
     let (_temp, mut w) = store();
-    for (index, id) in ["bad-number", "bad-text", "healthy"].iter().enumerate() {
+    for (index, id) in ["bad-number", "bad-text", "bad-blob", "healthy"].iter().enumerate() {
         let mut a = attempt(id, &format!("/attempt/{id}"));
         a.requested_at = format!("2026-10-25T10:00:0{index}.000Z");
-        a.reservation.as_mut().unwrap().max_concurrent = 6;
+        a.reservation.as_mut().unwrap().max_concurrent = 8;
         let mut j = jobs::job(id, &format!("/job/{id}"));
         j.requested_at = a.requested_at.clone();
         assert!(matches!(
@@ -143,7 +142,7 @@ fn recovery_visits_every_live_row_and_preserves_the_pid_storage_type() {
                 &mut w,
                 &j,
                 delegations::Limits {
-                    max_concurrent: 6,
+                    max_concurrent: 8,
                     ..jobs::LIMITS
                 }
             )
@@ -151,14 +150,19 @@ fn recovery_visits_every_live_row_and_preserves_the_pid_storage_type() {
             delegations::RequestResult::Inserted { .. }
         ));
     }
-    edit(&mut w,"UPDATE review_attempts SET pid=CASE attempt_id WHEN 'bad-number' THEN 1.5 WHEN 'bad-text' THEN '12a' ELSE 12 END;
-    UPDATE delegation_jobs SET pid=CASE job_id WHEN 'bad-number' THEN 1.5 WHEN 'bad-text' THEN '12a' ELSE 12 END;");
+    edit(
+        &mut w,
+        "UPDATE review_attempts SET pid=CASE attempt_id
+            WHEN 'bad-number' THEN 1.5 WHEN 'bad-text' THEN '12a' WHEN 'bad-blob' THEN X'0005' ELSE 12 END;
+         UPDATE delegation_jobs SET pid=CASE job_id
+            WHEN 'bad-number' THEN 1.5 WHEN 'bad-text' THEN '12a' WHEN 'bad-blob' THEN X'0005' ELSE 12 END;",
+    );
     let mut seen = Vec::new();
     let mut observe = |r: &reviews::LiveRow| {
         seen.push(r.pid.clone());
         "restart".into()
     };
-    let expected = json!({"lost":["bad-number","bad-text","healthy"]});
+    let expected = json!({"lost":["bad-number","bad-text","bad-blob","healthy"]});
     assert_eq!(
         reviews::mark_review_attempts_lost(&mut w, "desk", LATER, &mut observe).unwrap(),
         expected
@@ -167,8 +171,81 @@ fn recovery_visits_every_live_row_and_preserves_the_pid_storage_type() {
         delegations::mark_delegation_jobs_lost(&mut w, "desk", LATER, &mut observe).unwrap(),
         expected
     );
-    assert_eq!(seen.len(), 6);
-    for group in seen.chunks(3) {
-        assert_eq!(group, [Sql::Real(1.5), Sql::Text("12a".into()), Sql::Integer(12)]);
+    assert_eq!(seen.len(), 8);
+    for group in seen.chunks(4) {
+        assert_eq!(group, [json!(1.5), json!("12a"), json!({"0":0,"1":5}), json!(12)]);
     }
+}
+
+#[test]
+fn explicit_json_null_clears_the_sql_column_and_keeps_both_pages_readable() {
+    use ai_usage_store::{delegations::query_delegation_jobs, reviews::query_review_attempts};
+    use ai_usage_store_writer::{delegations as d, reviews::Field};
+    let (_temp, mut w) = store();
+    let mut a = attempt("a", "/a");
+    a.reservation.as_mut().unwrap().max_concurrent = 2;
+    reviews::request_review_attempt(&mut w, &a).unwrap();
+    let limits = d::Limits {
+        max_concurrent: 2,
+        ..jobs::LIMITS
+    };
+    d::request_delegation_job(&mut w, &jobs::job("j", "/b"), limits).unwrap();
+    // Start with non-null columns so skipping the assignment would also fail.
+    edit(
+        &mut w,
+        "UPDATE review_attempts SET scope_json='{}',guarantee_json='{}';
+        UPDATE delegation_jobs SET usage_json='{}',executed_scope_json='{}',guarantee_json='{}';",
+    );
+    let clear = || Field::Set(Some(Value::Null));
+    let review = reviews::Transition {
+        at: LATER.into(),
+        from_states: None,
+        patch: reviews::Patch {
+            scope: clear(),
+            guarantee: clear(),
+            ..Default::default()
+        },
+    };
+    let job = d::Transition {
+        at: LATER.into(),
+        from_states: None,
+        patch: d::Patch {
+            executed_scope: clear(),
+            guarantee: clear(),
+            outcome: d::Outcome {
+                usage: clear(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    };
+    assert_eq!(
+        reviews::transition_review_attempt(&mut w, "a", &review).unwrap()["applied"],
+        true
+    );
+    assert_eq!(
+        d::transition_delegation_job(&mut w, "j", &job).unwrap()["applied"],
+        true
+    );
+    let view = snapshot(&w);
+    view.read("checkNulls", |db| {
+        let cleared: bool = db.query_row(
+            "SELECT a.scope_json IS NULL AND a.guarantee_json IS NULL
+            AND j.usage_json IS NULL AND j.executed_scope_json IS NULL AND j.guarantee_json IS NULL
+            FROM review_attempts a, delegation_jobs j WHERE a.attempt_id='a' AND j.job_id='j'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(cleared);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        query_review_attempts(&view, &Default::default())
+            .unwrap()
+            .attempts
+            .len(),
+        1
+    );
+    assert_eq!(query_delegation_jobs(&view, &Default::default()).unwrap().jobs.len(), 1);
 }

@@ -3,10 +3,7 @@
 mod contract;
 mod tally;
 pub use crate::reviews::LIVE_SQL;
-pub use tally::{
-    CatalogEntry, MAX_CATALOG_ENTRIES, MAX_ENTRY_HARNESSES, MAX_GROUPS, query_delegation_catalog_tally,
-    query_delegation_model_tally,
-};
+pub use tally::{CatalogEntry, query_delegation_catalog_tally, query_delegation_model_tally};
 
 use crate::{
     StoreError, StoreErrorReason, StoreFailure, StoreSnapshot,
@@ -21,8 +18,8 @@ use std::path::Path;
 pub(crate) const DELEGATION_TABLES: [&str; 3] =
     ["delegation_jobs", "delegation_evaluations", "delegation_qualifications"];
 pub const MAX_LIST_LIMIT: usize = 200;
-pub const MAX_EVALUATION_JOB_IDS: usize = 200;
-pub const MAX_RETRY_CHAIN_DEPTH: usize = 16;
+const MAX_EVALUATION_JOB_IDS: usize = 200;
+const MAX_RETRY_CHAIN_DEPTH: usize = 16;
 
 const JOB_COLUMNS: &str = "job_id, machine_id, idempotency_key, request_digest, request_json, action, task_category,
   checkout_path, retry_of, attempt_number, qualification_id, qualification_json, selection_json,
@@ -100,7 +97,7 @@ pub struct Query {
     pub limit: Option<usize>,
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Default, Serialize)]
 pub struct Jobs {
     pub jobs: Vec<Value>,
     pub skipped: usize,
@@ -159,7 +156,7 @@ fn query_page(store: &StoreSnapshot, q: &Query, limit: usize) -> Result<Jobs, St
     })
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Default, Serialize)]
 pub struct Evaluations {
     pub evaluations: Vec<Value>,
     pub skipped: usize,

@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_domain::json_output;
+pub use ai_usage_domain::review::{AttemptState, JobRefusal, JobState};
 use ai_usage_domain::work_command::WorkThreadResult;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -23,52 +24,12 @@ const PREVIEW_WARNINGS: usize = 20;
 const PREVIEW_WARNING_UNITS: usize = 512;
 
 vocabulary! {
-    pub enum JobState {
-        Requested = "requested",
-        Starting = "starting",
-        Running = "running",
-        Finished = "finished",
-        Failed = "failed",
-        Cancelled = "cancelled",
-        Refused = "refused",
-        Abstained = "abstained",
-        Lost = "lost",
-    }
-}
-
-vocabulary! {
     pub enum JobCancellation {
         Cancelling = "cancelling",
         AlreadyEnded = "already-ended",
         NotFound = "not-found",
         /// Nobody knows whether the job still runs, and the engine stops no process it did not start.
         NotCancellableLost = "not-cancellable-lost",
-    }
-}
-
-vocabulary! {
-    pub enum JobRefusal {
-        InvalidRequest = "invalid-request",
-        ActionUnsupported = "action-unsupported",
-        ScopeUnsupported = "scope-unsupported",
-        ScopeUnavailable = "scope-unavailable",
-        ScopeChanged = "scope-changed",
-        CheckoutUnavailable = "checkout-unavailable",
-        CheckoutNotAdmitted = "checkout-not-admitted",
-        NoAdmissibleRoute = "no-admissible-route",
-        RouteNotAdmissible = "route-not-admissible",
-        QualificationUnknown = "qualification-unknown",
-        QualificationExpired = "qualification-expired",
-        QualificationMismatch = "qualification-mismatch",
-        PolicyChanged = "policy-changed",
-        IdentityChanged = "identity-changed",
-        TargetReserved = "target-reserved",
-        PoolBusy = "pool-busy",
-        AttemptsExhausted = "attempts-exhausted",
-        IdempotencyConflict = "idempotency-conflict",
-        ExecutorUnavailable = "executor-unavailable",
-        RecursiveDelegation = "recursive-delegation",
-        EngineStopping = "engine-stopping",
     }
 }
 
@@ -94,18 +55,6 @@ vocabulary! {
         /// The configuration changed since it was read. Nothing was written.
         RevisionConflict = "revision-conflict",
         Invalid = "invalid",
-    }
-}
-
-vocabulary! {
-    pub enum AttemptState {
-        Requested = "requested",
-        Starting = "starting",
-        Running = "running",
-        Finished = "finished",
-        Failed = "failed",
-        Refused = "refused",
-        Lost = "lost",
     }
 }
 

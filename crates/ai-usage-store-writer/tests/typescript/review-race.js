@@ -13,8 +13,11 @@ if (!(directory.startsWith(realpathSync(tmpdir()) + path.sep) && existsSync(dbPa
 }
 const request = JSON.parse(process.env.REVIEW_RACE_REQUEST);
 const deadline = Date.now() + 60_000;
-writeFileSync('bun.ready', '');
-while (!existsSync('start')) {
+const replay = process.argv[2] === 'replay';
+if (!replay) {
+  writeFileSync('bun.ready', '');
+}
+while (!(replay || existsSync('start') || existsSync('bun.start'))) {
   if (Date.now() >= deadline) {
     throw new Error('Race barrier timed out');
   }
@@ -22,9 +25,12 @@ while (!existsSync('start')) {
 }
 const args = { ...request, dbPath };
 const result = await runPromise(request.job ? requestDelegationJob(args) : requestReviewAttempt(args));
-if (result.kind === 'inserted') {
+if (replay) {
+  writeFileSync('bun.replay', JSON.stringify(result));
+} else if (result.kind === 'inserted') {
   writeFileSync('bun.committed', '');
   await Bun.sleep(Math.max(0, deadline - Date.now()));
   throw new Error('Winner was never stopped');
+} else {
+  writeFileSync('bun.reply', result.kind);
 }
-writeFileSync('bun.reply', result.kind);

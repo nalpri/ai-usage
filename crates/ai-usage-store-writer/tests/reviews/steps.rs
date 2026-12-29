@@ -50,19 +50,12 @@ fn apply(w: &mut StoreWriter, op: &str, i: &Value) -> Result<Value, StoreError> 
         input
     };
     let reason = |row: &r::LiveRow| {
-        use rusqlite::types::Value as Sql;
         let text = s("reason");
-        if i["includePid"] != true {
-            return text.to_owned();
+        if i["includePid"] == true {
+            format!("{text} {}", row.pid)
+        } else {
+            text.to_owned()
         }
-        let pid = match &row.pid {
-            Sql::Real(number) => json!(number),
-            Sql::Text(text) => json!(text),
-            Sql::Integer(number) => json!(number),
-            Sql::Null => Value::Null,
-            Sql::Blob(_) => unreachable!("no blobs in the fixture"),
-        };
-        format!("{text} {pid}")
     };
     match op {
         "damage" => damage(w, s("fixture")),

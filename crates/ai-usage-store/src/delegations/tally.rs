@@ -5,9 +5,9 @@ use ai_usage_domain::executor::ExecutorHarness;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub const MAX_GROUPS: usize = 200;
-pub const MAX_CATALOG_ENTRIES: usize = 64;
-pub const MAX_ENTRY_HARNESSES: usize = 4;
+const MAX_GROUPS: usize = 200;
+const MAX_CATALOG_ENTRIES: usize = 64;
+const MAX_ENTRY_HARNESSES: usize = 4;
 
 pub fn query_delegation_model_tally(store: &StoreSnapshot) -> Result<Value, StoreError> {
     store.read("queryDelegationModelTally", |db| {
