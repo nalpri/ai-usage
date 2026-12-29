@@ -642,7 +642,7 @@ const threadRow = (thread) => {
   ];
 };
 
-const homeOf = () => {
+export const homeOf = () => {
   const home = {
     at: Date.parse('2026-02-01T00:00:00Z') + below(280 * 86_400) * 1000,
     archive: chance(0.6),
@@ -692,14 +692,16 @@ const homeOf = () => {
   };
 };
 
-const writeHome = (home, { files, database }) => {
+export const writeHome = (home, { files, database }) => {
   const codex = path.join(home, '.codex');
   mkdirSync(path.join(codex, 'sessions'), { recursive: true });
   for (const { path: name, text, modified, damaged: isDamaged } of files) {
     const target = path.join(codex, name);
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, name.endsWith('.zst') && !isDamaged ? zstdCompressSync(text) : text);
-    utimesSync(target, modified, modified);
+    if (import.meta.main) {
+      utimesSync(target, modified, modified);
+    }
   }
   if (database) {
     const target = path.join(codex, database.path);
@@ -755,39 +757,41 @@ const skillsOf = ({ observations, observationCompleteness: { exposure, invocatio
 });
 const fixedHomes = process.argv.length > 2 ? [...FIXED, largeSkillsHome] : FIXED;
 const MACHINE = { id: 'machine-1', label: 'Machine one' };
-const temporary = mkdtempSync(path.join(tmpdir(), 'codex-golden-'));
-const homes = [];
-try {
-  while (homes.length < Number(count)) {
-    const home = (fixedHomes[homes.length] ?? homeOf)();
-    const directory = path.join(temporary, String(homes.length));
-    writeHome(directory, home);
-    const result = await collect(directory, home.budget);
-    rmSync(directory, { recursive: true });
-    homes.push({
-      ...home,
-      retired: result.retiredSourceSessionIds,
-      // As the engine imports them.
-      rows: result.rows
-        .map(stripProjectPath)
-        .map((row) => JSON.stringify(prepareMergeRow(toSerializedMergeRow(row, MACHINE)).row)),
-      warnings: result.warnings.map(
-        ({ operation, rejectedRecords, withheldSessions, affectedSessions, lastObservedAt }) => [
-          operation,
-          rejectedRecords ?? null,
-          withheldSessions ?? null,
-          affectedSessions ?? null,
-          lastObservedAt ?? null,
-        ],
-      ),
-      skills: skillsOf(result),
-      work: result.workObservations,
-    });
+if (import.meta.main) {
+  const temporary = mkdtempSync(path.join(tmpdir(), 'codex-golden-'));
+  const homes = [];
+  try {
+    while (homes.length < Number(count)) {
+      const home = (fixedHomes[homes.length] ?? homeOf)();
+      const directory = path.join(temporary, String(homes.length));
+      writeHome(directory, home);
+      const result = await collect(directory, home.budget);
+      rmSync(directory, { recursive: true });
+      homes.push({
+        ...home,
+        retired: result.retiredSourceSessionIds,
+        // As the engine imports them.
+        rows: result.rows
+          .map(stripProjectPath)
+          .map((row) => JSON.stringify(prepareMergeRow(toSerializedMergeRow(row, MACHINE)).row)),
+        warnings: result.warnings.map(
+          ({ operation, rejectedRecords, withheldSessions, affectedSessions, lastObservedAt }) => [
+            operation,
+            rejectedRecords ?? null,
+            withheldSessions ?? null,
+            affectedSessions ?? null,
+            lastObservedAt ?? null,
+          ],
+        ),
+        skills: skillsOf(result),
+        work: result.workObservations,
+      });
+    }
+  } finally {
+    rmSync(temporary, { recursive: true });
   }
-} finally {
-  rmSync(temporary, { recursive: true });
+  const lines = homes.map((home) => JSON.stringify(home));
+  await Bun.write(file, `{"now":${JSON.stringify(NOW)},"homes":[\n${lines.join(',\n')}\n]}\n`);
+  const sessions = homes.reduce((sum, { rows }) => sum + rows.length, 0);
+  process.stdout.write(`seed ${seed}: ${homes.length} homes, ${sessions} rows\n`);
 }
-const lines = homes.map((home) => JSON.stringify(home));
-await Bun.write(file, `{"now":${JSON.stringify(NOW)},"homes":[\n${lines.join(',\n')}\n]}\n`);
-const sessions = homes.reduce((sum, { rows }) => sum + rows.length, 0);
-process.stdout.write(`seed ${seed}: ${homes.length} homes, ${sessions} rows\n`);

@@ -126,3 +126,20 @@ const CURRENT: Layout = Layout {
             AND c.type = 'object' AND json_extract(c.value, '$.type') = 'tool'
         GROUP BY sm.session_id, sm.id",
 };
+
+/// Keep the same metric columns (including their positions) for a single Session.
+pub(super) const DETAIL_MESSAGES: &str = concat!(
+    "SELECT id,json_extract(data,'$.role'),",
+    metrics!(),
+    ",json_extract(data,'$.parentID'),coalesce(json_extract(data,'$.variant'),json_extract(data,'$.model.variant'))
+ FROM message WHERE session_id=?1 AND json_valid(data) ORDER BY time_created,id LIMIT 2049"
+);
+pub(super) const CURRENT_MESSAGES: &str = concat!(
+    "SELECT id,type,",
+    metrics!(),
+    ",NULL,coalesce(json_extract(data,'$.variant'),json_extract(data,'$.model.variant'))
+ FROM session_message WHERE session_id=?1 AND type IN ('user','assistant','compaction') AND json_valid(data)
+ AND (type!='compaction' OR (",
+    is_measured!(),
+    ")) ORDER BY seq,time_created,id LIMIT 2049"
+);

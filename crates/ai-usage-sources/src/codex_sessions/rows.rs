@@ -153,7 +153,7 @@ const fn milliseconds(ms: i64) -> f64 {
 }
 
 /// The work of each model, at the prices of its time.
-fn segments(session: &CodexSession, now: Instant) -> Vec<ModelSegment> {
+pub(super) fn segments(session: &CodexSession, now: Instant) -> Vec<ModelSegment> {
     if !session.phases.is_empty() && session.phase_tokens() == session.tokens {
         let mut segments: Vec<ModelSegment> = Vec::new();
         for phase in &session.phases {

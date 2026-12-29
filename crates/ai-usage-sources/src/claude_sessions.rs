@@ -18,6 +18,7 @@ mod names;
 mod prompt_history;
 mod record;
 mod rounds;
+pub(crate) use rounds::detail::read as read_analysis;
 mod rows;
 mod settings;
 mod shell;
@@ -393,7 +394,10 @@ fn read_with(
     let session_id = id_of(path);
     let mut reader = TranscriptReader::new(&session_id, zone);
     let whole = read_records(path, budget.limits(), cancellation, |line| reader.visit(line))?;
-    Ok(reader.finish(whole.oversized, &beside.read(), order))
+    let sidecars = beside
+        .read(cancellation)
+        .ok_or_else(|| input::HistoryFault::Cancelled.at(path))?;
+    Ok(reader.finish(whole.oversized, &sidecars, order))
 }
 
 /// An agent has none of its own.
