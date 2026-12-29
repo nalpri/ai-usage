@@ -55,6 +55,8 @@ case "$mode" in
     printf %s "$!" > "$HOME/child" ;;
 esac
 
+# Deeper than a reader of whole values goes.
+deep=$(printf '%0200d' 0 | tr 0 '[')$(printf '%0200d' 0 | tr 0 ']')
 echo '{"type":"unknown"}'
 echo '{"half":'
 if [ "$1" = exec ]; then
@@ -79,6 +81,10 @@ if [ "$1" = exec ]; then
       printf '%s\n' '{"type":"error","message":"Bearer abc.def-ghi\tpk-abcdefgh rk-abcdefgh eyJabcdefgh.abcdefgh.sig\u0007end"}' ;;
     array) echo '{"type":"turn.failed","error":[],"message":"ignored"}' ;;
     primitive) echo '{"type":"turn.failed","error":false,"message":"event"}' ;;
+    infinite) echo '{"type":"turn.failed","error":1e400,"message":"event"}' ;;
+    # Without regard to case, these two letters are a K and an S.
+    folded) printf '%s\n' '{"type":"error","message":"Bearer \u212aabcdefgh Bearer \u017fabcdefgh"}' ;;
+    nested) echo "{\"more\":$deep,\"type\":\"error\",\"message\":\"event\"}" ;;
     echo) echo '{"type":"error","message":"private response"}' ;;
     prompt) printf '%s\n' '{"type":"error","message":"failed: Synthetic prompt\n<<<patch\n+é\n>>>end of patch\n"}' ;;
     twice) echo "$turn" ;;
@@ -113,6 +119,7 @@ else
     error) echo '{"type":"result","is_error":true,"subtype":"error_max_turns","result":"private response"}'; exit 0 ;;
     echo) echo '{"type":"result","is_error":true,"subtype":"private response","result":"private response"}'; exit 0 ;;
     prompt) printf '%s\n' '{"type":"result","is_error":true,"subtype":"Synthetic prompt\n<<<patch\n+é\n>>>end of patch\n"}'; exit 0 ;;
+    nested) echo "{\"more\":$deep,\"type\":\"result\",\"is_error\":true,\"subtype\":\"error_max_turns\"}"; exit 0 ;;
     absent) echo '{"type":"result"}'; exit 0 ;;
   esac
   printf '{"type":"result","duration_ms":1234,"session_id":"result-session","num_turns":3,"usage":{"cache_read_input_tokens":50,"input_tokens":100,"output_tokens":20},"result":"'

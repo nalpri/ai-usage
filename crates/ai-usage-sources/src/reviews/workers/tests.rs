@@ -312,17 +312,24 @@ async fn no_probe_for_bad_markers_and_unresolved_executables() {
             assert_eq!(error.kind, kind);
             assert!(error.to_string() == message);
             assert!(!f.home.join("probes").exists());
-            for marker in [
-                MARKER.to_uppercase(),
-                format!("ai-usage-delegation-{MARKER}"),
-                MARKER.replace('-', ""),
-                format!("{MARKER}\n"),
-            ] {
-                f.spec.launch_marker = marker;
-                let error = f.refused().await;
-                assert_eq!(error.kind, Failure::SpawnFailed);
-                assert_eq!(error.to_string(), "the launch marker must be a lowercase UUID");
-            }
+            // Two things are wrong. Of a Codex that is not there, the TypeScript application tells last.
+            f.spec.launch_marker = MARKER.to_uppercase();
+            let is_told_last = harness == ExecutorHarness::Codex && kind == Failure::ExecutableMissing;
+            let expected = if is_told_last { Failure::SpawnFailed } else { kind };
+            assert_eq!(f.refused().await.kind, expected);
+        }
+        for marker in [
+            MARKER.to_uppercase(),
+            format!("ai-usage-delegation-{MARKER}"),
+            MARKER.replace('-', ""),
+            format!("{MARKER}\n"),
+        ] {
+            let mut f = Fixture::new(harness, "success");
+            f.spec.launch_marker = marker;
+            let error = f.refused().await;
+            assert_eq!(error.kind, Failure::SpawnFailed);
+            assert_eq!(error.to_string(), "the launch marker must be a lowercase UUID");
+            assert!(!f.home.join("probes").exists());
         }
         let f = Fixture::new(harness, "success");
         fs::remove_file(f.home.join("client")).unwrap();
@@ -387,9 +394,19 @@ async fn private_paths_and_arguments_cannot_redirect_a_run() {
         assert!(!f.home.join("probes").exists());
     }
     for harness in ExecutorHarness::ALL {
-        let mut f = Fixture::new(harness, "success");
-        f.spec.model = Some("--full-auto".into());
-        f.refused().await;
+        for name in ["model", "effort"] {
+            let mut f = Fixture::new(harness, "success");
+            let option = if name == "model" {
+                &mut f.spec.model
+            } else {
+                &mut f.spec.effort
+            };
+            *option = Some("--full-auto".into());
+            let error = f.refused().await;
+            assert_eq!(error.kind, Failure::SpawnFailed);
+            assert_eq!(error.to_string(), format!("the {name} must not begin with -"));
+            assert!(!f.home.join("probes").exists());
+        }
     }
     for suffix in ["schema.json", "last-message.txt"] {
         let f = Fixture::codex("success");
@@ -400,18 +417,41 @@ async fn private_paths_and_arguments_cannot_redirect_a_run() {
         fs::write(&file, "previous").unwrap();
         let error = f.refused().await;
         assert_eq!(error.kind, Failure::SpawnFailed);
-        if suffix == "schema.json" {
-            assert_eq!(
-                error.to_string(),
-                "the output schema could not be written to the private directory: EEXIST"
-            );
-        }
+        let expected = if suffix == "schema.json" {
+            "the output schema could not be written to the private directory: EEXIST"
+        } else {
+            "the private output path is not available"
+        };
+        assert_eq!(error.to_string(), expected);
         assert!(fs::read_to_string(file).unwrap() == "previous");
     }
+    let f = Fixture::codex("success");
+    fs::remove_dir(&f.spec.private_directory).unwrap();
+    fs::write(&f.spec.private_directory, "").unwrap();
+    let error = f.refused().await;
+    assert_eq!(error.kind, Failure::SpawnFailed);
+    assert_eq!(
+        error.to_string(),
+        "the output schema could not be written to the private directory: ENOTDIR"
+    );
     for mode in ["link", "pipe"] {
         let result = Fixture::codex(mode).run().await;
         assert!(result.final_text.is_none());
         assert_eq!(result.kind, Kind::Failed);
+    }
+}
+
+#[tokio::test]
+async fn a_cap_of_no_turn_is_left_to_the_client() {
+    for harness in ExecutorHarness::ALL {
+        let mut f = Fixture::new(harness, "success");
+        f.spec.limits.turns = 0;
+        let launch = f.start().await.unwrap();
+        let cap = launch.args.iter().skip_while(|arg| *arg != "--max-turns").nth(1);
+        // Codex knows no such option.
+        let expected = (harness == ExecutorHarness::ClaudeCode).then_some("0");
+        assert_eq!(cap.map(String::as_str), expected);
+        assert_eq!(f.finish(launch).await.kind, Kind::Finished);
     }
 }
 
@@ -452,17 +492,6 @@ async fn spawn_failure_removes_the_schema_and_names_only_the_os_code() {
 }
 
 #[tokio::test]
-async fn echoes_cannot_enter_diagnostics() {
-    for harness in ExecutorHarness::ALL {
-        let f = Fixture::new(harness, "echo");
-        let outcome = f.run().await;
-        assert!(outcome.final_text.as_deref() == Some("private response"));
-        let reason = outcome.failure_reason.unwrap();
-        assert!(!reason.contains("private response") && !reason.contains("Synthetic prompt"));
-    }
-}
-
-#[tokio::test]
 async fn stream_and_file_cut_before_the_first_incomplete_character() {
     for (harness, mode) in [
         (ExecutorHarness::ClaudeCode, "long"),
@@ -499,8 +528,8 @@ async fn first_request_wins_and_the_whole_group_ends() {
             let launch = f.start().await.unwrap();
             f.written("ready").await;
             within(f.events.init.notified()).await;
-            launch.terminate(why);
-            launch.terminate(Termination::Shutdown);
+            launch.stop.terminate(why);
+            launch.stop.terminate(Termination::Shutdown);
             advance(Duration::ZERO).await;
             advance(LONG * 2).await;
             let end = f.finish(launch).await;
@@ -524,7 +553,7 @@ async fn blocked_stdin_cannot_hold_the_deadline_or_the_grace() {
         f.written("ready").await;
         advance(LONG).await;
         within(f.events.beat.notified()).await;
-        launch.terminate(Termination::Cancel);
+        launch.stop.terminate(Termination::Cancel);
         advance(LONG * 2).await;
         let end = f.finish(launch).await;
         assert_eq!(end.result_kind, ResultKind::Timeout);
@@ -546,7 +575,7 @@ async fn inherited_output_and_a_late_stop_do_not_relabel_the_result() {
         let launch = f.start().await.unwrap();
         within(f.events.init.notified()).await;
         exited(launch.pid).await;
-        launch.terminate(Termination::Cancel);
+        launch.stop.terminate(Termination::Cancel);
         advance(Duration::from_secs(3)).await;
         assert!(!launch.task.is_finished());
         gate.notify_one();
@@ -568,7 +597,7 @@ async fn a_refused_init_and_a_held_beat_do_not_hold_a_stop() {
         within(f.events.init.notified()).await;
         advance(LONG / 4).await;
         within(f.events.beat.notified()).await;
-        launch.terminate(Termination::Cancel);
+        launch.stop.terminate(Termination::Cancel);
         let result = f.finish(launch).await;
         assert_eq!(result.result_kind, ResultKind::Cancelled);
         assert_eq!(result.exit_code, Some(143));
@@ -643,7 +672,7 @@ async fn an_unfinished_init_holds_delivery_but_cannot_keep_the_group_alive() {
         let launch = f.start().await.unwrap();
         within(f.events.init.notified()).await;
         f.written("ready").await;
-        launch.terminate(Termination::Shutdown);
+        launch.stop.terminate(Termination::Shutdown);
         exited(launch.pid).await;
         gone(f.written("child").await.parse().unwrap()).await;
         assert!(!launch.task.is_finished());
@@ -665,7 +694,7 @@ async fn a_refused_heartbeat_does_not_stop_the_client() {
             advance(LONG / 4).await;
             within(f.events.beat.notified()).await;
         }
-        launch.terminate(Termination::Cancel);
+        launch.stop.terminate(Termination::Cancel);
         assert_eq!(f.finish(launch).await.result_kind, ResultKind::Cancelled);
     }
 }
@@ -689,15 +718,5 @@ async fn an_old_cli_must_offer_every_control_and_every_requested_option() {
             assert!(error.to_string().contains(&format!("does not offer {missing};")));
             f.empty();
         }
-    }
-}
-
-#[tokio::test]
-async fn even_a_prompt_in_the_failure_event_is_private() {
-    for harness in ExecutorHarness::ALL {
-        let f = Fixture::new(harness, "prompt");
-        let outcome = f.run().await;
-        let reason = outcome.failure_reason.unwrap();
-        assert!(!reason.contains("Synthetic prompt"));
     }
 }

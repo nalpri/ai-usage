@@ -171,6 +171,66 @@
         "kind": "failed"
       }
     },
+    "echo": {
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "private response",
+        "nativeSessionId": "native-session",
+        "numTurns": null,
+        "resolvedModel": "actual",
+        "usage": null,
+        "failureReason": "the harness reported an error result (private response)",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "prompt": {
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": null,
+        "nativeSessionId": "native-session",
+        "numTurns": null,
+        "resolvedModel": "actual",
+        "usage": null,
+        "failureReason": "the harness reported an error result (Synthetic prompt\n<<<patch\n+é\n>>>end of patch\n)",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "nested": {
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": null,
+        "nativeSessionId": "native-session",
+        "numTurns": null,
+        "resolvedModel": "actual",
+        "usage": null,
+        "failureReason": "the harness reported an error result (error_max_turns)",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
     "result-only": {
       "init": [],
       "end": {
@@ -402,6 +462,81 @@
         "kind": "failed"
       }
     },
+    "echo": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "private response",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex error: private response",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "prompt": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex error: failed: Synthetic prompt <<<patch +é >>>end of patch",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "nested": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex error: event",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
     "array": {
       "init": [
         [
@@ -448,6 +583,56 @@
           "source": "harness-reported"
         },
         "failureReason": "codex turn.failed: event",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "infinite": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex turn.failed: event",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "folded": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex error: [redacted] [redacted]",
         "kind": "failed",
         "resultKind": "error"
       }

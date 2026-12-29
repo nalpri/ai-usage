@@ -138,10 +138,24 @@ for (const adapter of [claudeReviewWorkerAdapter, codexReviewWorkerAdapter]) {
     'probe-error',
     'overflow',
     'line',
+    'echo',
+    'prompt',
+    'nested',
   ];
   modes.push(
     ...(adapter.harness === 'codex'
-      ? ['array', 'primitive', 'redactions', 'twice', 'partial', 'config-race', 'fallback', 'blank']
+      ? [
+          'array',
+          'primitive',
+          'infinite',
+          'folded',
+          'redactions',
+          'twice',
+          'partial',
+          'config-race',
+          'fallback',
+          'blank',
+        ]
       : ['result-only', 'absent']),
   );
   const results = {};

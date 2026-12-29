@@ -1,7 +1,7 @@
 //! Claude reports a total in its last result. Codex reports a delta per completed turn.
 
 use ai_usage_domain::{
-    json_input::from_str,
+    json_input::{is_out_of_range, members},
     text::{cut, single_spaced, trimmed},
 };
 use regex::Regex;
@@ -17,6 +17,24 @@ use super::{
 use crate::pattern::pattern;
 
 pub(super) const MAX_BYTES: usize = 32 * 1024;
+
+/// What is read of a line of either client, and of the objects in these members only their own texts and numbers.
+/// Whatever else is there may be nested as deep as it likes.
+const MEMBERS: [&str; 13] = [
+    "duration_ms",
+    "error",
+    "is_error",
+    "item",
+    "message",
+    "model",
+    "num_turns",
+    "result",
+    "session_id",
+    "subtype",
+    "thread_id",
+    "type",
+    "usage",
+];
 
 pub(super) fn bound(text: &str) -> &str {
     if text.len() <= MAX_BYTES {
@@ -88,7 +106,7 @@ impl Codex {
             Some("turn.failed" | "error") if self.failure.is_none() => {
                 let failed = message["type"] == "turn.failed";
                 let error = &message["error"];
-                let source = if failed && (error.is_object() || error.is_array()) {
+                let source = if failed && (error.is_object() || error.is_array()) && !is_out_of_range(error) {
                     error
                 } else {
                     message
@@ -101,10 +119,10 @@ impl Codex {
         None
     }
 
-    fn reason(&self, code: Option<i32>, prompt: &str) -> Option<String> {
+    fn reason(&self, code: Option<i32>) -> Option<String> {
         if let Some((name, detail)) = &self.failure {
             let detail = detail.as_deref().map(clean).unwrap_or_default();
-            if detail.is_empty() || echoes(&detail, prompt, self.text.as_deref()) {
+            if detail.is_empty() {
                 return Some((*name).into());
             }
             return Some(format!("{name}: {}", cut(&detail, 200)));
@@ -122,7 +140,7 @@ fn clean(detail: &str) -> String {
     static SECRETS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
         [
             pattern(r"(?-u:\b)(?:sk|rk|pk)-[A-Za-z0-9_-]{8,}"),
-            pattern(r"(?i:Bearer)\s+[A-Za-z0-9._~+/=-]+"),
+            pattern(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+"),
             pattern(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?"),
         ]
     });
@@ -131,14 +149,6 @@ fn clean(detail: &str) -> String {
         text = shape.replace_all(&text, "[redacted]").into_owned();
     }
     single_spaced(&text)
-}
-
-// Check before shortening the diagnostic. A long echo could otherwise leave a private prefix.
-fn echoes(detail: &str, prompt: &str, answer: Option<&str>) -> bool {
-    [Some(prompt), answer].into_iter().flatten().any(|private| {
-        let private = clean(private);
-        !private.is_empty() && (detail.contains(&private) || private.contains(detail))
-    })
 }
 
 enum Client {
@@ -153,7 +163,7 @@ pub(super) struct Stream<'a, E> {
 
 impl<E: Events> Lines for Stream<'_, E> {
     async fn line(&mut self, text: &str) {
-        let Ok(message) = from_str::<Value>(trimmed(text)) else {
+        let Ok(message) = members(trimmed(text), &MEMBERS, 1) else {
             return;
         };
         let (native_session_id, resolved_model) = match &mut self.client {
@@ -187,15 +197,9 @@ impl<'a, E> Stream<'a, E> {
         Self { events, client }
     }
 
-    pub(super) fn finish(self, end: End, limits: Limits, requested: Option<Termination>, prompt: &str) -> Outcome {
+    pub(super) fn finish(self, end: End, limits: Limits, requested: Option<Termination>) -> Outcome {
         let mut outcome = match self.client {
-            Client::Claude(mut messages, model) => {
-                if let Some(result) = &mut messages.result
-                    && let Some(subtype) = result["subtype"].as_str()
-                    && (subtype.chars().any(char::is_control) || echoes(subtype, prompt, result["result"].as_str()))
-                {
-                    result["subtype"] = Value::Null;
-                }
+            Client::Claude(messages, model) => {
                 let result = messages.result.as_ref().unwrap_or(&Value::Null);
                 Outcome {
                     failure_reason: messages.failure(end, limits),
@@ -213,7 +217,7 @@ impl<'a, E> Stream<'a, E> {
             Client::Codex(mut state, files) => {
                 state.text = state.text.or_else(|| files.last_message());
                 Outcome {
-                    failure_reason: state.reason(end.exit_code, prompt),
+                    failure_reason: state.reason(end.exit_code),
                     duration_ms: end.wall_ms,
                     final_text: state.text.as_deref().map(|text| bound(text).to_owned()),
                     native_session_id: state.session,
