@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::announcements::AnnouncementError;
 use crate::operation::Failure;
 use crate::question::{Question, Told};
+use crate::work_routing::Named;
 use crate::work_threads::{UnreadTasks, UnrecordedCommand};
 
 /// A request whose body is JSON. It is not known yet whether the operation can read it.
@@ -59,6 +60,9 @@ fn cause_of(cause: &(dyn Error + Send + Sync + 'static)) -> Cause {
             return Cause::new("UsageEngineControlError").with_code(error.code().as_str());
         }
         None => {}
+    }
+    if let Some(named) = cause.downcast_ref::<Named>() {
+        return named.cause();
     }
     if cause.is::<UnrecordedCommand>() {
         return Cause::new("ORPCError").with_code(Family::Unavailable.as_str());

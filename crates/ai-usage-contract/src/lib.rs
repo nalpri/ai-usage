@@ -22,6 +22,7 @@ pub mod answer;
 pub mod bounds;
 pub mod campaign;
 pub mod choice;
+pub mod delegation;
 pub mod number;
 pub mod openapi;
 pub mod operation;
@@ -36,6 +37,9 @@ pub mod session;
 pub mod sync;
 pub mod text;
 pub mod word;
+pub mod work_attempts;
+pub mod work_attention;
+pub mod work_routing;
 pub mod work_threads;
 
 /// Gives the list of operations to a macro, as `<namespace module>::<operation type>, ...`.
@@ -45,6 +49,8 @@ macro_rules! for_each_operation {
         $visit! {
             campaign::LabelOverrides,
             campaign::SetLabelOverride,
+            delegation::Jobs,
+            delegation::Settings,
             project_group::Save,
             quota::Announcements,
             quota::History,
@@ -61,6 +67,9 @@ macro_rules! for_each_operation {
             session::Vcs,
             sync::Fleet,
             sync::SetMachineLabel,
+            work_attempts::List,
+            work_attention::Attention,
+            work_routing::Context,
             work_threads::Command,
             work_threads::Detail,
             work_threads::List,

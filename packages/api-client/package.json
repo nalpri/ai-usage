@@ -5,12 +5,16 @@
   "type": "module",
   "exports": {
     "./campaign": "./generated/campaign.ts",
+    "./delegation": "./generated/delegation.ts",
     "./projectGroup": "./generated/projectGroup.ts",
     "./quota": "./generated/quota.ts",
     "./report": "./generated/report.ts",
     "./session": "./generated/session.ts",
     "./schemas": "./generated/schemas.ts",
     "./sync": "./generated/sync.ts",
+    "./work": "./generated/work.ts",
+    "./workAttempts": "./generated/workAttempts.ts",
+    "./workRouting": "./generated/workRouting.ts",
     "./workThreads": "./generated/workThreads.ts"
   },
   "scripts": {
