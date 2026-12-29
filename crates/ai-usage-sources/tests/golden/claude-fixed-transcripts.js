@@ -938,7 +938,7 @@ const codex = () => {
 };
 
 /** More than is read of one transcript. */
-const budgets = () => {
+export const budgetTranscripts = () => {
   const small = `${JSON.stringify({ type: 'mode', timestamp: at(1) })}\n`;
   const one = lines([ask('q', 0), answer('a', 'q', 1, { id: 'one' })]);
   const cut = (...parts) => ({ name: 'session', parts });
@@ -984,6 +984,6 @@ export const fixedTranscripts = () => [
   ...types(),
   ...launches(),
   ...codex(),
-  ...budgets(),
+  ...budgetTranscripts(),
   ...oversized(),
 ];

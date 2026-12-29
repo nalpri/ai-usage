@@ -1,10 +1,12 @@
 //! Histories of one JSON record per line, plain or compressed. One line is in memory at a time.
 
 mod archive;
+pub(crate) mod snapshot;
 
 use std::io::Read;
 use std::path::Path;
 
+use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use self::archive::Archive;
@@ -63,7 +65,8 @@ pub(crate) fn read_records(
 }
 
 /// Cuts a text that comes in pieces into its lines.
-struct Records<Visit> {
+struct Records<'a, Visit> {
+    digest: Option<&'a mut Sha256>,
     visit: Visit,
     most_bytes: usize,
     /// The start of a line whose end has not come yet.
@@ -73,9 +76,10 @@ struct Records<Visit> {
     text: WholeText,
 }
 
-impl<Visit: FnMut(&str)> Records<Visit> {
+impl<Visit: FnMut(&str)> Records<'_, Visit> {
     fn new(most_bytes: usize, visit: Visit) -> Self {
         Self {
+            digest: None,
             visit,
             most_bytes,
             pending: String::new(),
@@ -111,6 +115,9 @@ impl<Visit: FnMut(&str)> Records<Visit> {
             }
             let filled = kept + count;
             let bytes = chunk.get(..filled).unwrap_or_default();
+            if let Some(hash) = &mut self.digest {
+                hash.update(bytes.get(kept..).unwrap_or_default());
+            }
             let (text, whole) = match std::str::from_utf8(bytes) {
                 Ok(text) => (text, filled),
                 Err(error) if error.error_len().is_none() => {

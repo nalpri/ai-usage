@@ -272,13 +272,15 @@ impl RecordReader<'_> {
             _ => return None,
         };
         let mut field = |key| input.and_then(|v| label(v, key)).map(|l| self.names.name(&l.text));
+        let (label, agent_type) = match kind {
+            LaunchKind::Command(_) => (None, None),
+            LaunchKind::Message { .. } => (field("summary"), None),
+            LaunchKind::Workflow => (field("description"), None),
+            LaunchKind::Agent => (field("description"), field("subagent_type")),
+        };
         Some(LaunchCall {
-            label: field(if matches!(kind, LaunchKind::Message { .. }) {
-                "summary"
-            } else {
-                "description"
-            }),
-            agent_type: field("subagent_type"),
+            label,
+            agent_type,
             id: some_text(call, "id").map(|id| self.id(id, line)),
             kind,
         })
@@ -380,4 +382,25 @@ fn thread_in(text: &str) -> Option<String> {
 
 fn thread_id(text: &str) -> Option<String> {
     is_thread_id(text).then(|| text.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bash_keeps_no_launch_labels() {
+        let mut reader = RecordReader {
+            session_id: "s",
+            zone: &TimeZone::UTC,
+            names: Names::default(),
+        };
+        let call = serde_json::json!({"name":"Bash","id":"b","input":{
+            "command":"echo hi","description":"unused","subagent_type":"unused","summary":"unused"
+        }});
+        let Some(launch) = reader.launch(&call, "") else {
+            panic!("expected a command")
+        };
+        assert!(launch.label.is_none() && launch.agent_type.is_none());
+    }
 }
