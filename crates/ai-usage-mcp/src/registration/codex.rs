@@ -156,6 +156,8 @@ mod tests {
         for (signal, told) in [(Signal::INT, INTERRUPTED), (Signal::TERM, TERMINATED)] {
             let is_heard = |_| {
                 let mut codex = Codex::new(Environment::default().with("PATH", programs.path())).unwrap();
+                // It comes between two questions.
+                drop(codex.ask(&[]));
                 kill_process(getpid(), signal).unwrap();
                 matches!(codex.ask(&[]), Err(Failure::Stopped { exit_code }) if exit_code == told)
             };
