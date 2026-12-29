@@ -148,7 +148,7 @@ Linux x64 and nobody here waits for it.
 | C1 | A Codex Session called whole when a part is missing, a defect of main | Reviewed, draft #393 |
 | C4 | The page of the Skills, through the web server | In progress |
 | C3 | What the pages of Work, routing and delegation read, through the web server | In progress |
-| C4 | Which Skills the Sessions of this machine used | In progress |
+| C4 | Which Skills the Sessions of this machine used | Reviewed, draft #397 |
 
 ### December 14 report maintenance
 
