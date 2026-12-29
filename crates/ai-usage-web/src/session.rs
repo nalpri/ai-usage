@@ -1,4 +1,7 @@
-//! `session.page`, `session.campaignChildren`, `session.neighbors` and `session.lookup`.
+//! `session.page`, `session.campaignChildren`, `session.neighbors`, `session.lookup` and `session.vcs`.
+
+mod vcs;
+pub(crate) use vcs::PullRequests;
 
 use std::sync::{Arc, OnceLock};
 

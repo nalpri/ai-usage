@@ -304,6 +304,68 @@ async fn a_provider_that_keeps_failing_is_asked_less_often_until_it_answers() {
     assert_eq!(started, [2, 2, 3, 3, 4, 4, 5, 6, 7]);
 }
 
+/// Runs of a source that say one after the other whether they left something, and then that they did not.
+fn leaving(left: impl IntoIterator<Item = bool>) -> Arc<Fake> {
+    let left: Mutex<VecDeque<bool>> = Mutex::new(left.into_iter().collect());
+    Fake::new(SourceId::JiraIssues, Lane::Heavy, move |_| {
+        let continues_soon = left.lock().unwrap().pop_front().unwrap_or_default();
+        Box::pin(async move {
+            Ok(RunReport {
+                continues_soon,
+                ..RunReport::default()
+            })
+        })
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_that_left_something_is_followed_by_the_next_one_after_a_second() {
+    const SECOND: Duration = Duration::from_secs(1);
+    let source = leaving([true, true, false, true]);
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    let due = || scheduled.entry(source.id).next_due_at.unwrap();
+    pass(MOMENT).await;
+    for started in [1, 2] {
+        assert_eq!(
+            (source.started(), due().as_str()),
+            (started, "2026-07-15T10:00:01.000Z")
+        );
+        pass(SECOND - 2 * MOMENT).await;
+        assert_eq!(source.started(), started);
+        pass(2 * MOMENT).await;
+    }
+    // Then it goes on at its cadence.
+    let cadence = source.id.definition().cadence;
+    assert_eq!((source.started(), due().as_str()), (3, "2026-07-15T10:02:00.000Z"));
+    pass(cadence - 2 * MOMENT).await;
+    assert_eq!(source.started(), 3);
+    pass(2 * MOMENT).await;
+    assert_eq!((source.started(), due().as_str()), (4, "2026-07-15T10:00:01.000Z"));
+    pass(SECOND).await;
+    assert_eq!((source.started(), due().as_str()), (5, "2026-07-15T10:02:00.000Z"));
+}
+
+/// One that ends is such an engine too.
+#[tokio::test(start_paused = true)]
+async fn an_engine_that_does_what_it_is_asked_for_leaves_what_a_run_left() {
+    let source = leaving([true, true]);
+    let scheduled = Scheduled::collecting(Collecting::OnDemand, vec![Arc::clone(&source)]).await;
+    scheduled.run(source.id).await;
+    assert_eq!(scheduled.entry(source.id).next_due_at, None);
+    pass(CADENCE).await;
+    assert_eq!(source.started(), 1);
+
+    let source = leaving([true, true, true]);
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    pass(MOMENT).await;
+    scheduled.closing.cancel();
+    pass(CADENCE).await;
+    assert_eq!(source.started(), 1);
+    scheduled.run(source.id).await;
+    pass(CADENCE).await;
+    assert_eq!(source.started(), 2);
+}
+
 /// It does not wait for its cadence then. One that runs is not queued for a second time.
 #[tokio::test(start_paused = true)]
 async fn a_source_that_another_one_found_something_for_runs_at_once() {

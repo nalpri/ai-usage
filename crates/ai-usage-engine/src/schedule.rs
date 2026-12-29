@@ -1,5 +1,5 @@
-//! When each source runs: once it is detected, at its cadence, and when somebody asks. And when the report is published:
-//! once a run changed what is stored, and when somebody asks.
+//! When each source runs: once it is detected, at its cadence, sooner when it left something, and when somebody asks. And
+//! when the report is published: once a run changed what is stored, and when somebody asks.
 //!
 //! One task holds the [state](state) and all that follows from it, so nothing about it needs a lock. The cadence is kept
 //! on the monotonic clock: a wall clock that is set back or forward moves no run, only the date that is told.
@@ -59,6 +59,8 @@ const PROGRESS: usize = 32;
 /// A provider that keeps failing is asked at every second cadence. That is as slow as it gets: one that answers again is
 /// then never without a reading for three cadences.
 const LONGEST_BACK_OFF: u32 = 2;
+/// A run that left something which nobody has tried yet is followed by the next one after this long.
+const BREATH: Duration = Duration::from_secs(1);
 
 /// How many times a publication that follows a change lets the sources go first that are queued or due soon.
 const PATIENCE: u8 = 2;
@@ -868,7 +870,7 @@ impl Scheduler {
         }
     }
 
-    /// The cadence of the source, or more for a provider that keeps failing.
+    /// The cadence of the source, or more for a provider that keeps failing. One that left something goes on soon.
     fn next_delay(&mut self, source: SourceId, result: &RunResult) -> Duration {
         let cadence = source.definition().cadence;
         let has_failed = match result {
@@ -878,7 +880,8 @@ impl Scheduler {
         };
         if !has_failed {
             self.failures.remove(&source);
-            return cadence;
+            let continues_soon = result.as_ref().is_ok_and(|report| report.continues_soon);
+            return if continues_soon { BREATH } else { cadence };
         }
         let failures = self.failures.entry(source).or_default();
         *failures = failures.saturating_add(1);

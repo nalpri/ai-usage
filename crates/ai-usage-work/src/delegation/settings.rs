@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::request::checkout_path;
-use crate::issues::{Here, Issue, Issues, moment, printable, record, unknown_members, words};
+use crate::issues::{Here, Issue, Issues, LOST_TEXT, has_lost_text, moment, printable, record, unknown_members, words};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_LIST: usize = 16;
@@ -306,6 +306,10 @@ impl Settings {
         let Some(section) = section else {
             return (Self::default(), issues.into_vec());
         };
+        if has_lost_text(section) {
+            issues.add("delegation", LOST_TEXT);
+            return (Self::default(), issues.into_vec());
+        }
         let Some(section) = record(section).filter(|section| has_shape(section)) else {
             issues.add(
                 "delegation",
@@ -702,6 +706,9 @@ fn entry_id(value: &Value) -> Option<String> {
 }
 
 /// The revision of what decides which routes are allowed. A choice made under another one is refused.
+///
+/// Half of a character that becomes another half is no change here. No [`Settings`] and no declaration of an executor is
+/// read from a section that holds one, so none of them has changed.
 pub fn policy_revision(settings: &Map<String, Value>) -> String {
     let part = |name: &str| settings.get(name).cloned().unwrap_or(Value::Null);
     revision(&json!({ "delegation": part("delegation"), "github": part("github"), "routing": part("routing") }))
@@ -714,7 +721,23 @@ pub fn catalog_revision(section: Option<&Value>) -> String {
 }
 
 fn revision(value: &Value) -> String {
-    let mut digest = sha256_hex(&canonical(value));
+    let mut digest = sha256_hex(&canonical(&without_prototypes(value)));
     digest.truncate(16);
     digest
+}
+
+/// The TypeScript application sorts the members into new objects for this digest. With this name it gives such an object a
+/// prototype and no member.
+fn without_prototypes(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(without_prototypes).collect()),
+        Value::Object(members) => {
+            let kept = members.iter().filter(|(name, _)| *name != "__proto__");
+            Value::Object(
+                kept.map(|(name, member)| (name.clone(), without_prototypes(member)))
+                    .collect(),
+            )
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => value.clone(),
+    }
 }

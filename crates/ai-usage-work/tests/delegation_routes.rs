@@ -12,6 +12,7 @@ use ai_usage_control::routing::{Executors, ExecutorsOutcome};
 use ai_usage_domain::delegation::{FileCoverage, FrozenBase, RouteBlocker};
 use ai_usage_domain::executor::{AuthState, ExecutorHarness, ExecutorObservation, ObservationOutcome};
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::quota::observation::{QuotaState, ResetCreditStatus};
 use ai_usage_domain::quota::status::{ProviderResetCredit, ProviderStatus, ProviderStatusSource};
 use ai_usage_domain::quota::window::{QuotaWindow, QuotaWindowScope};
@@ -269,6 +270,40 @@ fn a_choice_begins_for_its_own_request_and_in_its_time() {
         decided(&"b".repeat(64), "2026-10-21T12:05:00.000Z"),
         Some(JobRefusal::QualificationMismatch)
     );
+}
+
+/// Half of a character reads as U+FFFD. Where that is in a name, nobody knows which account is meant, or forbidden.
+#[test]
+fn settings_with_a_name_that_was_cut_allow_no_account() {
+    let mut question = sound("qualification");
+    assert!(!qualify(&question).admissible_route_ids.is_empty());
+    let route = r#"{"accountScope":"work","context":"professional","harness":"claude-code"}"#;
+    let zone = TimeZone::get("Europe/Paris").unwrap();
+    let here = Here {
+        machine: Some(MACHINE),
+        zone: &zone,
+    };
+    let own = question["declarations"][0].to_string();
+    for half in [r"\ud800", r"\udc00x", r"\ufffd", "\u{fffd}"] {
+        let named = route.replace("work", &format!("work{half}"));
+        for section in [
+            format!(r#"{{"routes":[{named}]}}"#),
+            // The rule alone would be left out, and the account allowed that it forbids.
+            format!(r#"{{"routes":[{route}],"rules":[{{"id":"no{half}","effect":"deny"}}]}}"#),
+            format!(r#"{{"routes":[{route}],"preferences":{{"models{half}":[]}}}}"#),
+        ] {
+            let section = from_str(&section).unwrap();
+            let (settings, issues) = Settings::read(Some(&section), here);
+            assert_eq!(settings, Settings::default(), "{section}");
+            assert_eq!(issues.len(), 1, "{section}");
+        }
+        // With one of two accounts left out the limits would be taken for those of the other.
+        let other = from_str(&own.replace("\"work\"", &format!("\"work{half}\""))).unwrap();
+        let (declarations, issues) = declared(&[question["declarations"][0].clone(), other]);
+        assert_eq!((declarations.len(), issues.len()), (0, 1), "{half}");
+    }
+    question["settings"] = json!({});
+    assert!(qualify(&question).admissible_route_ids.is_empty());
 }
 
 #[test]

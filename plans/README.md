@@ -131,11 +131,17 @@ no new scenario, because the harness needs Linux x64.
 | All | The lints of the Rust workspace pass on macOS | Reviewed, draft #383 |
 | C1 | Damaged dates in Cursor exports, a defect of main that #383 met | Reviewed, draft #384 |
 | C1 | Project aliases, project groups and campaign labels, on top of #381 | Reviewed, draft #386 |
-| C3 | The rules of the routes of a delegation, from #376 | In review, draft #385 |
-| C1 | The tickets of Jira as an engine source, from #379 | In progress |
+| C3 | The rules of the routes of a delegation, from #376 | Reviewed, draft #385 |
+| C1 | The tickets of Jira as an engine source, from #379 | Reviewed, draft #387 |
 | C4 | Changing the Skills on the disk, from #372 | In progress |
-| C3 | Review attempts and delegation jobs in the store, from #376 | In progress |
+| C3 | Review attempts and delegation jobs in the store | Reviewed, draft #388 |
 | C3 | Starting a review with Claude or Codex | In progress |
+| C3 | The view of a delegation and the strict reading of a qualification | In progress |
+| C3 | The attention of the work and the context of a directory | In progress |
+| C3 | The tool server and its registration | In progress |
+| C3 | Delegations and the context of a directory on the command line | In progress |
+| C1 | The pull requests of a Session, asked from the web server | Reviewed, draft #389 |
+| C1 | The course of a Session, read from the local histories | In progress |
 
 ### December 14 report maintenance
 

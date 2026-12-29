@@ -5,6 +5,8 @@
 //! A report may hold 50,000 Sessions, so whoever reads them keeps what it needs of each row and reads the row again when
 //! its turn comes.
 
+use std::borrow::Cow;
+
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::stringify;
@@ -50,16 +52,19 @@ impl SourceRow {
 
     /// A text as SQLite holds it.
     pub fn text(&self, name: &str) -> Option<String> {
-        self.stored(self.member(name))
+        let text = self.member(name)?.as_str()?;
+        Some(self.stored(text).into_owned())
     }
 
     /// `None` as well for a row that says nothing of where it was read.
     pub fn source_text(&self, name: &str) -> Option<String> {
-        self.stored(self.member("source")?.get(name))
+        let text = self.member("source")?.get(name)?.as_str()?;
+        Some(self.stored(text).into_owned())
     }
 
-    fn stored(&self, text: Option<&Value>) -> Option<String> {
-        Some(self.json.stored(text?.as_str()?).into_owned())
+    /// A text of a member as SQLite holds it, which is another one when half of a character is left in it.
+    pub fn stored<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        self.json.stored(text)
     }
 
     /// How many bytes the row has as `JSON.stringify` writes it.

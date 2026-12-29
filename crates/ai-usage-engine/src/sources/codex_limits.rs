@@ -11,7 +11,6 @@ use ai_usage_platform::time_zone;
 use ai_usage_sources::codex_sessions::limits::{FoundLimits, LimitsPass};
 use ai_usage_sources::codex_sessions::{Budget, CodexPlaces};
 use ai_usage_sources::input::HistoryError;
-use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{
     QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, import_batch, read_cursors,
@@ -77,7 +76,7 @@ impl Backfill {
             }
             let of_rollouts = key.clone();
             let ask = move |writer: &mut StoreWriter| read_cursors(writer, &of_rollouts, &files, now);
-            let cursors = write_unless_stopped(host, run, ask).await?;
+            let cursors = host.write_unless_stopped(run, ask).await?;
             self.has_forgotten |= cursors.has_forgotten;
             let cancellation = run.cancellation.clone();
             let read = move || pass.read(&cursors.known, &cancellation).map(|()| pass);
@@ -92,7 +91,7 @@ impl Backfill {
             let imported = import_batch(writer, &batch_of(found, &key, now))?;
             Ok(has_places || imported.inserted + imported.coalesced > 0)
         };
-        self.has_stored = write_unless_stopped(host, run, store).await?;
+        self.has_stored = host.write_unless_stopped(run, store).await?;
         self.unlisted = unlisted;
         Ok(())
     }
@@ -112,22 +111,6 @@ impl Backfill {
         });
         [is_incomplete, has_failed].into_iter().flatten()
     }
-}
-
-/// Does something in the store, unless the run was stopped by the time that the store has the time for it.
-async fn write_unless_stopped<T: Send + 'static>(
-    host: &Host,
-    run: &Run,
-    work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
-) -> Result<T, RunFailure> {
-    let cancellation = run.cancellation.clone();
-    let asked = move |writer: &mut StoreWriter| {
-        if cancellation.is_cancelled() {
-            return Ok(None);
-        }
-        work(writer).map(Some)
-    };
-    host.write(asked).await?.ok_or(RunFailure::Stopped)
 }
 
 /// The readings and how far the files were read, which the store takes together or not at all.

@@ -28,8 +28,8 @@ pub struct Evaluation {
     pub missing: Vec<String>,
 }
 
-/// Judges every route, in their order. When something is wrong with the question itself none of them is, and the sentences
-/// say what.
+/// Judges every route, in their order, which is the one of their ids where [`candidates`](super::candidates::candidates)
+/// finds them. When something is wrong with the question itself none of them is, and the sentences say what.
 pub fn evaluate(candidates: &[Candidate<'_>], target: &Target, now: Instant) -> Result<Vec<Evaluation>, Vec<String>> {
     let refusals = refusals(candidates.len(), target);
     if !refusals.is_empty() {
