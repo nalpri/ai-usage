@@ -21,6 +21,11 @@ use super::{LaunchError, Limits, ProbeFailure, milliseconds};
 use crate::{codex_app_server, pattern::pattern, quota::claude};
 
 pub(super) fn command(env: &Environment, codex: bool) -> Result<ProcessCommand, LaunchError> {
+    resolve(env, codex, codex).map_err(|error| if codex { LaunchError::AppServer } else { error })
+}
+
+/// Only the app-server checks an absolute executable before the version probe.
+pub(super) fn resolve(env: &Environment, codex: bool, check_absolute: bool) -> Result<ProcessCommand, LaunchError> {
     let (name, key, home) = if codex {
         (
             "codex",
@@ -32,22 +37,13 @@ pub(super) fn command(env: &Environment, codex: bool) -> Result<ProcessCommand, 
     };
     let named = env.get(key).unwrap_or(OsStr::new(name));
     if named.as_encoded_bytes().contains(&b'/') && !std::path::Path::new(named).is_absolute() {
-        return Err(if codex {
-            LaunchError::AppServer
-        } else {
-            LaunchError::ExecutableInvalid(named.to_string_lossy().into_owned())
-        });
+        return Err(LaunchError::ExecutableInvalid(named.to_string_lossy().into_owned()));
     }
-    let program = if !codex && std::path::Path::new(named).is_absolute() {
+    let program = if !check_absolute && std::path::Path::new(named).is_absolute() {
         named.into()
     } else {
-        env.find(named).ok_or_else(|| {
-            if codex {
-                LaunchError::AppServer
-            } else {
-                LaunchError::ExecutableMissing(named.to_string_lossy().into_owned())
-            }
-        })?
+        env.find(named)
+            .ok_or_else(|| LaunchError::ExecutableMissing(named.to_string_lossy().into_owned()))?
     };
     let mut environment = env.bounded();
     if let Some(value) = env.get(home).filter(|v| !v.is_empty()) {
@@ -67,7 +63,16 @@ pub(super) async fn probe(
     bytes: usize,
     time: Duration,
 ) -> Result<String, ProbeFailure> {
-    command.arguments = vec![flag.into()];
+    probe_args(command, &[flag], bytes, time).await
+}
+
+pub(super) async fn probe_args(
+    command: &mut ProcessCommand,
+    args: &[&str],
+    bytes: usize,
+    time: Duration,
+) -> Result<String, ProbeFailure> {
+    command.arguments = args.iter().map(|arg| (*arg).to_owned()).collect();
     let result = run(
         command,
         ProcessLimits {
@@ -95,13 +100,30 @@ pub(super) async fn probe(
 }
 
 pub(super) fn version(text: &str) -> Option<&str> {
-    static VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(\d+\.\d+\.\d+)(?-u:\b)"));
-    VERSION.captures(text).and_then(|c| c.get(1)).map(|m| m.as_str())
+    version_match(text).filter(|m| m.start() == 0).map(|m| m.as_str())
+}
+
+pub(super) fn version_match(text: &str) -> Option<regex::Match<'_>> {
+    static VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r"(\d+\.\d+\.\d+)(?-u:\b)"));
+    VERSION.find(text)
 }
 
 pub(super) fn flags(help: &str) -> impl Iterator<Item = &str> {
     static FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:^|[^A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9_-]*)"));
     FLAG.captures_iter(help).filter_map(|c| c.get(1).map(|m| m.as_str()))
+}
+
+pub(super) fn missing(help: &str, required: &[&'static str]) -> Vec<&'static str> {
+    let offered: std::collections::HashSet<_> = flags(help).collect();
+    required
+        .iter()
+        .copied()
+        .filter(|flag| !offered.contains(flag))
+        .collect()
+}
+
+pub(super) fn valid_marker(marker: &str) -> bool {
+    uuid::Uuid::parse_str(marker).is_ok_and(|id| id.to_string() == marker)
 }
 
 #[derive(Clone, Copy)]
@@ -110,6 +132,22 @@ pub(super) enum Stop {
     Overflow,
     Shutdown,
 }
+impl Stop {
+    pub(super) fn description(self, limits: Limits) -> String {
+        match self {
+            Self::Deadline => format!(
+                "timed out after {} s; the process was terminated",
+                (limits.timeout.as_millis() + 500) / 1000
+            ),
+            Self::Overflow => format!(
+                "stdout exceeded {} bytes; the process was terminated",
+                limits.output_bytes
+            ),
+            Self::Shutdown => "terminated by the engine".into(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct End {
     pub(super) exit_code: Option<i32>,

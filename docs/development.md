@@ -441,6 +441,16 @@ bun crates/ai-usage-store-writer/tests/golden/make-executors.js
 cargo test -p ai-usage-sources -p ai-usage-store-writer --test executors -- --include-ignored
 ```
 
+How Claude and Codex are started for a review (`packages/local-collectors/src/claude-review-launcher.ts` and
+`codex-review-launcher.ts`) and for a delegated task (`claude-review-worker.ts` and `codex-review-worker.ts`), and how each
+of them is said to have ended, is recorded with stand-ins too:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-reviews.js
+bun crates/ai-usage-sources/tests/golden/make-workers.js
+cargo test -p ai-usage-sources --lib reviews
+```
+
 What Git answers about a checkout (`packages/local-collectors/src/checkout-status.ts`) is read, and the looks are stored
 (`packages/usage-store/src/work-fact-store.ts`). `SEED` chooses other answers and other looks:
 
