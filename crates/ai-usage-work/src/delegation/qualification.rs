@@ -503,11 +503,7 @@ impl Judge<'_, '_> {
             observed_at: self.candidate.quota.map(|quota| quota.generated_at.clone()),
             remaining_percent: left(window),
             resets_at: window.resets_at.clone(),
-            scope: match window.scope {
-                QuotaWindowScope::Model => "model",
-                QuotaWindowScope::Unknown => "unknown",
-                QuotaWindowScope::Global | QuotaWindowScope::Provider => "account",
-            },
+            scope: scope_of(window),
         }
     }
 
@@ -802,6 +798,15 @@ fn place<T>(preferred: &[T], is_it: impl Fn(&T) -> bool) -> usize {
     preferred.iter().position(is_it).unwrap_or(usize::MAX)
 }
 
+/// What a limit is about, as the pages tell it.
+pub(super) const fn scope_of(window: &QuotaWindow) -> &'static str {
+    match window.scope {
+        QuotaWindowScope::Model => "model",
+        QuotaWindowScope::Unknown => "unknown",
+        QuotaWindowScope::Global | QuotaWindowScope::Provider => "account",
+    }
+}
+
 /// How much of a limit is left, in percent.
 fn left(window: &QuotaWindow) -> Option<f64> {
     window
@@ -840,14 +845,14 @@ fn blocker_of(reason: &str, identity: IdentityState) -> RouteBlocker {
     RouteBlocker::Other
 }
 
-const fn provider_of(harness: ExecutorHarness) -> ModelProvider {
+pub(super) const fn provider_of(harness: ExecutorHarness) -> ModelProvider {
     match harness {
         ExecutorHarness::ClaudeCode => ModelProvider::Anthropic,
         ExecutorHarness::Codex => ModelProvider::OpenAi,
     }
 }
 
-fn bounded(text: &str) -> String {
+pub(super) fn bounded(text: &str) -> String {
     if is_longer(text, MAX_TEXT) {
         format!("{}…", cut(text, MAX_TEXT - 1))
     } else {
@@ -856,7 +861,7 @@ fn bounded(text: &str) -> String {
 }
 
 /// Each once, the first ones, and none too long.
-fn bounded_list(values: Vec<String>) -> Vec<String> {
+pub(super) fn bounded_list(values: Vec<String>) -> Vec<String> {
     let mut kept: Vec<String> = Vec::new();
     for value in values {
         if kept.len() < MAX_ENTRIES && !kept.contains(&value) {

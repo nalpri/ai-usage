@@ -8,7 +8,7 @@ use ai_usage_domain::executor::{ExecutorHarness, FINGERPRINT_DIGITS, is_fingerpr
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::trimmed;
 use jiff::tz::TimeZone;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::issues::{Here, Issue, Issues, LOST_TEXT, has_lost_text, moment, printable, record, unknown_members};
 
@@ -18,6 +18,7 @@ const MAX_TARGETS: usize = 32;
 /// In UTF-16 units, as every length of a text here.
 const MAX_TEXT: usize = 256;
 const REVIEW: &str = "read-only-review";
+const REVIEW_CAPABLE: &str = "review-capable";
 
 const KNOWN: [&str; 13] = [
     "accountFingerprint",
@@ -122,7 +123,7 @@ impl Declaration {
         let is_subscription = entry.either("subscription", "verified", "api");
         let can_review = entry.capabilities();
         let is_good_enough = entry.word("quality", "must be 'review-capable'", |word| {
-            (word == "review-capable").then_some(())
+            (word == REVIEW_CAPABLE).then_some(())
         });
         let model = entry.optional_text("model");
         let alternate_models = entry.alternate_models(model.as_deref());
@@ -144,6 +145,39 @@ impl Declaration {
             model,
             targets: targets?,
         })
+    }
+
+    /// As the settings write it, for the machine that it was read for.
+    pub fn to_value(&self) -> Value {
+        let targets: Vec<Value> = self
+            .targets
+            .iter()
+            .map(|target| match target {
+                DeclaredTarget::AnyLocalSession => json!({ "kind": "any-local-session" }),
+                DeclaredTarget::Project(project) => json!({ "kind": "project", "projectLabel": project }),
+            })
+            .collect();
+        let mut entry = json!({
+            "accountScope": self.account_scope,
+            "authorization": if self.is_allowed { "allowed" } else { "forbidden" },
+            "capabilities": self.can_review.then_some(REVIEW).into_iter().collect::<Vec<_>>(),
+            "declaredAt": self.declared_at,
+            "effort": self.effort,
+            "harness": self.harness,
+            "machineId": self.machine_id,
+            "model": self.model,
+            "quality": REVIEW_CAPABLE,
+            "subscription": if self.is_subscription { "verified" } else { "api" },
+            "targets": targets,
+        });
+        // Both are left out when there is none.
+        if let Some(fingerprint) = &self.account_fingerprint {
+            entry["accountFingerprint"] = json!(fingerprint);
+        }
+        if !self.alternate_models.is_empty() {
+            entry["alternateModels"] = json!(self.alternate_models);
+        }
+        entry
     }
 
     pub(super) fn id(&self) -> (&str, ExecutorHarness, &str) {

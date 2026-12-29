@@ -35,6 +35,7 @@ use ai_usage_work::routing::candidates::{Known, candidates};
 use ai_usage_work::routing::declarations::{Declaration, DeclaredTarget};
 use ai_usage_work::routing::evaluation::evaluate;
 use ai_usage_work::routing::recommendation::Recommendation;
+use ai_usage_work::routing::review_targets::ReviewTarget;
 use ai_usage_work::routing::{Target, TargetKind};
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
@@ -303,6 +304,10 @@ fn settings_with_a_name_that_was_cut_allow_no_account() {
         let other = from_str(&own.replace("\"work\"", &format!("\"work{half}\""))).unwrap();
         let (declarations, issues) = declared(&[question["declarations"][0].clone(), other]);
         assert_eq!((declarations.len(), issues.len()), (0, 1), "{half}");
+        // Two checkouts may have this name.
+        let one = from_str(&format!(r#"{{"checkoutPath":"/one{half}"}}"#)).unwrap();
+        let (targets, issues) = ReviewTarget::read_all(&[one, json!({ "checkoutPath": "/two" })]);
+        assert_eq!((targets.len(), issues.len()), (1, 1), "{half}");
     }
     question["settings"] = json!({});
     assert!(qualify(&question).admissible_route_ids.is_empty());
