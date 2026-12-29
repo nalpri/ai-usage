@@ -2,12 +2,14 @@
 
 use ai_usage_domain::json_output::{sha256_hex, stringify, to_string};
 use ai_usage_domain::review::EvaluationAuthor;
+use ai_usage_domain::vocabulary::Vocabulary as _;
 use ai_usage_work::delegation::evaluation::EvaluationInput;
+use ai_usage_work::delegation::request::Request;
 use ai_usage_work::delegation::stored::{self, StoredQualification};
 use ai_usage_work::delegation::view::{project, summarize, summary_json};
 use serde_json::{Value, json};
 
-use super::{Decision, JobRefusal, Refusal, Selection, from_str, instant, qualify, sound, vectors};
+use super::{Decision, JobRefusal, Refusal, Selection, decision_value, from_str, instant, qualify, sound, vectors};
 
 const VECTORS: &str = include_str!("../golden/delegation-views.json");
 const STEPS: &[&str] = &[
@@ -162,6 +164,55 @@ fn more_views_from_typescript() {
     compare_views(&vectors);
     compare_proposals(&vectors);
     compare_qualifications(&vectors);
+}
+
+#[test]
+fn stored_expiry_follows_canonical_text_even_for_signed_years() {
+    compare_launches("expiry");
+}
+
+#[test]
+fn stored_choices_match_every_launch_outcome() {
+    compare_launches("stored");
+}
+
+fn compare_launches(kind: &str) {
+    let vectors = vectors::all(include_str!("../golden/delegation-launches.json"));
+    let cases: Vec<_> = vectors.iter().filter(|v| v.kind == kind).collect();
+    assert!(!cases.is_empty());
+    let mut differences = Vec::new();
+    for (index, vector) in cases.iter().enumerate() {
+        let d = &vector.document;
+        let cited = StoredQualification::read(&d["cited"]);
+        let fresh = qualify(&d["fresh"]);
+        let digest = Request::read(&d["request"]).unwrap().digest();
+        let selection = Selection::read(&d["selection"]).unwrap();
+        let actual = decision_value(stored::decide(
+            &selection,
+            cited.as_ref(),
+            &fresh,
+            &digest,
+            instant(&d["now"]),
+        ));
+        if stringify(&actual) != stringify(&vector.expected) {
+            differences.push(format!(
+                "{kind} {index} at {} until {}: expected {}, got {actual}",
+                d["now"], d["cited"]["validUntil"], vector.expected
+            ));
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    if kind == "stored" {
+        for reason in JobRefusal::ALL {
+            assert!(
+                cases.iter().any(|v| v.expected["reason"] == reason.as_str()),
+                "{reason:?}"
+            );
+        }
+        for outcome in ["allowed", "abstained"] {
+            assert!(cases.iter().any(|v| v.expected["kind"] == outcome), "{outcome}");
+        }
+    }
 }
 
 #[test]

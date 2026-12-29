@@ -192,7 +192,8 @@ impl<'a> Client<'a> {
         let mut last: Option<&ExecutorObservation> = None;
         for observation in known.executors {
             let is_of_it = observation.machine_id == machine && observation.harness == harness;
-            if is_of_it && last.is_none_or(|last| observation.observed_at > last.observed_at) {
+            // The dates are compared as they are written, so one after the year 9999 comes before the others.
+            if is_of_it && last.is_none_or(|last| observation.observed_at.to_string() > last.observed_at.to_string()) {
                 last = Some(observation);
             }
         }

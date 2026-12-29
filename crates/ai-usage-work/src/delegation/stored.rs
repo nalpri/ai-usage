@@ -1,5 +1,7 @@
 //! Strict reading of a qualification, including one made here. Older versions can name actions, tasks and
 //! versions that the current qualifier cannot produce. Keep the whole checked document for transport.
+//! A lone surrogate read as U+FFFD costs three bytes here and six in JavaScript, so a qualification over its
+//! JavaScript byte limit can still pass this check.
 
 use ai_usage_control::output::QualificationOutcome;
 use ai_usage_control::routing::IdentityState;

@@ -447,7 +447,9 @@ cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
 The settings, the rules, the routes, the prompt and the result of a delegation come from `delegation-policy.ts`,
 `delegation-request.ts`, `work-routing.ts`, `delegation-qualification.ts` and `delegation-result.ts` in
 `packages/report-core/src`, and what a reading of the limits may say from `provider-status.ts` there. `SEED` chooses other
-questions. The stored qualification cases start from the first qualification in `delegation-routes.json`.
+questions. The routes generator also writes `delegation-launches.json` with the decisions TypeScript makes
+after reading back the cited qualification. The stored qualification cases start from the first qualification in
+`delegation-routes.json`.
 Regenerate the views after the routes. The generator asks `delegation-job.ts` for the JSON of each view and
 summary and prints the cuts reached. The evidence counter stays at zero because that step runs only after every finding is gone.
 

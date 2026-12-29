@@ -233,6 +233,31 @@ function minimum(document) {
   }
   throw new Error('Expected a bound error');
 }
+// Once the only criterion is gone, leave the view one to three bytes over budget.
+// The generated refusal is longer than every source text, so even the initial cap cuts it.
+function shortObjective() {
+  const job = {
+    ...base,
+    state: 'refused',
+    failureReason: null,
+    refusalReason: 'qualification-mismatch',
+    request: { ...base.request, criteria: [line(1)], objective: 'ab' },
+  };
+  const doc = { job, evaluations: [] };
+  const trimmed = project(doc, max - bytes(project(doc, 0)) + 1);
+  assert(trimmed.truncation.criteria === 1 && trimmed.truncation.characters === 0);
+  const reserved = max - bytes(trimmed) + 1;
+  for (const extra of [0, 1, 2]) {
+    const view = project(doc, reserved + extra);
+    assert(view.request.objective === 'ab' && view.refusal.message === 're');
+    views.push({ ...doc, reserved: reserved + extra });
+  }
+  // An unrelated evaluation raises the initial cap without appearing in the view.
+  const page = { job, evaluations: [{ ...evaluation(1, 'verification'), jobId: UUID, note: prose }] };
+  assert(project(page, reserved).refusal.message === 'refu');
+  views.push({ ...page, reserved });
+}
+
 const views = [];
 function fixedViews() {
   const full = example(steps);
@@ -485,6 +510,7 @@ function qualify(patch) {
 
 if (seed === undefined) {
   fixedViews();
+  shortObjective();
   fixedProposals();
   fixedQualifications();
   const reached = new Set(views.flatMap((d) => answer(d).cuts ?? []));
