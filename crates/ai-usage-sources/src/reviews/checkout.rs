@@ -2,14 +2,14 @@
 
 use ai_usage_domain::text::{last_name, trimmed};
 use ai_usage_domain::text_order::TextOrder;
-use ai_usage_platform::process::{ProcessError, environment::Environment};
+use ai_usage_platform::process::environment::Environment;
 use regex::Regex;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::git::{Git, SMALL, ScopeError, empty_tree, object_id};
+use super::git::{Git, SMALL, ScopeError, empty_tree, failure, object_id};
 use super::printable;
 use crate::pattern::pattern;
 
@@ -26,25 +26,35 @@ pub async fn resolve_checkout(
     targets: &[PathBuf],
     environment: &Environment,
 ) -> Result<Checkout, ScopeError> {
-    let unavailable = ScopeError::CheckoutUnavailable;
     if !requested.is_absolute() {
-        return Err(unavailable);
+        return Err(ScopeError::RelativePath);
     }
-    let requested = requested.canonicalize().map_err(|_| unavailable)?;
+    let requested = requested
+        .canonicalize()
+        .ok()
+        .filter(|p| p.is_dir())
+        .ok_or(ScopeError::CheckoutUnavailable)?;
     let git = Git {
         path: &requested,
         environment,
     };
     let top = git
-        .text(&["rev-parse", "--show-toplevel"], 16 * 1024)
+        .read(&["rev-parse", "--show-toplevel"], 16 * 1024)
         .await
-        .map_err(|_| unavailable)?;
+        .map_err(|e| ScopeError::TopLevel(failure(e)))?;
+    if top.exit_code != 0 {
+        return Err(ScopeError::NotWorkTree);
+    }
+    let top = top.output;
     let path = Path::new(top.strip_suffix('\n').unwrap_or(&top))
         .canonicalize()
-        .map_err(|_| unavailable)?;
-    let text = path.to_str().filter(|s| printable(s, 4096)).ok_or(unavailable)?;
+        .map_err(|_| ScopeError::Canonical)?;
+    let text = path
+        .to_str()
+        .filter(|s| printable(s, 4096))
+        .ok_or(ScopeError::Canonical)?;
     if !path.is_dir() {
-        return Err(unavailable);
+        return Err(ScopeError::Canonical);
     }
     let project_label = last_name(text).to_owned();
     let admitted_by = targets
@@ -102,29 +112,33 @@ pub async fn freeze(
     let head_sha = git.resolve(head_ref).await?;
     let (base, base_sha, commit_count) = if let Some(name) = base_ref {
         let sha = git.resolve(name).await?;
-        if sha == head_sha
-            || git
-                .text(
-                    &["merge-base", "--is-ancestor", "--end-of-options", &sha, &head_sha],
-                    4096,
-                )
-                .await
-                .is_err()
-        {
-            return Err(ScopeError::InvalidRange);
+        let ancestry = git
+            .read(
+                &["merge-base", "--is-ancestor", "--end-of-options", &sha, &head_sha],
+                4096,
+            )
+            .await
+            .map_err(|e| ScopeError::Ancestry(failure(e)))?;
+        if ancestry.exit_code != 0 {
+            return Err(ScopeError::NonAncestor {
+                base: name.into(),
+                base_sha: sha,
+                head: head_ref.into(),
+                head_sha,
+            });
         }
         let count = git
             .text(
                 &["rev-list", "--count", "--end-of-options", &format!("{sha}..{head_sha}")],
                 4096,
             )
-            .await?;
-        let count = count
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .filter(|n| (1..1 << 53).contains(n))
-            .ok_or(ScopeError::InvalidRange)?;
+            .await
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|n| *n < 1 << 53)
+            .ok_or_else(|| ScopeError::Count(sha.clone(), head_sha.clone()))?;
+        if count == 0 {
+            return Err(ScopeError::EmptyRange(name.into(), head_ref.into(), head_sha));
+        }
         (Base::RangeBase, sha, count)
     } else {
         let list = git
@@ -132,12 +146,13 @@ pub async fn freeze(
                 &["rev-list", "--parents", "--max-count=1", "--end-of-options", &head_sha],
                 16 * 1024,
             )
-            .await?;
+            .await
+            .ok_or_else(|| ScopeError::Parents(head_sha.clone()))?;
         let mut ids = list.split_whitespace();
         if ids.next() != Some(head_sha.as_str())
             || !ids.clone().all(|sha| sha.len() == head_sha.len() && object_id(sha))
         {
-            return Err(ScopeError::GitFailed);
+            return Err(ScopeError::Parents(head_sha));
         }
         match ids.next() {
             Some(parent) => (Base::FirstParent, parent.to_owned(), 1),
@@ -174,17 +189,6 @@ fn unknown<T>(source: impl Into<String>) -> Fact<T> {
         provenance: "unknown",
         source: source.into(),
         value: None,
-    }
-}
-
-fn failure(error: ProcessError) -> &'static str {
-    match error {
-        ProcessError::OutputLimit => "output-limit",
-        ProcessError::TimedOut => "timed-out",
-        ProcessError::Undecodable => "not-text",
-        ProcessError::OutputHeld => "stdio-held",
-        ProcessError::Unavailable => "unavailable",
-        ProcessError::Signalled | ProcessError::Cancelled | ProcessError::Closed | ProcessError::Refused => "signalled",
     }
 }
 

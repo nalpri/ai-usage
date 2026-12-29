@@ -1,21 +1,22 @@
 //! Client resolution, qualification and the finite-input JSONL runner shared with delegation.
 
 use ai_usage_platform::process::{
-    ProcessCommand,
+    ProcessCommand, ProcessError,
     bounded::{ProcessLimits, run},
     environment::Environment,
     group::ProcessGroup,
 };
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use regex::Regex;
 use rustix::process::Signal;
 use std::{ffi::OsStr, os::unix::process::ExitStatusExt as _, process::Stdio, sync::LazyLock, time::Duration};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    time::{Instant, interval_at, sleep_until, timeout_at},
+    time::{Instant, interval_at, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{LaunchError, Limits, milliseconds};
+use super::{LaunchError, Limits, ProbeFailure, milliseconds};
 use crate::{codex_app_server, pattern::pattern, quota::claude};
 
 pub(super) fn command(env: &Environment, codex: bool) -> Result<ProcessCommand, LaunchError> {
@@ -30,9 +31,23 @@ pub(super) fn command(env: &Environment, codex: bool) -> Result<ProcessCommand, 
     };
     let named = env.get(key).unwrap_or(OsStr::new(name));
     if named.as_encoded_bytes().contains(&b'/') && !std::path::Path::new(named).is_absolute() {
-        return Err(LaunchError::ExecutableInvalid);
+        return Err(if codex {
+            LaunchError::AppServer
+        } else {
+            LaunchError::ExecutableInvalid(named.to_string_lossy().into_owned())
+        });
     }
-    let program = env.find(named).ok_or(LaunchError::ExecutableMissing)?;
+    let program = if !codex && std::path::Path::new(named).is_absolute() {
+        named.into()
+    } else {
+        env.find(named).ok_or_else(|| {
+            if codex {
+                LaunchError::AppServer
+            } else {
+                LaunchError::ExecutableMissing(named.to_string_lossy().into_owned())
+            }
+        })?
+    };
     let mut environment = env.bounded();
     if let Some(value) = env.get(home).filter(|v| !v.is_empty()) {
         environment = environment.with(home, value);
@@ -50,7 +65,7 @@ pub(super) async fn probe(
     flag: &str,
     bytes: usize,
     time: Duration,
-) -> Result<String, LaunchError> {
+) -> Result<String, ProbeFailure> {
     command.arguments = vec![flag.into()];
     let result = run(
         command,
@@ -62,20 +77,25 @@ pub(super) async fn probe(
         |_| None::<()>,
     )
     .await
-    .map_err(|_| LaunchError::CliUnqualified)?;
+    .map_err(|error| match error {
+        ProcessError::Unavailable | ProcessError::Refused => ProbeFailure::Unavailable,
+        ProcessError::TimedOut => ProbeFailure::TimedOut,
+        ProcessError::OutputLimit => ProbeFailure::OutputLimit,
+        ProcessError::Closed
+        | ProcessError::Cancelled
+        | ProcessError::Undecodable
+        | ProcessError::Signalled
+        | ProcessError::OutputHeld => ProbeFailure::Failed,
+    })?;
     if result.exit_code != 0 {
-        return Err(LaunchError::CliUnqualified);
+        return Err(ProbeFailure::Exit(result.exit_code));
     }
     Ok(result.output)
 }
 
-pub(super) fn version(text: &str) -> Result<&str, LaunchError> {
+pub(super) fn version(text: &str) -> Option<&str> {
     static VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(\d+\.\d+\.\d+)(?-u:\b)"));
-    VERSION
-        .captures(text)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str())
-        .ok_or(LaunchError::CliUnqualified)
+    VERSION.captures(text).and_then(|c| c.get(1)).map(|m| m.as_str())
 }
 
 pub(super) fn flags(help: &str) -> impl Iterator<Item = &str> {
@@ -98,7 +118,6 @@ pub(super) struct End {
 
 pub(super) trait Lines {
     async fn line(&mut self, text: &str);
-    async fn heartbeat(&self);
 }
 
 pub(super) struct Process {
@@ -109,9 +128,9 @@ pub(super) struct Process {
 
 impl Process {
     pub(super) fn start(command: &ProcessCommand) -> Result<Self, LaunchError> {
-        let group =
-            ProcessGroup::start(command, Stdio::piped(), Stdio::null()).map_err(|_| LaunchError::SpawnFailed)?;
-        let pid = group.pid().ok_or(LaunchError::SpawnFailed)?;
+        let group = ProcessGroup::start_with_os_error(command, Stdio::piped(), Stdio::null())
+            .map_err(|error| LaunchError::SpawnFailed(super::SpawnFailure(rustix::io::Errno::from_io_error(&error))))?;
+        let pid = group.pid().ok_or(LaunchError::SpawnFailed(super::SpawnFailure(None)))?;
         Ok(Self {
             group,
             pid,
@@ -126,6 +145,7 @@ impl Process {
         limits: Limits,
         stop: &CancellationToken,
         lines: &mut impl Lines,
+        events: &impl super::Events,
     ) -> End {
         let mut stdin = self.group.take_input();
         let mut stdout = self.group.take_output();
@@ -143,6 +163,7 @@ impl Process {
         let mut reason = None;
         let mut deadline = self.started + limits.timeout;
         let mut heartbeat = interval_at(self.started + limits.heartbeat, limits.heartbeat);
+        let mut beats = FuturesUnordered::new();
         let mut exited = None;
         loop {
             if exited.is_some() && !reading {
@@ -180,30 +201,29 @@ impl Process {
                     writing = false;
                     continue;
                 }
-                _ = heartbeat.tick(), if exited.is_none() && reason.is_none() => {
-                    let _sent = stop.run_until_cancelled(timeout_at(deadline, lines.heartbeat())).await;
+                Some(_) = beats.next(), if !beats.is_empty() => continue,
+                _ = heartbeat.tick(), if beats.is_empty() && exited.is_none() && reason.is_none() => {
+                    beats.push(events.record(super::Event::Heartbeat));
                     continue;
                 }
                 size = read, if reading => size,
             };
             if size == 0 {
-                reading = false;
                 if !pending.is_empty() {
                     lines.line(&String::from_utf8_lossy(&pending)).await;
                     pending.clear();
                 }
+                reading = false;
                 continue;
             }
             if size > left {
+                pending.clear();
                 if exited.is_none() {
                     reason.get_or_insert(Stop::Overflow);
                 }
                 break;
             }
             left -= size;
-            if let Some(at) = exited {
-                deadline = (at + Duration::from_secs(10)).min(Instant::now() + Duration::from_secs(2));
-            }
             for part in chunk.get(..size).unwrap_or_default().split_inclusive(|b| *b == b'\n') {
                 if let Some(last) = part.strip_suffix(b"\n") {
                     pending.extend_from_slice(last);
@@ -213,9 +233,16 @@ impl Process {
                     pending.extend_from_slice(part);
                 }
             }
+            if let Some(at) = exited {
+                deadline = (at + Duration::from_secs(10)).min(Instant::now() + Duration::from_secs(2));
+            }
         }
         let status = self.group.kill().await;
         let exit_code = status.and_then(|s| s.code().or_else(|| s.signal().map(|n| 128 + n)));
+        // The idle limit only bounds a read. An unterminated line already received is still owed.
+        if !pending.is_empty() {
+            lines.line(&String::from_utf8_lossy(&pending)).await;
+        }
         End {
             exit_code,
             stop: reason,

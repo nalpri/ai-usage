@@ -1,5 +1,6 @@
 //! Evidence only. Never signal or adopt a process found in a listing.
 
+use ai_usage_domain::executor::ExecutorHarness;
 use ai_usage_platform::process::{
     ProcessCommand,
     bounded::{ProcessLimits, run},
@@ -124,7 +125,15 @@ pub(super) async fn ps(env: &Environment, marker: &str, self_pid: u32) -> Proces
     listing.conclude("ps")
 }
 
-pub async fn find_processes(marker: &str, env: &Environment) -> ProcessScan {
+/// Only a Claude review carries its marker in argv. A Codex app-server never does.
+pub async fn find_processes(harness: ExecutorHarness, marker: &str, env: &Environment) -> ProcessScan {
+    if harness == ExecutorHarness::Codex || marker.is_empty() {
+        return ProcessScan::Unavailable {
+            reason:
+                "no independently verifiable process marker is available for this harness; the target stays reserved"
+                    .into(),
+        };
+    }
     let pid = std::process::id();
     if cfg!(target_os = "linux")
         && let Ok(Some(found)) =
