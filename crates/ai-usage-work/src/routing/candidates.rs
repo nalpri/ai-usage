@@ -11,7 +11,7 @@ use ai_usage_domain::quota::observation::QuotaState;
 use ai_usage_domain::quota::status::ProviderStatus;
 use ai_usage_domain::quota::window::QuotaWindowScope;
 use ai_usage_domain::text::{trimmed, utf16_order};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::declarations::{Declaration, DeclaredTarget};
 use super::{Target, windows};
@@ -93,6 +93,8 @@ pub struct Candidate<'a> {
     pub(crate) quota_freshness: Freshness,
     /// What the routes that share the limits of one account have in common.
     pub resource: String,
+    /// What was last seen of its client, however long ago.
+    pub(crate) seen: Option<&'a ExecutorObservation>,
 }
 
 /// The readings of the limits of one account.
@@ -348,6 +350,15 @@ impl<'s, 'a> Binding<'s, 'a> {
 
 /// Every route, in the order of their ids.
 pub fn candidates<'a>(known: Known<'a>, target: &Target) -> Vec<Candidate<'a>> {
+    routes(known, Some(target))
+}
+
+/// The same when nothing is to be reviewed. None of them may review anything, and each one says first that it lacks that.
+pub(crate) fn candidates_without_target(known: Known<'_>) -> Vec<Candidate<'_>> {
+    routes(known, None)
+}
+
+fn routes<'a>(known: Known<'a>, target: Option<&Target>) -> Vec<Candidate<'a>> {
     let streams = Stream::of(known.quotas);
     let mut declared: Vec<(String, &Declaration, Client<'a>, Identity)> = known
         .declarations
@@ -355,7 +366,9 @@ pub fn candidates<'a>(known: Known<'a>, target: &Target) -> Vec<Candidate<'a>> {
         .map(|declaration| {
             let client = Client::of(known, &declaration.machine_id, declaration.harness);
             let identity = client.identity(declaration.account_fingerprint.as_deref());
-            (resource_of(declaration), declaration, client, identity)
+            let (machine, harness, account) = declaration.id();
+            let resource = resource_of(machine, harness.as_str(), account);
+            (resource, declaration, client, identity)
         })
         .collect();
     declared.sort_by(|(one, ..), (other, ..)| utf16_order(one, other));
@@ -390,9 +403,30 @@ pub fn candidates<'a>(known: Known<'a>, target: &Target) -> Vec<Candidate<'a>> {
     candidates
 }
 
-fn resource_of(declaration: &Declaration) -> String {
-    let (machine, harness, account) = declaration.id();
-    format!("declared:{}", stringify(&json!([machine, harness.as_str(), account])))
+fn resource_of(machine: &str, harness: &str, account: &str) -> String {
+    format!("declared:{}", stringify(&json!([machine, harness, account])))
+}
+
+/// The id of the route with one of the declared models. The preferred one goes by the account alone.
+fn declared_id(resource: &str, index: usize, model: Option<&str>) -> String {
+    match model.filter(|_| index > 0) {
+        Some(alternate) => format!("{resource}:model:{index}:{alternate}"),
+        None => resource.to_owned(),
+    }
+}
+
+/// The model that the route `id` goes with. `declaration` is the one behind it, as a review keeps both. `None` when the
+/// client took its own model, and when that declaration has no such route.
+pub fn declared_model<'a>(declaration: &'a Value, id: &str) -> Option<&'a str> {
+    let text = |member: &str| declaration[member].as_str();
+    let resource = resource_of(text("machineId")?, text("harness")?, text("accountScope")?);
+    let alternates = declaration["alternateModels"].as_array().into_iter().flatten();
+    std::iter::once(&declaration["model"])
+        .chain(alternates)
+        .map(Value::as_str)
+        .enumerate()
+        .find(|(index, model)| declared_id(&resource, *index, *model) == id)?
+        .1
 }
 
 /// A declared account with what is known of it.
@@ -406,17 +440,23 @@ struct Route<'r, 'a> {
 
 impl<'a> Route<'_, 'a> {
     /// A route for each model that is declared.
-    fn add_models(&self, now: Instant, target: &Target, candidates: &mut Vec<Candidate<'a>>) {
+    fn add_models(&self, now: Instant, target: Option<&Target>, candidates: &mut Vec<Candidate<'a>>) {
         let declaration = self.declaration;
         let scope = format!("{}:{}", family_of(declaration.harness), declaration.account_scope);
         let quota = self.binding.stream.and_then(Stream::reading);
         let quota_freshness = quota.map_or(Freshness::Unknown, |quota| freshness_of(quota, now));
-        let is_admitted = declaration.targets.iter().any(|declared| match declared {
-            DeclaredTarget::AnyLocalSession => true,
-            DeclaredTarget::Project(project) => target.project.as_ref() == Some(project),
+        let authorized_target = target.filter(|target| {
+            declaration.targets.iter().any(|declared| match declared {
+                DeclaredTarget::AnyLocalSession => true,
+                DeclaredTarget::Project(project) => target.project.as_ref() == Some(project),
+            })
         });
         let paid_by_use = self.client.key_method().filter(|_| declaration.is_subscription);
-        let common = self.actions(&scope, target, is_admitted, paid_by_use, quota.is_some());
+        let mut common = Vec::new();
+        if authorized_target.is_none() {
+            common.push(not_admitted(target, &scope));
+        }
+        common.extend(self.actions(&scope, paid_by_use, quota.is_some()));
         for (index, model) in declaration.models().enumerate() {
             let mut actions = common.clone();
             if let Some(quota) = quota {
@@ -431,20 +471,16 @@ impl<'a> Route<'_, 'a> {
                     declaration.declared_at
                 ));
             }
-            let id = match model.filter(|_| index > 0) {
-                Some(alternate) => format!("{}:model:{index}:{alternate}", self.resource),
-                None => self.resource.to_owned(),
-            };
             candidates.push(Candidate {
                 account_scope: Some(&declaration.account_scope),
                 actions: without_repeats(actions),
-                authorized_target: is_admitted.then(|| target.clone()),
+                authorized_target: authorized_target.cloned(),
                 availability: self.client.availability,
                 availability_freshness: self.client.freshness,
                 declaration: Some(declaration),
                 evidence: self.evidence(&scope, index, quota),
                 harness: declaration.harness,
-                id,
+                id: declared_id(self.resource, index, model),
                 identity: self.identity.clone(),
                 is_paid_by_use: paid_by_use.is_some(),
                 machine_id: &declaration.machine_id,
@@ -452,6 +488,7 @@ impl<'a> Route<'_, 'a> {
                 quota,
                 quota_freshness,
                 resource: self.resource.to_owned(),
+                seen: self.client.observation,
             });
         }
     }
@@ -480,28 +517,11 @@ impl<'a> Route<'_, 'a> {
         }
     }
 
-    /// What can be done whichever model is taken.
-    fn actions(
-        &self,
-        scope: &str,
-        target: &Target,
-        is_admitted: bool,
-        paid_by_use: Option<&ExecutorObservation>,
-        has_quota: bool,
-    ) -> Vec<String> {
+    /// What can be done whichever model is taken, and whatever is to be reviewed.
+    fn actions(&self, scope: &str, paid_by_use: Option<&ExecutorObservation>, has_quota: bool) -> Vec<String> {
         let declaration = self.declaration;
         let client = family_of(declaration.harness);
         let mut actions = Vec::new();
-        if !is_admitted {
-            let project = target.project.as_deref();
-            actions.push(format!(
-                "Declared targets do not admit this {} (project '{}'): add {{kind:'project', projectLabel:'{}'}} or \
-                 {{kind:'any-local-session'}} to routing.executors[] for {scope}",
-                target.noun(),
-                project.unwrap_or("unknown"),
-                project.unwrap_or("<project>")
-            ));
-        }
         if !declaration.is_subscription {
             actions.push(format!(
                 "Declared subscription 'api' for {scope} is outside the subscription-only policy; declare 'verified' \
@@ -532,6 +552,21 @@ impl<'a> Route<'_, 'a> {
         actions.extend(self.client.action.clone());
         actions
     }
+}
+
+/// What can be done so that a declaration admits something.
+fn not_admitted(target: Option<&Target>, scope: &str) -> String {
+    let Some(target) = target else {
+        return "Select a session with a machine and native identity to bind the authorization to a target".to_owned();
+    };
+    let project = target.project.as_deref();
+    format!(
+        "Declared targets do not admit this {} (project '{}'): add {{kind:'project', projectLabel:'{}'}} or \
+         {{kind:'any-local-session'}} to routing.executors[] for {scope}",
+        target.noun(),
+        project.unwrap_or("unknown"),
+        project.unwrap_or("<project>")
+    )
 }
 
 impl Identity {
@@ -605,6 +640,7 @@ fn only_observed<'a>(stream: &Stream<'a>, known: Known<'a>) -> Candidate<'a> {
         model: None,
         quota,
         quota_freshness,
+        seen: client.observation,
     }
 }
 

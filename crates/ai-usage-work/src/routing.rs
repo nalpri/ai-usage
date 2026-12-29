@@ -9,6 +9,7 @@ pub mod declarations;
 pub mod evaluation;
 mod reading;
 pub mod recommendation;
+pub mod review_targets;
 pub(crate) mod windows;
 
 use ai_usage_domain::text::{is_blank, is_longer};
