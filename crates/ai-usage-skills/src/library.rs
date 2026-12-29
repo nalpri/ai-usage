@@ -312,7 +312,7 @@ impl Library {
                 reason: Refusal::TooLarge,
             });
         }
-        let Some(directory) = skill_directory(library, name)? else {
+        let Ok(Some(directory)) = skill_directory(library, name) else {
             return Ok(MarkdownWrite::Refused {
                 reason: Refusal::NotFound,
             });
@@ -334,7 +334,9 @@ impl Library {
     /// The `SKILL.md` of a Skill of the library. An edit of it that was cut off is finished or taken back first.
     pub fn markdown(&self, name: &SkillName) -> Result<MarkdownDocument, SkillsError> {
         let library = self.settings.library().ok_or(SkillsError::NoLibrary)?;
-        let directory = skill_directory(library, name)?.ok_or(SkillsError::NoMarkdown)?;
+        let Ok(Some(directory)) = skill_directory(library, name) else {
+            return Err(SkillsError::NoMarkdown);
+        };
         lock::alone(&directory, LOCK, &self.clock, || {
             check_skill_directory(library, name, &directory)?;
             if recovery::recover(&directory, &Directory::sync)? == Recovery::Blocked {
@@ -444,7 +446,7 @@ impl Snapshot {
     }
 }
 
-/// The directory of a Skill, as long as no link leads out of the library.
+/// An initial lookup failure means no document. Only a failed recheck under the lock reports the cause.
 fn skill_directory(library: &str, name: &SkillName) -> io::Result<Option<Directory>> {
     let open = || {
         let library = path::canonical(library)?;
@@ -555,6 +557,33 @@ mod tests {
     }
 
     #[test]
+    fn an_unsearchable_skills_directory_has_no_document() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let skills = root.join("skills");
+        fs::create_dir_all(skills.join("one")).unwrap();
+        let file = skills.join("one/SKILL.md");
+        fs::write(&file, "before").unwrap();
+        let settings = json!({"sourceRepoPath": root, "targets": {}});
+        let settings = Settings::new(serde_json::from_value(settings).unwrap()).unwrap();
+        let library = Library::new(settings, root.to_str().unwrap(), Clock::from_environment().unwrap()).unwrap();
+        let name = SkillName::parse("one").unwrap();
+        fs::set_permissions(&skills, fs::Permissions::from_mode(0o600)).unwrap();
+        let read = library.markdown(&name);
+        let write = library.write_markdown(&name, &Digest::of(b"before"), "after");
+        fs::set_permissions(&skills, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(read, Err(SkillsError::NoMarkdown)));
+        assert!(matches!(
+            write,
+            Ok(MarkdownWrite::Refused {
+                reason: Refusal::NotFound
+            })
+        ));
+        assert_eq!(fs::read_to_string(file).unwrap(), "before");
+    }
+
+    #[test]
     fn a_failed_reopen_after_waiting_keeps_the_system_error() {
         use rustix::io::Errno;
         let home = tempfile::tempdir().unwrap();
@@ -565,7 +594,10 @@ mod tests {
         let settings = json!({"sourceRepoPath": root, "targets": {}});
         let settings = Settings::new(serde_json::from_value(settings).unwrap()).unwrap();
         let library = Library::new(settings, root.to_str().unwrap(), Clock::from_environment().unwrap()).unwrap();
-        for error in [Errno::MFILE, Errno::ACCESS, Errno::IO] {
+        for (writing, error) in [false, true]
+            .into_iter()
+            .flat_map(|writing| [Errno::MFILE, Errno::ACCESS, Errno::IO].map(|error| (writing, error)))
+        {
             let lock = skill.join(LOCK);
             let fail = move |call: &str, _: &str| {
                 if call == "open" && lock.exists() {
@@ -575,7 +607,14 @@ mod tests {
                 }
             };
             let result = crate::directory::moment::intercept(fail, || {
-                library.write_markdown(&SkillName::parse("one").unwrap(), &Digest::of(b"before"), "after")
+                let name = SkillName::parse("one").unwrap();
+                if writing {
+                    library
+                        .write_markdown(&name, &Digest::of(b"before"), "after")
+                        .map(|_| ())
+                } else {
+                    library.markdown(&name).map(|_| ())
+                }
             });
             assert!(
                 matches!(result, Err(SkillsError::Io(cause)) if cause.raw_os_error() == Some(error.raw_os_error()))

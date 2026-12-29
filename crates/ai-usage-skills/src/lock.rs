@@ -309,7 +309,7 @@ fn remove_abandoned(directory: &Directory, name: &str, clock: &Clock) -> io::Res
         if name == crate::recovery::LOCK
             && let Some(owner) = said.and_then(|said| said.owner)
         {
-            crate::recovery::discard_pending(directory, owner)?;
+            drop(crate::recovery::discard_pending(directory, owner));
         }
         directory.remove(name, identity)?;
     }

@@ -127,6 +127,8 @@ impl Directory {
         }) {
             return Err(io::Error::other(DirectoryChanged));
         }
+        #[cfg(test)]
+        moment::at_call("chmod", name)?;
         Ok(rustix::fs::chmodat(
             &self.handle,
             name,
@@ -138,9 +140,13 @@ impl Directory {
     pub(crate) fn make_private(&self, check: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         before_change()?;
         check()?;
-        // A Linux O_PATH handle can reach its own directory even when we cannot list it.
+        // Looking up "." requires search permission. Procfs names the open directory itself.
         #[cfg(target_os = "linux")]
-        rustix::fs::chmodat(&self.handle, ".", Mode::RWXU, AtFlags::empty())?;
+        {
+            use std::os::fd::AsRawFd as _;
+            let path = format!("/proc/self/fd/{}", self.handle.as_raw_fd());
+            rustix::fs::chmodat(rustix::fs::CWD, path, Mode::RWXU, AtFlags::empty())?;
+        }
         #[cfg(not(target_os = "linux"))]
         rustix::fs::fchmod(&self.handle, Mode::RWXU)?;
         Ok(())
@@ -203,6 +209,10 @@ impl Directory {
     }
 
     pub(crate) fn read(&self, name: &str, most: usize) -> Contents {
+        #[cfg(test)]
+        if let Err(error) = moment::at_call("read", name) {
+            return files::read_opened(Err(error), most);
+        }
         files::read_opened(rustix::fs::openat(&self.handle, name, READING, Mode::empty()), most)
     }
 

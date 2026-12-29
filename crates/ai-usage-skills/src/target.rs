@@ -323,13 +323,15 @@ mod tests {
     #[test]
     fn the_projection_lock_directory_regains_owner_read_access() {
         use std::os::unix::fs::PermissionsExt as _;
-        let place = Place::new();
-        let locks = place.home.join(".config/ai-usage/skills-projection-locks");
-        fs::create_dir_all(&locks).unwrap();
-        fs::set_permissions(&locks, fs::Permissions::from_mode(0o300)).unwrap();
-        place.apply(&place.plan()).unwrap();
-        assert_eq!(fs::metadata(&locks).unwrap().permissions().mode() & 0o777, 0o700);
-        assert!(place.target().join("one").is_symlink());
+        for mode in [0o300, 0o200, 0o000] {
+            let place = Place::new();
+            let locks = place.home.join(".config/ai-usage/skills-projection-locks");
+            fs::create_dir_all(&locks).unwrap();
+            fs::set_permissions(&locks, fs::Permissions::from_mode(mode)).unwrap();
+            place.apply(&place.plan()).unwrap();
+            assert_eq!(fs::metadata(&locks).unwrap().permissions().mode() & 0o777, 0o700);
+            assert!(place.target().join("one").is_symlink());
+        }
     }
 
     #[test]
@@ -354,6 +356,50 @@ mod tests {
         assert_eq!(fs::metadata(&other).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(fs::read_dir(other).unwrap().count(), 0);
         assert_eq!(fs::read_dir(place.target()).unwrap().count(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_last_permission_check_and_the_system_call_both_protect_replacements() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for late in [false, true] {
+            let place = Place::new();
+            let locks = place.home.join(".config/ai-usage/skills-projection-locks");
+            let other = place.home.join("other");
+            fs::create_dir_all(&locks).unwrap();
+            fs::create_dir(&other).unwrap();
+            fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&locks, fs::Permissions::from_mode(0o300)).unwrap();
+            let action = place.plan();
+            let home = place.home.clone();
+            let swap = move || {
+                fs::rename(&locks, home.join("moved")).unwrap();
+                if late {
+                    symlink(home.join("other"), locks).unwrap();
+                } else {
+                    fs::rename(home.join("other"), locks).unwrap();
+                }
+            };
+            let result = if late {
+                let mut swap = Some(swap);
+                moment::intercept(
+                    move |call, _| {
+                        if call == "chmod" {
+                            swap.take().unwrap()();
+                        }
+                        Ok(())
+                    },
+                    || place.apply(&action),
+                )
+            } else {
+                moment::meanwhile(0, swap, || place.apply(&action)).0
+            };
+            assert!(result.is_err());
+            let replacement = place.home.join(".config/ai-usage/skills-projection-locks");
+            assert_eq!(replacement.is_symlink(), late);
+            assert_eq!(fs::metadata(replacement).unwrap().permissions().mode() & 0o777, 0o755);
+            fs::set_permissions(place.home.join("moved"), fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 
     #[test]
@@ -537,7 +583,8 @@ mod tests {
             } else {
                 match result {
                     Err(SkillsError::AncestorChanged) => {}
-                    Err(SkillsError::Io(error)) if DirectoryChanged::explains(&error) => {}
+                    Err(SkillsError::Io(error)) if matches!(error.get_ref(), Some(cause) if cause.is::<DirectoryChanged>()) =>
+                        {}
                     other => panic!("at {changes}: {other:?}"),
                 }
             }

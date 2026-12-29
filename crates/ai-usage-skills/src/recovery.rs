@@ -120,7 +120,7 @@ struct Seen {
 pub(crate) fn is_needed(directory: &Directory) -> io::Result<bool> {
     Ok(directory.entry(JOURNAL)?.is_some()
         || directory.entry(CLAIM)?.is_some()
-        || !edit::pending_files(directory)?.is_empty())
+        || edit::pending_files(directory).is_ok_and(|files| !files.is_empty()))
 }
 
 /// Finishes an edit that was cut off, or takes it back. The caller holds the [`LOCK`].
@@ -128,31 +128,44 @@ pub(crate) fn is_needed(directory: &Directory) -> io::Result<bool> {
 /// The directory is synced before the last thing goes that could bring the file back. When that fails, all of it stays
 /// for the next one who looks.
 pub(crate) fn recover(directory: &Directory, sync: Sync<'_>) -> io::Result<Recovery> {
-    edit::discard_leftovers(directory)?;
-    let journal = directory.read(JOURNAL, MOST_JOURNAL_BYTES);
-    if matches!(journal, Contents::Missing) {
-        return without_journal(directory, sync);
-    }
-    let Some((journal, identity)) = journal_in(&journal) else {
-        return Ok(Recovery::Blocked);
+    let record = directory.read(JOURNAL, MOST_JOURNAL_BYTES);
+    let state = if matches!(record, Contents::Missing) {
+        without_journal(directory, sync)?
+    } else if let Some((journal, identity)) = journal_in(&record) {
+        recover_seen(directory, &Seen::on_disk(directory, journal, identity), sync)?
+    } else {
+        Recovery::Blocked
     };
-    let temporary = rest(directory, &journal.temporary(), &journal.new);
+    // Neither reader needs a directory listing to recover the document.
+    if state == Recovery::Ready {
+        drop(edit::discard_leftovers(directory));
+    }
+    Ok(state)
+}
+
+impl Seen {
+    fn on_disk(directory: &Directory, journal: Journal, identity: Identity) -> Self {
+        let temporary = rest(directory, &journal.temporary(), &journal.new);
+        Self {
+            journal,
+            identity,
+            temporary,
+        }
+    }
+}
+
+fn recover_seen(directory: &Directory, seen: &Seen, sync: Sync<'_>) -> io::Result<Recovery> {
     // The temporary file is written after the journal says `claimed`.
-    if temporary == Rest::Foreign || (journal.phase == Phase::Prepared && temporary != Rest::Missing) {
+    if seen.temporary == Rest::Foreign || (seen.journal.phase == Phase::Prepared && seen.temporary != Rest::Missing) {
         return Ok(Recovery::Blocked);
     }
-    let claim = rest(directory, CLAIM, &journal.base);
+    let claim = rest(directory, CLAIM, &seen.journal.base);
     let markdown = directory.read(MARKDOWN, MOST_BYTES);
-    let seen = Seen {
-        journal,
-        identity,
-        temporary,
-    };
     match (claim, markdown) {
-        (Rest::Missing, Contents::Whole { bytes, identity }) => without_claim(directory, &seen, &bytes, identity),
-        (Rest::Known(claim), Contents::Missing) => restore(directory, &seen, claim, sync),
+        (Rest::Missing, Contents::Whole { bytes, identity }) => without_claim(directory, seen, &bytes, identity),
+        (Rest::Known(claim), Contents::Missing) => restore(directory, seen, claim, sync),
         (Rest::Known(claim), Contents::Whole { bytes, identity }) => {
-            with_both(directory, &seen, claim, (&bytes, identity), sync)
+            with_both(directory, seen, claim, (&bytes, identity), sync)
         }
         _ => Ok(Recovery::Blocked),
     }
