@@ -8,7 +8,7 @@ use ai_usage_platform::{
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
-use tokio::time::{Instant, interval_at, sleep_until};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -476,6 +476,7 @@ impl State {
         let limits = server.limits;
         let deadline = Instant::now() + limits.timeout;
         let mut heartbeat = interval_at(Instant::now() + limits.heartbeat, limits.heartbeat);
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut stopping = None;
         let mut interrupt = None;
         let mut sent = false;
