@@ -658,7 +658,7 @@ impl<'a> Judge<'_, 'a> {
         Instant::parse(&self.candidate.quota?.generated_at)
     }
 
-    /// The later one of what the kept observations show and what the store remembers.
+    /// The later one, as they are written, of what the kept observations show and what the store remembers.
     fn account_changed_at(&self) -> Option<Instant> {
         let (candidate, question) = (self.candidate, self.question);
         let is_same =
@@ -669,7 +669,11 @@ impl<'a> Judge<'_, 'a> {
             .rfind(|change| is_same(change.harness, &change.machine_id))
             .and_then(|change| change.changed_at);
         let observations = question.known.executors.iter();
-        observed_change(observations.filter(|one| is_same(one.harness, &one.machine_id))).max(remembered)
+        let observed = observed_change(observations.filter(|one| is_same(one.harness, &one.machine_id)));
+        [observed, remembered]
+            .into_iter()
+            .flatten()
+            .max_by_key(ToString::to_string)
     }
 
     fn for_and_against(&self, provider: ModelProvider) -> (Vec<String>, Vec<String>) {
@@ -739,11 +743,11 @@ impl<'a> Judge<'_, 'a> {
             .executors
             .iter()
             .filter(|one| one.harness == candidate.harness && one.machine_id == candidate.machine_id)
-            .map(|one| one.observed_at.ms())
-            .max();
+            .map(|one| one.observed_at)
+            .max_by_key(ToString::to_string);
         let first_reset = self.resets().map(|(_, at)| at).min();
         let expiries = [
-            observed.map(|at| at + EXECUTOR_FRESH_MS),
+            observed.map(|at| at.ms() + EXECUTOR_FRESH_MS),
             self.quota_read_at().map(|at| at.ms() + QUOTA_FRESH_MS),
             first_reset,
         ];
@@ -759,10 +763,11 @@ impl<'a> Judge<'_, 'a> {
     }
 }
 
-/// The first observation of the account that is signed in now, when another one was seen before it.
+/// The first observation of the account that is signed in now, when another one was seen before it. They are put in the
+/// order in which their dates are written: one after the year 9999 comes first.
 fn observed_change<'o>(observations: impl Iterator<Item = &'o ExecutorObservation>) -> Option<Instant> {
     let mut sorted: Vec<&ExecutorObservation> = observations.collect();
-    sorted.sort_by_key(|one| one.observed_at);
+    sorted.sort_by_cached_key(|one| one.observed_at.to_string());
     let account = |one: &&ExecutorObservation| one.account_fingerprint.clone();
     let current = sorted.last().and_then(account)?;
     let is_current = |one: &&ExecutorObservation| one.account_fingerprint.as_ref() == Some(&current);
@@ -905,7 +910,7 @@ pub fn decide(
         let message = "The cited qualification was made for another request or is not the one the selection names.";
         return refuse(JobRefusal::QualificationMismatch, message.to_owned());
     }
-    if now > cited.valid_until {
+    if now.to_string() > cited.valid_until.to_string() {
         let message = format!(
             "The cited qualification expired at {}; qualify again.",
             cited.valid_until
