@@ -12,6 +12,7 @@ use ai_usage_platform::process::environment::Environment;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::task::yield_now;
 
 use super::file::{Directory, Seen, look, require_same};
 use super::{Failure, Registered, SERVER, alone};
@@ -41,7 +42,7 @@ fn register_in(directory: &Directory, program: &str) -> Result<Registered, Failu
     if seen == Seen::SomethingElse {
         return Err(Failure::Other);
     }
-    let mut codex = Codex::new()?;
+    let mut codex = Codex::new(Environment::of_this_process())?;
     if let Some(server) = codex.registered()? {
         return Ok(if is_ours(&server, program) {
             Registered::Unchanged
@@ -71,18 +72,20 @@ fn is_ours(server: &Value, program: &str) -> bool {
 /// Codex, while it is asked one thing after the other. It is alone in its group, so whoever stops this program from the
 /// terminal does not reach it. It is stopped with this program all the same.
 struct Codex {
+    environment: Environment,
     interrupt: Signal,
     runtime: Runtime,
     terminate: Signal,
 }
 
 impl Codex {
-    fn new() -> Result<Self, Failure> {
+    fn new(environment: Environment) -> Result<Self, Failure> {
         let runtime = crate::runtime()?;
         let entered = runtime.enter();
         let [interrupt, terminate] = [SignalKind::interrupt(), SignalKind::terminate()].map(signal);
         drop(entered);
         Ok(Self {
+            environment,
             interrupt: interrupt?,
             runtime,
             terminate: terminate?,
@@ -98,23 +101,24 @@ impl Codex {
     }
 
     fn ask(&mut self, arguments: &[&str]) -> Result<String, Failure> {
-        let environment = Environment::of_this_process();
-        let command = ProcessCommand {
-            program: environment.find("codex").ok_or(Failure::Other)?,
-            arguments: arguments.iter().map(|argument| (*argument).to_owned()).collect(),
-            directory: None,
-            environment,
-        };
         let Self {
+            environment,
             interrupt,
             runtime,
             terminate,
         } = self;
+        let command = ProcessCommand {
+            program: environment.find("codex").ok_or(Failure::Other)?,
+            arguments: arguments.iter().map(|argument| (*argument).to_owned()).collect(),
+            directory: None,
+            environment: environment.clone(),
+        };
         runtime.block_on(async {
+            // A signal may have come since the last question. The runtime hears of it here, before Codex is started again.
+            yield_now().await;
             let is_stopped = CancellationToken::new();
             let mut asked = pin!(run(&command, LIMITS, &is_stopped, |_| None::<()>));
             let exit_code = tokio::select! {
-                // It may have come since the last question.
                 biased;
                 _ = interrupt.recv() => INTERRUPTED,
                 _ = terminate.recv() => TERMINATED,
@@ -128,5 +132,34 @@ impl Codex {
             drop(asked.await);
             Err(Failure::Stopped { exit_code })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use rustix::process::{Signal, getpid, kill_process};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// The system may be late to hand a signal over, so there are several tries.
+    #[test]
+    fn codex_is_not_started_after_a_signal() {
+        let programs = TempDir::new().unwrap();
+        let codex = programs.path().join("codex");
+        // It cannot be started, and whoever tries is told so at once.
+        fs::write(&codex, "#!/nowhere\n").unwrap();
+        fs::set_permissions(&codex, Permissions::from_mode(0o700)).unwrap();
+        for (signal, told) in [(Signal::INT, INTERRUPTED), (Signal::TERM, TERMINATED)] {
+            let is_heard = |_| {
+                let mut codex = Codex::new(Environment::default().with("PATH", programs.path())).unwrap();
+                kill_process(getpid(), signal).unwrap();
+                matches!(codex.ask(&[]), Err(Failure::Stopped { exit_code }) if exit_code == told)
+            };
+            assert!((0..100).any(is_heard), "{told}");
+        }
     }
 }

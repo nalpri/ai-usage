@@ -3,8 +3,9 @@
 //!
 //! Whatever needs no engine is answered as soon as the messages that came with it are read, so that a request can still
 //! be cancelled by one of them. The store is read right there as well, like in the TypeScript server: the conversation
-//! waits for it, and what a client asked for before it left is still told. A command for the engine runs beside the
-//! conversation, until it ends or is cancelled. A request that was cancelled is not answered.
+//! waits for it, and a client that closed its end is still told what it asked for, if it takes it within a second. A
+//! command for the engine runs beside the conversation, until it ends or is cancelled. A request that was cancelled is
+//! not answered.
 
 use std::time::Duration;
 
