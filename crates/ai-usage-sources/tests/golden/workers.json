@@ -211,6 +211,26 @@
         "resultKind": "error"
       }
     },
+    "nested": {
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": null,
+        "nativeSessionId": "native-session",
+        "numTurns": null,
+        "resolvedModel": "actual",
+        "usage": null,
+        "failureReason": "the harness reported an error result (error_max_turns)",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
     "result-only": {
       "init": [],
       "end": {
@@ -492,6 +512,31 @@
         "resultKind": "error"
       }
     },
+    "nested": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex error: event",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
     "array": {
       "init": [
         [
@@ -538,6 +583,56 @@
           "source": "harness-reported"
         },
         "failureReason": "codex turn.failed: event",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "infinite": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex turn.failed: event",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "folded": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex error: [redacted] [redacted]",
         "kind": "failed",
         "resultKind": "error"
       }

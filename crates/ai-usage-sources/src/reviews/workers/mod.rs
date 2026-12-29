@@ -267,7 +267,8 @@ pub async fn launch(
     }
     let mut command = found.map_err(|error| client_error(&error))?;
     let limits = spec.limits;
-    if limits.heartbeat.is_zero() || limits.turns == 0 {
+    // Codex has no cap of turns.
+    if limits.heartbeat.is_zero() || (limits.turns == 0 && !is_codex) {
         return Err(client_error(&super::LaunchError::InvalidOptions));
     }
     // The client could take it for an option.
