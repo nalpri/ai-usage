@@ -1,8 +1,13 @@
 //! Review admission, recovery and release. The lock is acquired before looking up an identity or counting a pool.
 
 mod changes;
-pub use changes::{Evidence, LiveRow, Transition};
-pub(crate) use changes::{Family, mark_lost, quoted_prefix, release, transition};
+mod patch;
+pub use changes::{Evidence, Field, LiveRow};
+pub use patch::{Outcome, Patch};
+pub type Transition = changes::Transition<ai_usage_domain::review::AttemptState, Patch>;
+pub(crate) use changes::{
+    Assignments, Family, Transition as StateChange, Update, mark_lost, quoted_prefix, release, transition,
+};
 
 use crate::StoreWriter;
 use ai_usage_domain::{
@@ -12,19 +17,20 @@ use ai_usage_domain::{
 use ai_usage_store::{
     StoreError, StoreErrorReason, StoreFailure,
     reviews::{
-        RESERVING_SQL, object_id, read_attempt,
+        object_id, read_attempt,
         reservations::{
             self, Check, Holder, Pool, Target, check_review_reservations, describe_review_reservation,
             read_review_reservation_holders,
         },
+        reserving_attempt_id,
     },
 };
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewReviewAttempt {
     pub attempt_id: Option<String>,
@@ -48,7 +54,7 @@ pub enum State {
     Refused,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewTarget {
     pub harness: String,
@@ -69,7 +75,7 @@ pub struct Reservation {
     pub pool_id: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RequestResult {
     Inserted {
@@ -181,7 +187,7 @@ pub fn request_review_attempt(writer: &mut StoreWriter, a: &NewReviewAttempt) ->
             State::Refused => ("refused", None),
             State::Requested => {
                 let (r, target, limit) = a.reservation()?;
-                let id: Option<String> = db.query_row(&format!("SELECT attempt_id FROM review_attempts WHERE idempotency_key=? AND {RESERVING_SQL} LIMIT 1"), [&a.idempotency_key], |r| r.get(0)).optional()?;
+                let id = reserving_attempt_id(db, &a.idempotency_key)?;
                 if let Some(id) = id {
                     return existing(db, &a.machine_id, &id, &target);
                 }
@@ -238,9 +244,7 @@ pub fn request_review_attempt(writer: &mut StoreWriter, a: &NewReviewAttempt) ->
 }
 
 pub fn transition_review_attempt(writer: &mut StoreWriter, id: &str, change: &Transition) -> Result<Value, StoreError> {
-    writer.transaction("transitionReviewAttempt", |db| {
-        transition(db, Family::Review, id, change)
-    })
+    writer.transaction("transitionReviewAttempt", |db| transition(db, id, change))
 }
 
 pub fn mark_review_attempts_lost(
@@ -259,7 +263,7 @@ pub fn release_review_attempt_reservation(
     id: &str,
     at: &str,
     evidence: Evidence,
-    outcome: Option<&Value>,
+    outcome: Option<&Outcome>,
 ) -> Result<Value, StoreError> {
     writer.transaction("releaseReviewAttemptReservation", |db| {
         release(db, Family::Review, id, at, evidence, outcome)

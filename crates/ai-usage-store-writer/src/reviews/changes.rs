@@ -1,7 +1,12 @@
 //! Guarded state changes shared by the two tables. Only the columns below can be patched.
 
-use super::{bounded, invalid};
-use ai_usage_domain::{json_output::stringify, text::cut};
+use super::invalid;
+use ai_usage_domain::{
+    json_output::stringify,
+    review::{AttemptState, JobState},
+    text::cut,
+    vocabulary::Vocabulary,
+};
 use ai_usage_store::{
     StoreFailure,
     reviews::{LIVE_SQL, MAX_RECORDS, check_size},
@@ -34,22 +39,35 @@ impl Evidence {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Transition {
+/// A missing field leaves the column unchanged. Only nullable columns accept Set(None).
+#[derive(Default, Clone, Copy)]
+pub enum Field<T> {
+    #[default]
+    Absent,
+    Set(T),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Field<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(Self::Set)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Transition<S, P> {
     pub at: String,
-    pub from_states: Option<Vec<String>>,
-    /// Omitted keys leave columns alone. An explicit null clears one.
-    pub patch: Value,
+    pub from_states: Option<Vec<S>>,
+    pub patch: P,
 }
 
 pub struct LiveRow {
     pub id: String,
-    pub pid: Option<i64>,
+    /// Recovery must still visit a live row when the stored PID has the wrong SQLite type.
+    pub pid: Sql,
     pub state: String,
 }
 
-const LIVE: &[&str] = &["requested", "starting", "running"];
 impl Family {
     fn table(self) -> (&'static str, &'static str) {
         match self {
@@ -63,13 +81,45 @@ impl Family {
             Self::Job => 2000,
         }
     }
-    fn reaching(self, state: &str) -> &'static [&'static str] {
-        match state {
-            "starting" => &["requested"],
-            "running" | "finished" | "failed" => LIVE,
-            "lost" if self == Self::Review => LIVE,
-            "cancelled" if self == Self::Job => LIVE,
-            _ => &[],
+}
+
+pub(crate) trait StatePatch<S: Vocabulary>: Assignments {
+    const FAMILY: Family;
+    const LIVE: &'static [S];
+    fn target(&self) -> Field<S>;
+    fn reaching(target: S) -> &'static [S];
+}
+
+impl StatePatch<AttemptState> for super::Patch {
+    const FAMILY: Family = Family::Review;
+    const LIVE: &'static [AttemptState] = &[AttemptState::Requested, AttemptState::Starting, AttemptState::Running];
+
+    fn target(&self) -> Field<AttemptState> {
+        self.state
+    }
+
+    fn reaching(target: AttemptState) -> &'static [AttemptState] {
+        match target {
+            AttemptState::Starting => &[AttemptState::Requested],
+            AttemptState::Running | AttemptState::Finished | AttemptState::Failed | AttemptState::Lost => Self::LIVE,
+            AttemptState::Requested | AttemptState::Refused => &[],
+        }
+    }
+}
+
+impl StatePatch<JobState> for crate::delegations::Patch {
+    const FAMILY: Family = Family::Job;
+    const LIVE: &'static [JobState] = &[JobState::Requested, JobState::Starting, JobState::Running];
+
+    fn target(&self) -> Field<JobState> {
+        self.state
+    }
+
+    fn reaching(target: JobState) -> &'static [JobState] {
+        match target {
+            JobState::Starting => &[JobState::Requested],
+            JobState::Running | JobState::Finished | JobState::Failed | JobState::Cancelled => Self::LIVE,
+            JobState::Requested | JobState::Refused | JobState::Abstained | JobState::Lost => &[],
         }
     }
 }
@@ -88,16 +138,11 @@ pub(crate) fn quoted_prefix(text: &str, limit: usize) -> String {
     stringify(&json!(prefix))
 }
 
-fn result_json(value: &Value) -> String {
-    let excerpt = value["excerpt"]
-        .as_str()
-        .map_or_else(|| "null".into(), |s| quoted_prefix(s, 4000));
-    let kind = stringify(&value["kind"]);
-    let review = stringify(&value["review"]);
-    format!(r#"{{"excerpt":{excerpt},"kind":{kind},"review":{review}}}"#)
+pub(crate) trait Assignments {
+    fn apply(&self, update: &mut Update);
 }
 
-struct Update {
+pub(crate) struct Update {
     assignments: Vec<String>,
     values: Vec<Sql>,
 }
@@ -109,117 +154,59 @@ impl Update {
             values: vec![at.to_owned().into()],
         }
     }
-    fn set(&mut self, column: &str, value: impl Into<Sql>) {
+    pub(crate) fn set(&mut self, column: &str, value: impl Into<Sql>) {
         self.assignments.push(format!("{column} = ?"));
         self.values.push(value.into());
     }
-    fn patch(&mut self, family: Family, patch: &Value, late: bool) -> Result<(), StoreFailure> {
-        let fields = patch.as_object().ok_or_else(|| invalid("Expected a patch object"))?;
-        for (key, value) in fields {
-            if late
-                && matches!(
-                    key.as_str(),
-                    "state" | "scope" | "executedScope" | "guarantee" | "startedAt" | "refusalReason"
-                )
-            {
-                continue;
-            }
-            let column = match (family, key.as_str()) {
-                (_, "endedAt") => "ended_at",
-                (_, "exitCode") => "exit_code",
-                (_, "guarantee") => "guarantee_json",
-                (_, "nativeSessionId") => "native_session_id",
-                (_, "startedAt") => "started_at",
-                (_, "state") => "state",
-                (_, "pid") => "pid",
-                (_, "failureReason") => {
-                    self.set("failure_reason", bounded(value.as_str(), family.reason_limit()));
-                    continue;
-                }
-                (Family::Review, "scope") => "scope_json",
-                (Family::Review, "nativeTurnId") => "native_turn_id",
-                (Family::Review, "numTurns") => "num_turns",
-                (Family::Review, "stopRequestedAt") => "stop_requested_at",
-                (Family::Review, "stopConfirmedAt") => "stop_confirmed_at",
-                (Family::Review, "durationMs") => "duration_ms",
-                (Family::Review, "resultKind") => "result_kind",
-                (Family::Review, "resultExcerpt") => {
-                    self.set("result_excerpt", bounded(value.as_str(), 4000));
-                    continue;
-                }
-                (Family::Review, "validations") => {
-                    let validations: Vec<_> = value.as_array().into_iter().flatten().take(32).collect();
-                    self.set("validations_json", stringify(&json!(validations)));
-                    continue;
-                }
-                (Family::Job, "executedScope") => "executed_scope_json",
-                (Family::Job, "usage") => "usage_json",
-                (Family::Job, "harnessVersion") => "harness_version",
-                (Family::Job, "modelResolved") => "model_resolved",
-                (Family::Job, "refusalReason") => "refusal_reason",
-                (Family::Job, "result") => {
-                    let text = (!value.is_null()).then(|| result_json(value));
-                    self.set("result_kind", value["kind"].as_str().map(str::to_owned));
-                    self.set("result_json", text);
-                    continue;
-                }
-                _ => continue,
-            };
-            let sql = match value {
-                Value::Null => Sql::Null,
-                _ if column.ends_with("_json") => Sql::Text(stringify(value)),
-                Value::String(s) => Sql::Text(s.clone()),
-                Value::Number(n) => n
-                    .as_i64()
-                    .map(Sql::Integer)
-                    .or_else(|| n.as_f64().map(Sql::Real))
-                    .ok_or_else(|| invalid("Invalid patch number"))?,
-                Value::Bool(_) | Value::Object(_) | Value::Array(_) => return Err(invalid("Invalid patch value")),
-            };
-            self.set(column, sql);
+    pub(crate) fn field<T: Clone + Into<Sql>>(&mut self, column: &str, field: &Field<T>) {
+        if let Field::Set(value) = field {
+            self.set(column, value.clone());
         }
-        Ok(())
+    }
+
+    pub(crate) fn json(&mut self, column: &str, field: &Field<Option<Value>>) {
+        if let Field::Set(value) = field {
+            self.set(column, value.as_ref().map(stringify));
+        }
     }
 }
 
-pub(crate) fn transition(
+pub(crate) fn transition<S: Vocabulary + Eq + serde::Serialize, P: StatePatch<S>>(
     db: &Connection,
-    family: Family,
     id: &str,
-    change: &Transition,
+    change: &Transition<S, P>,
 ) -> Result<Value, StoreFailure> {
-    let target = change
-        .patch
-        .get("state")
-        .map(|v| v.as_str().ok_or_else(|| invalid("Invalid target state")))
-        .transpose()?;
-    let allowed = target.map_or(LIVE, |state| family.reaching(state));
-    let from = if let Some(from) = &change.from_states {
-        if let Some(to) = target
-            && from.iter().any(|s| !allowed.contains(&s.as_str()))
-        {
-            return Err(invalid(format!(
-                "The states {} include one the transition table does not let reach {to}.",
-                from.join(", ")
-            )));
-        }
-        json!(from)
-    } else {
-        json!(allowed)
+    let target = change.patch.target();
+    let allowed = match target {
+        Field::Absent => P::LIVE,
+        Field::Set(s) => P::reaching(s),
     };
-    if from.get(0).is_none() {
+    let from = change.from_states.as_deref().unwrap_or(allowed);
+    if let Field::Set(to) = target
+        && from.iter().any(|s| !allowed.contains(s))
+    {
+        let names = from.iter().map(|s| s.text()).collect::<Vec<_>>().join(", ");
+        return Err(invalid(format!(
+            "The states {names} include one the transition table does not let reach {}.",
+            to.text()
+        )));
+    }
+    if from.is_empty() {
         return Ok(json!({"applied":false}));
     }
     let mut update = Update::new(&change.at);
-    update.patch(family, &change.patch, false)?;
-    let (table, key) = family.table();
+    if let Field::Set(target) = target {
+        update.set("state", target.text().to_owned());
+    }
+    change.patch.apply(&mut update);
+    let (table, key) = P::FAMILY.table();
     let sql = format!(
         "UPDATE {table} SET {} WHERE {key}=? AND state IN (SELECT value FROM json_each(?))",
         update.assignments.join(", ")
     );
     update
         .values
-        .extend([Sql::Text(id.to_owned()), Sql::Text(stringify(&from))]);
+        .extend([Sql::Text(id.to_owned()), Sql::Text(stringify(&json!(from)))]);
     Ok(json!({"applied":db.execute(&sql,params_from_iter(update.values))?>0}))
 }
 
@@ -264,7 +251,7 @@ pub(crate) fn release(
     id: &str,
     at: &str,
     evidence: Evidence,
-    outcome: Option<&Value>,
+    outcome: Option<&impl Assignments>,
 ) -> Result<Value, StoreFailure> {
     let (table, key) = family.table();
     let complete: Option<bool> = db.query_row(&format!("SELECT released_at IS NOT NULL AND release_evidence IS NOT NULL FROM {table} WHERE {key}=? AND state='lost'"), [id], |r| r.get(0)).optional()?;
@@ -281,7 +268,7 @@ pub(crate) fn release(
         .values
         .extend([Sql::Text(at.to_owned()), Sql::Text(evidence.text().to_owned())]);
     if let Some(patch) = outcome {
-        update.patch(family, patch, true)?;
+        patch.apply(&mut update);
     }
     update.values.push(Sql::Text(id.to_owned()));
     let sql = format!(

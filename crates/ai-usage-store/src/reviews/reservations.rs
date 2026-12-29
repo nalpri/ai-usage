@@ -256,7 +256,7 @@ pub fn describe_review_reservation(holder: &Holder) -> String {
     }
 }
 
-pub fn review_target_reservation_holder<'a>(holders: &'a [Holder], target: &Target<'_>) -> Option<&'a Holder> {
+pub(crate) fn review_target_reservation_holder<'a>(holders: &'a [Holder], target: &Target<'_>) -> Option<&'a Holder> {
     holders.iter().find(|h| h.reserves(target))
 }
 

@@ -3,45 +3,13 @@
 
 use crate::reviews::contract::{
     count, exact, harness, instant, integer, line, lines, list, normalize, nullable, one, only, patch, releasable,
-    revision, uuid,
+    revision, uuid, word,
+};
+use ai_usage_domain::review::{
+    AcceptanceVerdict, EvaluationAuthor, JobRefusal, JobResultKind, JobState, VerificationVerdict,
 };
 use ai_usage_domain::text::trimmed;
 use serde_json::{Value, json};
-
-const STATES: &[&str] = &[
-    "requested",
-    "starting",
-    "running",
-    "failed",
-    "finished",
-    "cancelled",
-    "abstained",
-    "refused",
-    "lost",
-];
-const REFUSALS: &[&str] = &[
-    "invalid-request",
-    "action-unsupported",
-    "scope-unsupported",
-    "scope-unavailable",
-    "scope-changed",
-    "checkout-unavailable",
-    "checkout-not-admitted",
-    "no-admissible-route",
-    "route-not-admissible",
-    "qualification-unknown",
-    "qualification-expired",
-    "qualification-mismatch",
-    "policy-changed",
-    "identity-changed",
-    "target-reserved",
-    "pool-busy",
-    "attempts-exhausted",
-    "idempotency-conflict",
-    "executor-unavailable",
-    "recursive-delegation",
-    "engine-stopping",
-];
 
 fn positive(v: &Value) -> bool {
     integer(v) && v.as_f64() > Some(0.0)
@@ -235,7 +203,7 @@ fn result(v: &Value) -> bool {
         && if v["kind"] == "review" {
             review(&v["review"])
         } else {
-            one(&v["kind"], &["unstructured", "error", "timeout", "cancelled"]) && v["review"].is_null()
+            word::<JobResultKind>(&v["kind"]) && v["review"].is_null()
         }
 }
 
@@ -246,13 +214,13 @@ fn key(v: &Value) -> bool {
 }
 
 pub(super) fn unreadable(v: &Value) -> Option<Value> {
-    releasable(v, "jobId", STATES).then(|| {
+    releasable::<JobState>(v, "jobId").then(|| {
         json!({"jobId":v["jobId"],"state":v["state"],"releasedAt":instant(&v["releasedAt"]),
         "launchMarker":id(&v["launchMarker"]).then_some(&v["launchMarker"])})
     })
 }
 pub(super) fn valid(v: &mut Value) -> bool {
-    releasable(v, "jobId", STATES)
+    releasable::<JobState>(v, "jobId")
         && key(&v["idempotencyKey"])
         && text(&v["machineId"])
         && text(&v["action"])
@@ -286,7 +254,7 @@ pub(super) fn valid(v: &mut Value) -> bool {
         && nullable(&v["exitCode"], integer)
         && nullable(&v["failureReason"], |s| lines(s, 2000))
         && (v["state"] == "refused") != v["refusalReason"].is_null()
-        && nullable(&v["refusalReason"], |s| one(s, REFUSALS))
+        && nullable(&v["refusalReason"], word::<JobRefusal>)
         && v["releasedAt"].is_null() == v["releaseEvidence"].is_null()
         && nullable(&v["releaseEvidence"], |e| {
             one(
@@ -321,17 +289,14 @@ pub(super) fn valid(v: &mut Value) -> bool {
 
 pub(super) fn evaluation(v: &mut Value) -> bool {
     let valid_verdict = match v["kind"].as_str() {
-        Some("verification") => one(
-            &v["verdict"],
-            &["confirmed", "partially-confirmed", "refuted", "inconclusive"],
-        ),
-        Some("acceptance") => one(&v["verdict"], &["accepted", "rejected", "taken-over"]),
+        Some("verification") => word::<VerificationVerdict>(&v["verdict"]),
+        Some("acceptance") => word::<AcceptanceVerdict>(&v["verdict"]),
         _ => false,
     };
     valid_verdict
         && id(&v["evaluationId"])
         && id(&v["jobId"])
-        && one(&v["author"], &["operator", "calling-model", "automated-check"])
+        && word::<EvaluationAuthor>(&v["author"])
         && nullable(&v["authorLabel"], text)
         && entries(&v["checks"], 12, 300)
         && nullable(&v["note"], |s| lines(s, 2000))

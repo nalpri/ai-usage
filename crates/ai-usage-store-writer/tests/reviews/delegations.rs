@@ -1,4 +1,5 @@
 use super::{AT, LATER, change, decode, edit, reason, sample, snapshot, store};
+use ai_usage_domain::review::{AcceptanceVerdict, EvaluationAuthor, JobState, VerificationVerdict};
 use ai_usage_store::{
     delegations::{
         CatalogEntry, Query, count_delegation_retry_chain, query_delegation_catalog_tally,
@@ -10,9 +11,10 @@ use ai_usage_store::{
 use ai_usage_store_writer::{
     StoreWriter,
     delegations::{
-        Limits, NewDelegationJob, NewEvaluation, RequestResult, State, mark_delegation_jobs_lost,
-        record_delegation_evaluation, record_delegation_qualification, release_delegation_job_reservation,
-        request_delegation_cancel, request_delegation_job, transition_delegation_job,
+        EvaluationKind, Limits, NewDelegationJob, NewEvaluation, RecordQualification, RequestResult, State, Transition,
+        Verdict, mark_delegation_jobs_lost, record_delegation_evaluation, record_delegation_qualification,
+        release_delegation_job_reservation, request_delegation_cancel, request_delegation_job,
+        transition_delegation_job,
     },
     reviews::Evidence,
 };
@@ -96,12 +98,12 @@ fn replay_after_loss_or_release_never_writes_and_both_digests_must_match() {
     for at in [AT, LATER] {
         assert_eq!(request_delegation_cancel(&mut w, "job", at).unwrap()["applied"], true);
     }
-    let mut step = change(json!({"state":"lost"}));
+    let mut step: Transition = change(json!({"state":"lost"}));
     assert_eq!(
         transition_delegation_job(&mut w, "job", &step).unwrap()["applied"],
         false
     );
-    step.from_states = Some(vec!["running".into()]);
+    step.from_states = Some(vec![JobState::Running]);
     assert_eq!(reason(transition_delegation_job(&mut w, "job", &step)), "invalid-input");
     mark_delegation_jobs_lost(&mut w, "desk", LATER, |_| "gone".into()).unwrap();
     assert_eq!(
@@ -118,7 +120,7 @@ fn replay_after_loss_or_release_never_writes_and_both_digests_must_match() {
     assert_eq!(reused["cancelRequestedAt"], AT);
     edit(&mut w, "DROP TRIGGER no_replay");
     for (at, evidence) in [(AT, Evidence::ProcessAbsent), (LATER, Evidence::OperatorDeclaredEnded)] {
-        let outcome = json!({"state":"running","exitCode":0,"startedAt":LATER,"executedScope":{},"refusalReason":"engine-stopping"});
+        let outcome = decode(&json!({"exitCode":0}));
         assert_eq!(
             release_delegation_job_reservation(&mut w, "job", at, evidence, Some(&outcome)).unwrap()["applied"],
             true
@@ -205,7 +207,7 @@ fn retry_counts_siblings_skips_decisions_and_stops_at_sixteen_links() {
         j.state = state;
         j.retry_of = Some("job0".into());
         if id == "refused" {
-            j.refusal_reason = Some("scope-changed".into());
+            j.refusal_reason = Some(ai_usage_domain::review::JobRefusal::ScopeChanged);
         }
         insert(&mut w, &j);
     }
@@ -228,8 +230,8 @@ fn evaluations_enforce_outcome_author_and_ten_per_kind() {
         record_delegation_evaluation(&mut w, &e).unwrap()["kind"],
         "job-not-finished"
     );
-    e.kind = "acceptance".into();
-    e.verdict = "accepted".into();
+    e.kind = EvaluationKind::Acceptance;
+    e.verdict = Verdict::Acceptance(AcceptanceVerdict::Accepted);
     assert_eq!(
         record_delegation_evaluation(&mut w, &e).unwrap()["kind"],
         "job-not-ended"
@@ -239,13 +241,13 @@ fn evaluations_enforce_outcome_author_and_ten_per_kind() {
         let r = record_delegation_evaluation(&mut w, &e).unwrap();
         assert_eq!(r["kind"], if index < 10 { "recorded" } else { "limit-reached" });
     }
-    e.kind = "verification".into();
-    e.verdict = "confirmed".into();
+    e.kind = EvaluationKind::Verification;
+    e.verdict = Verdict::Verification(VerificationVerdict::Confirmed);
     assert_eq!(
         record_delegation_evaluation(&mut w, &e).unwrap()["kind"],
         "job-not-finished"
     );
-    e.author = "automated-check".into();
+    e.author = EvaluationAuthor::AutomatedCheck;
     for _ in 0..11 {
         assert_eq!(record_delegation_evaluation(&mut w, &e).unwrap()["kind"], "recorded");
     }
@@ -289,8 +291,12 @@ fn patches_and_evaluations_bound_each_field_independently() {
     }
 }
 
+fn qualification(q: &Value) -> RecordQualification {
+    decode(&json!({"machineId":"desk","requestDigest":"digest","purpose":"delegation","qualification":q}))
+}
+
 fn save(w: &mut StoreWriter, q: &Value) -> Value {
-    record_delegation_qualification(w, "desk", "digest", "delegation", q).unwrap()
+    record_delegation_qualification(w, &qualification(q)).unwrap()
 }
 
 #[test]
@@ -302,8 +308,8 @@ fn qualification_bytes_are_utf8_and_bad_instants_are_refused() {
     for length in [remaining - 1, remaining, remaining + 1] {
         q["extra"] = json!(format!("é{}", "x".repeat(length)));
         let mut j = job("x", "/x");
-        j.qualification = Some(q.clone());
-        let recorded = record_delegation_qualification(&mut w, "desk", "digest", "delegation", &q);
+        j.qualification = Some(decode(&q));
+        let recorded = record_delegation_qualification(&mut w, &qualification(&q));
         let requested = request_delegation_job(&mut w, &j, LIMITS);
         if length > remaining {
             assert_eq!(reason(recorded), "invalid-input");
@@ -316,13 +322,7 @@ fn qualification_bytes_are_utf8_and_bad_instants_are_refused() {
     q["extra"] = Value::Null;
     q["qualifiedAt"] = json!("bad");
     assert_eq!(
-        reason(record_delegation_qualification(
-            &mut w,
-            "desk",
-            "digest",
-            "delegation",
-            &q
-        )),
+        reason(record_delegation_qualification(&mut w, &qualification(&q))),
         "invalid-input"
     );
 }
@@ -629,4 +629,49 @@ fn json_columns_keep_the_escaped_half_of_a_surrogate_pair() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn missing_qualification_ids_and_unknown_words_are_rejected_before_writing() {
+    let mut input = json!({"machineId":"desk","requestDigest":"digest","purpose":"simulation","qualification":sample("qualification")});
+    input["purpose"] = json!("other");
+    assert!(serde_json::from_value::<RecordQualification>(input.clone()).is_err());
+    input["purpose"] = json!("delegation");
+    for id in [Value::Null, json!(""), json!(" "), json!(1)] {
+        input["qualification"]["qualificationId"] = id;
+        assert!(serde_json::from_value::<RecordQualification>(input.clone()).is_err());
+    }
+    input["qualification"]
+        .as_object_mut()
+        .unwrap()
+        .remove("qualificationId");
+    assert!(serde_json::from_value::<RecordQualification>(input).is_err());
+    for name in ["author", "kind", "verdict"] {
+        let mut e = sample("evaluation");
+        e[name] = json!("other");
+        assert!(serde_json::from_value::<NewEvaluation>(e).is_err());
+    }
+}
+
+#[test]
+fn invalid_limit_precedes_a_missing_database() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join("missing.sqlite");
+    for limit in [0, 201] {
+        let answer = read_delegation_jobs(
+            &path,
+            &Query {
+                limit: Some(limit),
+                ..Query::default()
+            },
+        );
+        assert_eq!(
+            answer,
+            json!({"kind":"unavailable","reason":"invalid-input","message":format!("queryDelegationJobs {}: Delegation job limit must be between 1 and 200",path.display())})
+        );
+    }
+    assert_eq!(
+        read_delegation_jobs(&path, &Query::default()),
+        json!({"kind":"store-missing"})
+    );
 }

@@ -6,6 +6,37 @@ use rusqlite::types::ValueRef;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command};
 
+fn damage(w: &mut StoreWriter, fixture: &str) -> Result<Value, StoreError> {
+    w.transaction("fixture", |db| {
+        if fixture == "stored-json" {
+            db.execute_batch(
+                "UPDATE delegation_evaluations SET checks_json='null' WHERE evaluation_id='done';
+                UPDATE delegation_qualifications SET qualification_json='{' WHERE purpose='simulation';",
+            )?;
+        } else {
+            db.execute_batch("PRAGMA ignore_check_constraints=ON")?;
+            for (table, key, column) in [
+                ("review_attempts", "attempt_id", "validations_json"),
+                ("delegation_jobs", "job_id", "request_json"),
+            ] {
+                let update =
+                    |id: &str, patch: &str| db.execute(&format!("UPDATE {table} SET {patch} WHERE {key}=?"), [id]);
+                update("float", "pid=1.5")?;
+                update("text", "pid='12a'")?;
+                update("unknown", "state='future'")?;
+                update("lost", "state='lost'")?;
+                update("partial", "state='lost',release_evidence='process-absent'")?;
+                update("dated", "state='lost',released_at=requested_at")?;
+                if fixture == "unparseable" {
+                    update("json", &format!("{column}='{{'"))?;
+                }
+            }
+            db.execute_batch("PRAGMA ignore_check_constraints=OFF")?;
+        }
+        Ok(Value::Null)
+    })
+}
+
 fn apply(w: &mut StoreWriter, op: &str, i: &Value) -> Result<Value, StoreError> {
     let s = |k: &str| i[k].as_str().unwrap();
     let a = || s("attemptId");
@@ -13,12 +44,33 @@ fn apply(w: &mut StoreWriter, op: &str, i: &Value) -> Result<Value, StoreError> 
     let machine = || s("machineId");
     let at = || s("at");
     let evidence = || decode(&i["evidence"]);
+    let transition = |key: &str| {
+        let mut input = i.clone();
+        input.as_object_mut().unwrap().remove(key);
+        input
+    };
+    let reason = |row: &r::LiveRow| {
+        use rusqlite::types::Value as Sql;
+        let text = s("reason");
+        if i["includePid"] != true {
+            return text.to_owned();
+        }
+        let pid = match &row.pid {
+            Sql::Real(number) => json!(number),
+            Sql::Text(text) => json!(text),
+            Sql::Integer(number) => json!(number),
+            Sql::Null => Value::Null,
+            Sql::Blob(_) => unreachable!("no blobs in the fixture"),
+        };
+        format!("{text} {pid}")
+    };
     match op {
+        "damage" => damage(w, s("fixture")),
         "requestReviewAttempt" => Ok(json!(r::request_review_attempt(w, &decode(&i["attempt"]))?)),
-        "transitionReviewAttempt" => r::transition_review_attempt(w, a(), &decode(i)),
-        "markReviewAttemptsLost" => r::mark_review_attempts_lost(w, machine(), at(), |_| s("reason").into()),
+        "transitionReviewAttempt" => r::transition_review_attempt(w, a(), &decode(&transition("attemptId"))),
+        "markReviewAttemptsLost" => r::mark_review_attempts_lost(w, machine(), at(), reason),
         "releaseReviewAttemptReservation" => {
-            r::release_review_attempt_reservation(w, a(), at(), evidence(), i.get("outcome"))
+            r::release_review_attempt_reservation(w, a(), at(), evidence(), decode::<Option<_>>(&i["outcome"]).as_ref())
         }
         "queryReviewReservations" => Ok(json!(attempts::reservations::query_review_reservations(
             &snapshot(w),
@@ -30,16 +82,14 @@ fn apply(w: &mut StoreWriter, op: &str, i: &Value) -> Result<Value, StoreError> 
             &decode(&i["job"]),
             decode(&i["limits"])
         )?)),
-        "transitionDelegationJob" => d::transition_delegation_job(w, j(), &decode(i)),
+        "transitionDelegationJob" => d::transition_delegation_job(w, j(), &decode(&transition("jobId"))),
         "requestDelegationCancel" => d::request_delegation_cancel(w, j(), at()),
-        "markDelegationJobsLost" => d::mark_delegation_jobs_lost(w, machine(), at(), |_| s("reason").into()),
+        "markDelegationJobsLost" => d::mark_delegation_jobs_lost(w, machine(), at(), reason),
         "releaseDelegationJobReservation" => {
-            d::release_delegation_job_reservation(w, j(), at(), evidence(), i.get("outcome"))
+            d::release_delegation_job_reservation(w, j(), at(), evidence(), decode::<Option<_>>(&i["outcome"]).as_ref())
         }
         "recordDelegationEvaluation" => d::record_delegation_evaluation(w, &decode(&i["evaluation"])),
-        "recordDelegationQualification" => {
-            d::record_delegation_qualification(w, machine(), s("requestDigest"), s("purpose"), &i["qualification"])
-        }
+        "recordDelegationQualification" => d::record_delegation_qualification(w, &decode(i)),
         "readDelegationQualification" => {
             jobs::read_delegation_qualification(&snapshot(w), machine(), s("qualificationId"))
         }
@@ -72,7 +122,11 @@ fn compare(trace: &Value, seed: &str) {
     let (_temp, mut w) = store();
     for (index, step) in trace["trace"].as_array().unwrap().iter().enumerate() {
         let op = step["operation"].as_str().unwrap();
-        let answer = apply(&mut w, op, &step["input"]).unwrap_or_else(|e| json!({"error":e.reason().as_str()}));
+        let mut answer = apply(&mut w, op, &step["input"])
+            .unwrap_or_else(|e| json!({"error":e.reason().as_str(),"message":e.to_string()}));
+        if let Some(message) = answer["message"].as_str() {
+            answer["message"] = json!(message.replace(w.path().to_str().unwrap(), "<store>"));
+        }
         assert_eq!(answer, step["answer"], "seed {seed}, step {index}, {op}");
     }
     snapshot(&w)

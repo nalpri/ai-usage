@@ -3,13 +3,13 @@
 use crate::{
     StoreWriter,
     reviews::{
-        Evidence, Family, LiveRow, Transition, bounded, identity, invalid, mark_lost, positive, release, storage,
-        transition,
+        Evidence, Family, LiveRow, bounded, identity, invalid, mark_lost, positive, release, storage, transition,
     },
 };
 use ai_usage_domain::{
     json_output::stringify,
     quota::instant::{instant_ms, instant_text},
+    review::{AcceptanceVerdict, EvaluationAuthor, JobRefusal, JobState, QualificationPurpose, VerificationVerdict},
 };
 use ai_usage_store::{
     StoreError, StoreFailure,
@@ -20,12 +20,16 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod patch;
+pub use patch::{JobResult, Outcome, Patch};
+pub type Transition = crate::reviews::StateChange<JobState, Patch>;
+
 pub const MAX_EVALUATIONS_PER_JOB_AUTHOR: usize = 10;
 pub const MAX_QUALIFICATIONS_PER_MACHINE: usize = 500;
 pub const QUALIFICATION_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const MAX_QUALIFICATION_BYTES: usize = 48 * 1024;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewDelegationJob {
     pub account_scope: Option<String>,
@@ -41,9 +45,9 @@ pub struct NewDelegationJob {
     pub machine_id: String,
     pub model_requested: Option<String>,
     pub pool_id: Option<String>,
-    pub qualification: Option<Value>,
+    pub qualification: Option<Qualification>,
     pub qualification_id: Option<String>,
-    pub refusal_reason: Option<String>,
+    pub refusal_reason: Option<JobRefusal>,
     pub request: Value,
     pub request_digest: String,
     pub requested_at: String,
@@ -71,7 +75,7 @@ pub struct Limits {
     pub max_concurrent: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RequestResult {
     Inserted {
@@ -139,11 +143,8 @@ pub fn request_delegation_job(
     writer.transaction("requestDelegationJob", |db| {
         let concurrent = positive(limits.max_concurrent, "maxConcurrent")?;
         let attempts = positive(limits.max_attempts, "maxAttempts")?;
-        let qualification = j.qualification.as_ref().map(stringify);
-        if qualification
-            .as_ref()
-            .is_some_and(|s| s.len() > MAX_QUALIFICATION_BYTES)
-        {
+        let qualification = j.qualification.as_ref().map(|q| q.snapshot.as_str());
+        if qualification.is_some_and(|s| s.len() > MAX_QUALIFICATION_BYTES) {
             return Err(invalid("qualification snapshot exceeds its byte bound"));
         }
         if let Some(answer) = replay(db, j)? {
@@ -241,7 +242,7 @@ pub fn request_delegation_job(
                 j.model_requested,
                 j.effort,
                 state,
-                j.refusal_reason,
+                j.refusal_reason.map(JobRefusal::as_str),
                 bounded(j.failure_reason.as_deref(), 2000),
                 j.requested_at,
                 j.requested_at,
@@ -259,7 +260,7 @@ pub fn request_delegation_job(
 }
 
 pub fn transition_delegation_job(writer: &mut StoreWriter, id: &str, change: &Transition) -> Result<Value, StoreError> {
-    writer.transaction("transitionDelegationJob", |db| transition(db, Family::Job, id, change))
+    writer.transaction("transitionDelegationJob", |db| transition(db, id, change))
 }
 
 pub fn mark_delegation_jobs_lost(
@@ -278,7 +279,7 @@ pub fn release_delegation_job_reservation(
     id: &str,
     at: &str,
     evidence: Evidence,
-    outcome: Option<&Value>,
+    outcome: Option<&Outcome>,
 ) -> Result<Value, StoreError> {
     writer.transaction("releaseDelegationJobReservation", |db| {
         release(db, Family::Job, id, at, evidence, outcome)
@@ -300,14 +301,28 @@ pub fn request_delegation_cancel(writer: &mut StoreWriter, id: &str, at: &str) -
     })
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EvaluationKind {
+    Acceptance,
+    Verification,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(untagged)]
+pub enum Verdict {
+    Acceptance(AcceptanceVerdict),
+    Verification(VerificationVerdict),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NewEvaluation {
     pub evaluation_id: Option<String>,
     pub job_id: String,
-    pub kind: String,
-    pub verdict: String,
-    pub author: String,
+    pub kind: EvaluationKind,
+    pub verdict: Verdict,
+    pub author: EvaluationAuthor,
     pub author_label: Option<String>,
     pub note: Option<String>,
     pub checks: Vec<String>,
@@ -318,15 +333,23 @@ pub fn record_delegation_evaluation(writer: &mut StoreWriter, e: &NewEvaluation)
     writer.transaction("recordDelegationEvaluation", |db| {
         let Some(state) = job_state(db, &e.job_id)? else { return Ok(json!({"kind":"job-not-found"})) };
         let ended = matches!(state.as_str(), "cancelled" | "failed" | "finished");
-        let automated = e.author == "automated-check";
-        if e.kind == "acceptance" && !ended {
+        let automated = e.author == EvaluationAuthor::AutomatedCheck;
+        let kind = match e.kind {
+            EvaluationKind::Acceptance => "acceptance",
+            EvaluationKind::Verification => "verification",
+        };
+        let verdict = match e.verdict {
+            Verdict::Acceptance(v) => v.as_str(),
+            Verdict::Verification(v) => v.as_str(),
+        };
+        if e.kind == EvaluationKind::Acceptance && !ended {
             return Ok(json!({"kind":"job-not-ended","state":state}));
         }
-        if e.kind == "verification" && !(state == "finished" || automated && ended) {
+        if e.kind == EvaluationKind::Verification && !(state == "finished" || automated && ended) {
             return Ok(json!({"kind":"job-not-finished","state":state}));
         }
         if !automated {
-            let count: usize = db.query_row("SELECT COUNT(*) FROM delegation_evaluations WHERE job_id=? AND kind=? AND author=?", (&e.job_id, &e.kind, &e.author), |r| r.get(0))?;
+            let count: usize = db.query_row("SELECT COUNT(*) FROM delegation_evaluations WHERE job_id=? AND kind=? AND author=?", (&e.job_id, kind, e.author.as_str()), |r| r.get(0))?;
             if count >= MAX_EVALUATIONS_PER_JOB_AUTHOR {
                 return Ok(json!({"kind":"limit-reached","author":e.author,"evaluationKind":e.kind,"limit":MAX_EVALUATIONS_PER_JOB_AUTHOR}));
             }
@@ -336,32 +359,77 @@ pub fn record_delegation_evaluation(writer: &mut StoreWriter, e: &NewEvaluation)
         db.execute(
             "INSERT INTO delegation_evaluations (evaluation_id,job_id,kind,verdict,author,author_label,note,checks_json,recorded_at)
             VALUES (?,?,?,?,?,?,?,?,?)",
-            params![id, e.job_id, e.kind, e.verdict, e.author, bounded(e.author_label.as_deref(), 256), bounded(e.note.as_deref(), 2000), format!("[{checks}]"), e.recorded_at],
+            params![id, e.job_id, kind, verdict, e.author.as_str(), bounded(e.author_label.as_deref(), 256), bounded(e.note.as_deref(), 2000), format!("[{checks}]"), e.recorded_at],
         )?;
         Ok(json!({"kind":"recorded","evaluationId":id}))
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecordQualification {
+    pub machine_id: String,
+    pub request_digest: String,
+    pub purpose: QualificationPurpose,
+    pub qualification: Qualification,
+}
+
+/// Keep the original snapshot, including the order of its keys, together with the columns derived from it.
+#[derive(Deserialize)]
+#[serde(try_from = "Value")]
+pub struct Qualification {
+    columns: QualificationColumns,
+    snapshot: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QualificationColumns {
+    qualification_id: String,
+    qualified_at: String,
+    valid_until: String,
+    versions: Versions,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Versions {
+    policy_revision: String,
+}
+
+impl TryFrom<Value> for Qualification {
+    type Error = serde_json::Error;
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        let columns = QualificationColumns::deserialize(&value)?;
+        if columns.qualification_id.trim().is_empty() {
+            return Err(serde::de::Error::custom("Expected a qualification id"));
+        }
+        Ok(Self {
+            columns,
+            snapshot: stringify(&value),
+        })
+    }
+}
+
 pub fn record_delegation_qualification(
     writer: &mut StoreWriter,
-    machine: &str,
-    digest: &str,
-    purpose: &str,
-    q: &Value,
+    input: &RecordQualification,
 ) -> Result<Value, StoreError> {
     writer.transaction("recordDelegationQualification", |db| {
-        let snapshot = stringify(q);
+        let machine = &input.machine_id;
+        let q = &input.qualification.columns;
+        let snapshot = &input.qualification.snapshot;
         if snapshot.len() > MAX_QUALIFICATION_BYTES {
             return Err(invalid("qualification exceeds its byte bound"));
         }
-        let at = q["qualifiedAt"].as_str().unwrap_or_default();
+        let at = &q.qualified_at;
         let qualified = instant_ms(at).ok_or_else(|| invalid("qualification.qualifiedAt is not an instant"))?;
         let cutoff = instant_text(qualified - QUALIFICATION_RETENTION_MS).ok_or_else(|| storage("Invalid time value"))?;
         let inserted = db.execute(
             "INSERT OR IGNORE INTO delegation_qualifications
             (qualification_id,machine_id,request_digest,policy_revision,purpose,qualified_at,valid_until,qualification_json)
             VALUES (?,?,?,?,?,?,?,?)",
-            params![q["qualificationId"].as_str(), machine, digest, q["versions"]["policyRevision"].as_str(), purpose, at, q["validUntil"].as_str(), snapshot],
+            params![q.qualification_id, machine, input.request_digest, q.versions.policy_revision, input.purpose.as_str(), at, q.valid_until, snapshot],
         )?;
         let pruned = db.execute(
             "DELETE FROM delegation_qualifications WHERE machine_id=?1
