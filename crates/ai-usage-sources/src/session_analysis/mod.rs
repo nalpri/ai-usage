@@ -143,7 +143,7 @@ pub(crate) fn prompt_prefix(text: &str, limit: usize, truncated: bool) -> &str {
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
     use super::*;
-    use crate::jsonl::snapshot::BEFORE_REPLAY;
+    use crate::jsonl::snapshot::{AFTER_OPEN, BEFORE_REPLAY};
     use std::fs::{self, File};
     use std::io::{BufWriter, Write as _};
     use tempfile::TempDir;
@@ -233,6 +233,47 @@ mod tests {
         for change in [replace, shorten] {
             assert_eq!(replay(Harness::Claude, change).err(), Some(Error::Unreadable));
         }
+    }
+
+    /// Its launch is written to the transcript after the part that is read.
+    #[test]
+    fn an_agent_that_starts_during_the_read_is_left_to_the_next_one() {
+        let tmp = TempDir::new().unwrap();
+        let project = tmp.path().join(".claude/projects/p");
+        let agents = project.join("session/subagents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join("agent-early.meta.json"), r#"{"description":"Early"}"#).unwrap();
+        fs::write(
+            project.join("session.jsonl"),
+            concat!(
+                r#"{"type":"user","uuid":"q","timestamp":"2026-01-01T00:00:00Z","message":{"content":"First"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let shown = || {
+            let clock = Clock::frozen(jiff::Timestamp::UNIX_EPOCH);
+            let answer = read(
+                tmp.path(),
+                Harness::Claude,
+                "session",
+                &clock,
+                &CancellationToken::new(),
+            );
+            let answer = answer.unwrap().unwrap();
+            let children = answer["detail"]["children"].as_array().unwrap();
+            children
+                .iter()
+                .map(|child| child["label"].to_string())
+                .collect::<Vec<_>>()
+        };
+        AFTER_OPEN.set(Some(|path| {
+            let late = path.with_extension("").join("subagents/agent-late.meta.json");
+            fs::write(late, r#"{"description":"Late"}"#).unwrap();
+        }));
+        assert_eq!(shown(), [r#""Early""#]);
+        assert!(AFTER_OPEN.take().is_none(), "expected a read");
+        assert_eq!(shown(), [r#""Early""#, r#""Late""#]);
     }
 
     #[test]
