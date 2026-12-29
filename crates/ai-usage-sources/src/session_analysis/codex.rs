@@ -19,8 +19,7 @@ use crate::codex_sessions::{
     session::{CodexSession, Tokens},
     threads::{self, Metadata},
 };
-use crate::input::{HistoryFault, Stamp};
-use crate::jsonl::read_records;
+use crate::jsonl::{read_records, snapshot::Snapshot};
 use crate::session_label::is_usable;
 
 const MAX_TURNS: usize = 1024;
@@ -337,10 +336,10 @@ impl Histories<'_> {
         let mut limits = Budget::default().limits();
         limits.file_bytes = bytes;
         let (_, result) = files::read_where_it_went(path, &self.places.archived_sessions, |found| {
-            let stamp = Stamp::of(found);
+            let mut snapshot = capture.as_ref().map(|_| Snapshot::open(found, limits)).transpose()?;
             // Copy selection and ownership only need counters, never timings.
             let measure = capture.is_some();
-            let pass = |from, detail: Option<&mut Capture>| {
+            let mut pass = |from, detail: Option<&mut Capture>| {
                 let mut window = Window::new(from);
                 let mut observe = |start, end| {
                     if measure {
@@ -350,7 +349,10 @@ impl Histories<'_> {
                 let mut reader = RolloutReader::new(&self.zone);
                 reader.activity = Some(&mut observe);
                 reader.detail = detail;
-                let whole = read_records(found, limits, self.cancel, |line| reader.visit(line))?;
+                let whole = match &mut snapshot {
+                    Some(input) => input.read(found, self.cancel, |line| reader.visit(line))?,
+                    None => read_records(found, limits, self.cancel, |line| reader.visit(line))?,
+                };
                 let session = reader.finish(whole.oversized);
                 Ok::<_, crate::input::HistoryError>((session, whole.bytes, window.duration()))
             };
@@ -360,9 +362,6 @@ impl Histories<'_> {
             let (mut session, bytes, (mut active, mut next)) = pass(i64::MIN, capture.as_deref_mut())?;
             while let Some(lower) = next {
                 let (_, _, (duration, after)) = pass(lower, None)?;
-                if stamp.is_none() || stamp != Stamp::of(found) {
-                    return Err(HistoryFault::Changed.at(found));
-                }
                 active += duration;
                 next = after;
             }

@@ -461,3 +461,74 @@ fn claude_names_workflow_agents_from_the_run_that_started_them() {
     assert_eq!(d["children"][0]["spawnTurnIndex"], 0);
     assert!(d["interactions"][0]["childSourceSessionId"].is_null());
 }
+
+#[derive(serde::Deserialize)]
+struct Kept {
+    tool: String,
+    name: String,
+    files: std::collections::BTreeMap<String, Vec<(usize, String)>>,
+    compact: bool,
+    rejected: bool,
+    expected: Value,
+}
+
+fn sample(items: &Value) -> Value {
+    let list = items.as_array().unwrap();
+    json!({"count": list.len(), "first": list.first(), "last": list.last()})
+}
+
+fn summary(answer: &Value) -> Value {
+    let detail = &answer["detail"];
+    json!({
+        "coverage":detail["coverage"],
+        "phases":sample(&detail["phases"]),
+        "prompts":sample(&detail["prompts"]),
+        "intervals":sample(&detail["turns"][0]["intervals"]),
+        "turns":detail["turns"].as_array().unwrap().len(),
+        "projection":answer["projection"]
+    })
+}
+
+#[test]
+fn the_kept_analyses_match_typescript() {
+    use std::io::Write as _;
+    let cases: Vec<Kept> = serde_json::from_str(include_str!("golden/session-analysis.json")).unwrap();
+    for case in cases {
+        let home = TempDir::new().unwrap();
+        for (file, parts) in case.files {
+            let path = home.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if path.extension().unwrap() == "db" {
+                let db = rusqlite::Connection::open(path).unwrap();
+                for (_, sql) in parts {
+                    db.execute_batch(&sql).unwrap();
+                }
+            } else {
+                let mut out = std::io::BufWriter::new(fs::File::create(path).unwrap());
+                for (n, part) in parts {
+                    for i in 0..n {
+                        out.write_all(part.replace("{n}", &i.to_string()).as_bytes()).unwrap();
+                    }
+                }
+                out.flush().unwrap();
+            }
+        }
+        let tool = match case.tool.as_str() {
+            "codex" => Harness::Codex,
+            "claude" => Harness::Claude,
+            "opencode" => Harness::OpenCode,
+            _ => panic!("unknown fixture"),
+        };
+        let read = analyse(home.path(), tool, "session");
+        if case.rejected {
+            // The raw reader produced this many items. The report contract rejects the detail.
+            assert_eq!(read.err(), Some(Error::TooLarge), "{}", case.name);
+            continue;
+        }
+        let actual = read.unwrap().unwrap();
+        let actual = if case.compact { summary(&actual) } else { actual };
+        if let Some(field) = difference(&actual, &case.expected) {
+            panic!("{} differs at {field}", case.name);
+        }
+    }
+}

@@ -138,3 +138,109 @@ pub(crate) fn prompt_prefix(text: &str, limit: usize, truncated: bool) -> &str {
         kept
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use super::*;
+    use crate::jsonl::snapshot::BEFORE_REPLAY;
+    use std::fs::{self, File};
+    use std::io::{BufWriter, Write as _};
+    use tempfile::TempDir;
+
+    fn replace(path: &Path) {
+        let other = path.with_extension("other");
+        fs::copy(path, &other).unwrap();
+        fs::rename(other, path).unwrap();
+    }
+
+    fn shorten(path: &Path) {
+        File::options().write(true).open(path).unwrap().set_len(1).unwrap();
+    }
+
+    fn append(path: &Path) {
+        let mut file = File::options().append(true).open(path).unwrap();
+        if path.ends_with("session.jsonl") {
+            writeln!(
+                file,
+                r#"{{"type":"user","uuid":"late","timestamp":"2026-01-02T00:00:00Z","message":{{"content":"Later"}}}}"#
+            )
+            .unwrap();
+        } else {
+            task(&mut file, 1_800_000_000_000);
+        }
+    }
+
+    fn task(out: &mut impl std::io::Write, at: i64) {
+        writeln!(
+            out,
+            r#"{{"timestamp":{at},"payload":{{"type":"task_started","turn_id":"t"}}}}
+{{"timestamp":{at},"type":"turn_context","payload":{{"model":"gpt-5.5","turn_id":"t"}}}}
+{{"timestamp":{},"payload":{{"type":"task_complete","turn_id":"t"}}}}"#,
+            at + 1
+        )
+        .unwrap();
+    }
+
+    fn replay(harness: Harness, change: fn(&Path)) -> Analysis {
+        let tmp = TempDir::new().unwrap();
+        let name = match harness {
+            Harness::Claude => ".claude/projects/p/session.jsonl",
+            Harness::Codex => ".codex/sessions/rollout-session.jsonl",
+            Harness::OpenCode => unreachable!(),
+        };
+        let path = tmp.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if matches!(harness, Harness::Claude) {
+            fs::write(
+                &path,
+                concat!(
+                    r#"{"type":"user","uuid":"q","timestamp":"2026-01-01T00:00:00Z","message":{"content":"First"}}"#,
+                    "\n"
+                ),
+            )
+            .unwrap();
+        } else {
+            let mut out = BufWriter::new(File::create(&path).unwrap());
+            writeln!(
+                out,
+                r#"{{"type":"session_meta","timestamp":1780000000000,"payload":{{"id":"session"}}}}"#
+            )
+            .unwrap();
+            // The final task makes the order uncertain after the window has filled.
+            for i in (0..=65_536).rev() {
+                task(&mut out, 1_780_000_000_000 + i * 2);
+            }
+            out.flush().unwrap();
+        }
+        BEFORE_REPLAY.set(Some(change));
+        let answer = read(
+            tmp.path(),
+            harness,
+            "session",
+            &Clock::frozen(jiff::Timestamp::UNIX_EPOCH),
+            &CancellationToken::new(),
+        );
+        assert!(BEFORE_REPLAY.take().is_none(), "expected a replay");
+        answer
+    }
+
+    #[test]
+    fn claude_replays_only_the_original_prefix() {
+        let answer = replay(Harness::Claude, append).unwrap().unwrap();
+        assert_eq!(answer["detail"]["prompts"].as_array().unwrap().len(), 1);
+        assert!(answer["detail"]["prompts"][0]["text"] == "First");
+        for change in [replace, shorten] {
+            assert_eq!(replay(Harness::Claude, change).err(), Some(Error::Unreadable));
+        }
+    }
+
+    #[test]
+    fn codex_replays_only_the_original_prefix() {
+        let answer = replay(Harness::Codex, append).unwrap().unwrap();
+        assert_eq!(answer["projection"]["durationMs"], 65_537);
+        for change in [replace, shorten] {
+            assert_eq!(replay(Harness::Codex, change).err(), Some(Error::Unreadable));
+        }
+    }
+}

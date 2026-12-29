@@ -17,10 +17,7 @@ use crate::claude_sessions::{
 use crate::codex_sessions::session_analysis::{
     Analysis, Error, check, complete, fact, prefix, prompt_prefix, segments, tokens,
 };
-use crate::{
-    input::{self, Stamp},
-    jsonl::read_records,
-};
+use crate::{input, jsonl::snapshot::Snapshot};
 use ai_usage_domain::{
     instant::Instant,
     pricing::rates_for,
@@ -50,7 +47,7 @@ pub(crate) fn read(home: &Path, id: &str, cancel: &CancellationToken) -> Analysi
     let mut pending = vec![(root, 0)];
     let mut visited = 0;
     let target = format!("{id}.jsonl");
-    let mut best: Option<(Reading, Detail, Option<Stamp>)> = None;
+    let mut best: Option<(Reading, Detail, Snapshot)> = None;
     while let Some((directory, depth)) = pending.pop() {
         check(cancel)?;
         if depth > budget.depth {
@@ -69,10 +66,10 @@ pub(crate) fn read(home: &Path, id: &str, cancel: &CancellationToken) -> Analysi
                 if !meta.is_file() {
                     return Err(Error::Unreadable);
                 }
-                let stamp = Stamp::of(&path);
+                let mut snapshot = Snapshot::open(&path, budget.limits())?;
                 let mut reader = TranscriptReader::new(id, &zone);
                 let mut detail = Detail::default();
-                let whole = read_records(&path, budget.limits(), cancel, |line| reader.visit(line))?;
+                let whole = snapshot.read(&path, cancel, |line| reader.visit(line))?;
                 // The detail checks existence directly. A dangling link can only be seen by the collection walk.
                 let sidecars = if path.with_extension("").join("subagents").exists() {
                     files_beside(&path, &order).read(cancel).ok_or(Error::Cancelled)?
@@ -90,14 +87,14 @@ pub(crate) fn read(home: &Path, id: &str, cancel: &CancellationToken) -> Analysi
                     .as_ref()
                     .is_none_or(|(prior, ..)| reading.compare(prior, &order, |s| s.tokens.counts().total()).is_lt())
                 {
-                    best = Some((reading, detail, stamp));
+                    best = Some((reading, detail, snapshot));
                 }
             } else if meta.is_dir() {
                 pending.push((path, depth + 1));
             }
         }
     }
-    let Some((reading, mut detail, stamp)) = best else {
+    let Some((reading, mut detail, mut snapshot)) = best else {
         return Ok(None);
     };
     let Some(transcript) = reading.transcript else {
@@ -110,10 +107,7 @@ pub(crate) fn read(home: &Path, id: &str, cancel: &CancellationToken) -> Analysi
         return Err(Error::TooLarge);
     }
     if !detail.prompts.is_empty() {
-        detail.bodies(&reading.path, &budget, cancel)?;
-        if stamp != Stamp::of(&reading.path) {
-            return Err(Error::Unreadable);
-        }
+        detail.bodies(&reading.path, &mut snapshot, cancel)?;
     }
     let lost = transcript.unreadable_lines + transcript.oversized_lines;
     if transcript.is_cut {
@@ -343,9 +337,9 @@ impl Detail {
         }
     }
 
-    fn bodies(&mut self, path: &Path, budget: &Budget, cancel: &CancellationToken) -> Result<(), Error> {
+    fn bodies(&mut self, path: &Path, snapshot: &mut Snapshot, cancel: &CancellationToken) -> Result<(), Error> {
         let mut index = 0;
-        read_records(path, budget.limits(), cancel, |line| {
+        snapshot.read(path, cancel, |line| {
             let Some(record) = object_in(line) else { return };
             if let Some((place, limit)) = self.lines.get(&index)
                 && let Some(prompt) = self.prompts.get_mut(*place)
