@@ -120,18 +120,21 @@ the collectors of the local histories, pull requests and Cursor exports, the
 report with its Sessions, the Work reads, and what the operator does to tasks
 in the engine.
 
-A local campaign on a Mac continues from `3f0f0734`. Its commits are on local
-branches and none of them is on main. It checks on macOS only and claims no new
-scenario, because the harness needs Linux x64.
+A local campaign on a Mac continues from `3f0f0734`. Its commits are on the
+branches `mac/*` and none of them is on main. It checks on macOS only and claims
+no new scenario, because the harness needs Linux x64.
 
 | Packet | Local work | State on 29 December 2026 |
 | --- | --- | --- |
-| C3 | Changing tasks through the web server, from #375 | Reviewed, on the local integration branch |
-| Engine | The test of a second signal while the log is locked | Reviewed, on the local integration branch |
-| All | The lints of the Rust workspace pass on macOS | Reviewed, on the local integration branch |
+| C3 | Changing tasks through the web server, from #375 | Reviewed, draft #381 |
+| Engine | The test of a second signal while the log is locked | Reviewed, draft #382 |
+| All | The lints of the Rust workspace pass on macOS | Reviewed, draft #383 |
 | C1 | The tickets of Jira as an engine source, from #379 | In progress |
 | C4 | Changing the Skills on the disk, from #372 | In progress |
 | C3 | Review attempts and delegation jobs in the store, from #376 | In progress |
+| C3 | The rules of the routes of a delegation, from #376 | In progress |
+| C3 | Starting a review with Claude or Codex | In progress |
+| C1 | Project aliases, project groups and campaign labels | In progress |
 
 ### December 14 report maintenance
 
