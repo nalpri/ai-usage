@@ -55,6 +55,7 @@ macro_rules! for_each_operation {
             session::Lookup,
             session::Neighbors,
             session::Page,
+            session::Vcs,
             sync::Fleet,
             sync::SetMachineLabel,
             work_threads::Detail,

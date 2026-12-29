@@ -1198,6 +1198,98 @@
         }
       }
     },
+    "/api/v1/session/vcs": {
+      "post": {
+        "summary": "Ask GitHub for the pull requests of the last branch recorded for a local Session.",
+        "operationId": "session.vcs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionVcsResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionVcsResolveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Forbidden": "#/components/schemas/ForbiddenRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
     "/api/v1/sync/fleet": {
       "post": {
         "summary": "The machines whose Sessions are in the store, and which of them this one is.",
@@ -7888,6 +7980,87 @@
           "title": {
             "type": ["string", "null"],
             "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionVcsAvailable": {
+        "type": "object",
+        "required": ["pullRequests", "repositoryUrl", "status"],
+        "properties": {
+          "pullRequests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VcsPullRequest"
+            },
+            "description": "Each canonical URL once, in text order.",
+            "maxItems": 16
+          },
+          "repositoryUrl": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": ["available"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionVcsResolveRequest": {
+        "type": "object",
+        "required": ["revision", "rowId"],
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "rowId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionVcsResolveResponse": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SessionVcsAvailable"
+          },
+          {
+            "$ref": "#/components/schemas/SessionVcsUnavailable"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "status",
+          "mapping": {
+            "available": "#/components/schemas/SessionVcsAvailable",
+            "unavailable": "#/components/schemas/SessionVcsUnavailable"
+          }
+        }
+      },
+      "SessionVcsResolveUnavailableReason": {
+        "type": "string",
+        "enum": [
+          "not-local",
+          "provenance-unavailable",
+          "resolver-unavailable",
+          "repository-unsupported",
+          "not-found",
+          "timed-out"
+        ]
+      },
+      "SessionVcsUnavailable": {
+        "type": "object",
+        "required": ["reason", "status"],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/SessionVcsResolveUnavailableReason"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["unavailable"]
           }
         },
         "additionalProperties": false

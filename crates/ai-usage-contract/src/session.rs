@@ -1,11 +1,12 @@
 //! The Sessions of a published revision: the pages of a list, the Sessions of a campaign, the ones around a Session, and
-//! one alone.
+//! one alone, with a separate lookup of its pull requests.
 //!
 //! A store that does not answer is an answer here, with `ok` false: the page that asked keeps what it shows and says so.
-//! Each answer repeats the revision and the fingerprint of its question, so that a page knows a late one.
+//! Each list or lookup answer repeats the revision and the fingerprint of its question, so that a page knows a late one.
 
 pub(crate) mod request;
 mod row;
+mod vcs;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -19,6 +20,10 @@ pub use row::{
     DelegatedHarness, DelegatedSession, LaunchMode, ModelSegment, OriginProvenance, PriceMeasurement, PriceState,
     PullRequestProvenance, SessionOrigin, SessionRow, SessionSource, TitleSource, VcsBranch, VcsCommit, VcsContext,
     VcsProvenance, VcsPullRequest, VcsRepository,
+};
+pub use vcs::{
+    SessionVcsAvailable, SessionVcsAvailableStatus, SessionVcsResolveRequest, SessionVcsResolveResponse,
+    SessionVcsResolveUnavailableReason, SessionVcsUnavailable, SessionVcsUnavailableStatus, Vcs,
 };
 
 use crate::choice::{Is, choice};
