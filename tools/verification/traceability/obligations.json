@@ -571,7 +571,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 456,
+      "covered": 458,
       "pending": 0
     },
     "cli.command": {
@@ -639,8 +639,8 @@
       "pending": 3
     },
     "web.rpc": {
-      "covered": 105,
-      "pending": 45
+      "covered": 108,
+      "pending": 42
     },
     "web.server-load": {
       "covered": 0,
@@ -3399,9 +3399,9 @@
       },
       "workThreads.command": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.work-commands/told"],
+          "effects": ["web.work-commands/stored"],
+          "refusal": ["web.work-commands/told"]
         },
         "packet": "C3"
       },

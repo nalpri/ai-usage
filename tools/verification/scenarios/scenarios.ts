@@ -48,6 +48,7 @@ import { storeRefusedVersions } from './store-refused-versions';
 import { webFileTransfer } from './web-file-transfer';
 import { webSkillChanges } from './web-skill-changes';
 import { webWork } from './web-work';
+import { webWorkCommands } from './web-work-commands';
 import { workJiraIssues, workJiraIssuesMany } from './work-jira-issues';
 import { workPullRequestWaits } from './work-pull-request-waits';
 import { workPullRequests } from './work-pull-requests';
@@ -104,6 +105,7 @@ export const SCENARIOS: readonly Scenario[] = [
   webFileTransfer,
   webSkillChanges,
   webWork,
+  webWorkCommands,
   workPullRequests,
   workPullRequestWaits,
   workJiraIssues,

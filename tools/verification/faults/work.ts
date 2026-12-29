@@ -60,7 +60,7 @@ const RULES = { 'parity.result': ['rules listed', 'rules seen'] } as const;
 
 /** The server of the pages runs what was built of its source, and so a fault of its source is in that. */
 const BUILT = 'apps/web/.output-build/sveltekit/server/chunks';
-const inBuilt = (file: string, from: string, to: string) =>
+export const inBuilt = (file: string, from: string, to: string) =>
   ({ file: `${BUILT}/${file}.js`, from, kind: 'source', to }) as const;
 
 export const WORK_MUTATIONS: readonly Mutation[] = [
