@@ -425,6 +425,15 @@ cargo test -p ai-usage-sources --lib pull_requests -- --include-ignored
 cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
 ```
 
+The Skills, their targets and their projects (`packages/skills/src`) are read from random trees. `make.js <trees> <seed>`
+chooses other ones. The ignored tests kill an edit of a `SKILL.md` at each of its steps and have the TypeScript application
+read what is left. They also let both applications wait for the lock of each other:
+
+```sh
+bun crates/ai-usage-skills/tests/golden/make.js
+cargo test -p ai-usage-skills -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
