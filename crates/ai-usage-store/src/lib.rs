@@ -10,6 +10,7 @@
 //! and of the support are made through it.
 
 mod coverage;
+pub mod delegations;
 mod error;
 pub mod local_context;
 pub mod local_machine;
@@ -26,6 +27,7 @@ pub mod report_breakdown;
 pub mod report_overview;
 pub mod report_support;
 pub mod report_warning;
+pub mod reviews;
 pub mod row_savings;
 pub mod schema;
 pub mod served;

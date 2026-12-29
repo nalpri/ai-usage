@@ -31,14 +31,14 @@ use crate::routing::{Target, TargetKind, windows};
 
 /// Of the whole answer. Half of a character that a cut left in it counts three bytes here, and six in the TypeScript
 /// application, which can therefore leave out one more route at this very size.
-const MAX_BYTES: usize = 48 * 1024;
+pub(super) const MAX_BYTES: usize = 48 * 1024;
 /// Of a list of a route.
-const MAX_ENTRIES: usize = 12;
-const MAX_ROUTES: usize = 32;
-const MAX_RULES: usize = 64;
+pub(super) const MAX_ENTRIES: usize = 12;
+pub(super) const MAX_ROUTES: usize = 32;
+pub(super) const MAX_RULES: usize = 64;
 /// One for each rule, and the sentence about the order.
-const MAX_ASSUMPTIONS: usize = MAX_RULES + 1;
-const MAX_TEXT: usize = 300;
+pub(super) const MAX_ASSUMPTIONS: usize = MAX_RULES + 1;
+pub(super) const MAX_TEXT: usize = 300;
 const ORDER: &str =
     "orderHint is a deterministic tie-break from preferences, not a judgment of the task; choose by the task";
 
@@ -889,6 +889,42 @@ pub fn decide(
     request_digest: &str,
     now: Instant,
 ) -> Decision {
+    let cited = cited.map(|q| Citation {
+        purpose: q.purpose,
+        digest: &q.request.digest,
+        qualification_id: &q.qualification_id,
+        valid_until: q.valid_until,
+        admissible_route_ids: q.admissible_route_ids.iter().map(String::as_str).collect(),
+        policy_revision: &q.versions.policy_revision,
+        commits: commits(q),
+    });
+    decide_cited(selection, cited.as_ref(), fresh, request_digest, now)
+}
+
+/// The facts a launch uses from either a new qualification or a checked copy from storage.
+pub(super) struct Citation<'a> {
+    pub purpose: QualificationPurpose,
+    pub digest: &'a str,
+    pub qualification_id: &'a str,
+    pub valid_until: Instant,
+    pub admissible_route_ids: Vec<&'a str>,
+    pub policy_revision: &'a str,
+    pub commits: Option<(&'a str, &'a str)>,
+}
+
+fn commits(of: &Qualification) -> Option<(&str, &str)> {
+    of.scope
+        .as_ref()
+        .map(|scope| (scope.base_sha.as_str(), scope.head_sha.as_str()))
+}
+
+pub(super) fn decide_cited(
+    selection: &Selection,
+    cited: Option<&Citation<'_>>,
+    fresh: &Qualification,
+    request_digest: &str,
+    now: Instant,
+) -> Decision {
     let refuse = |reason: JobRefusal, message: String| Decision::Refused(Refusal { message, reason });
     let Selection::Choice(Choice {
         qualification_id,
@@ -906,34 +942,28 @@ pub fn decide(
         let message = "The cited qualification was a simulation; a launch needs a qualification made for delegation.";
         return refuse(JobRefusal::QualificationMismatch, message.to_owned());
     }
-    if cited.request.digest != request_digest || cited.qualification_id != *qualification_id {
+    if cited.digest != request_digest || cited.qualification_id != *qualification_id {
         let message = "The cited qualification was made for another request or is not the one the selection names.";
         return refuse(JobRefusal::QualificationMismatch, message.to_owned());
     }
-    if now.to_string() > cited.valid_until.to_string() {
-        let message = format!(
-            "The cited qualification expired at {}; qualify again.",
-            cited.valid_until
-        );
+    // The launch contract orders canonical strings, even for signed years where time runs in a different order.
+    let until = cited.valid_until.to_string();
+    if now.to_string() > until {
+        let message = format!("The cited qualification expired at {until}; qualify again.");
         return refuse(JobRefusal::QualificationExpired, message);
     }
-    if !cited.admissible_route_ids.contains(route_id) {
+    if !cited.admissible_route_ids.contains(&route_id.as_str()) {
         let message = format!("Route {route_id} was not offered by the cited qualification.");
         return refuse(JobRefusal::RouteNotAdmissible, message);
     }
     if let Some(refusal) = &fresh.refusal {
         return Decision::Refused(refusal.clone());
     }
-    if fresh.versions.policy_revision != cited.versions.policy_revision {
+    if fresh.versions.policy_revision != cited.policy_revision {
         let message = "The routing or delegation configuration changed since the qualification; qualify again.";
         return refuse(JobRefusal::PolicyChanged, message.to_owned());
     }
-    let commits = |of: &Qualification| {
-        of.scope
-            .as_ref()
-            .map(|scope| (scope.base_sha.clone(), scope.head_sha.clone()))
-    };
-    if commits(fresh).is_none() || commits(fresh) != commits(cited) {
+    if commits(fresh).is_none() || commits(fresh) != cited.commits {
         let message = "The revisions no longer resolve to the frozen scope of the qualification; qualify again.";
         return refuse(JobRefusal::ScopeChanged, message.to_owned());
     }

@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
 
 mod vectors;
+#[path = "delegation/views.rs"]
+mod views;
 
 use ai_usage_control::command::QualificationPurpose;
 use ai_usage_control::output::JobRefusal;
@@ -619,7 +621,17 @@ fn decision(document: &Value) -> Value {
     let fresh = qualify(&document["fresh"]);
     let digest = Request::read(&document["request"]).ok().unwrap().digest();
     let selection = Selection::read(&document["selection"]).unwrap();
-    match decide(&selection, cited.as_ref(), &fresh, &digest, instant(&document["now"])) {
+    decision_value(decide(
+        &selection,
+        cited.as_ref(),
+        &fresh,
+        &digest,
+        instant(&document["now"]),
+    ))
+}
+
+fn decision_value(decision: Decision) -> Value {
+    match decision {
         Decision::Abstained => json!({ "kind": "abstained" }),
         Decision::Allowed(route) => json!({ "kind": "allowed", "route": route }),
         Decision::Refused(Refusal { message, reason }) => {

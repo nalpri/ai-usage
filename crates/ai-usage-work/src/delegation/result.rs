@@ -164,7 +164,7 @@ impl Lines {
 }
 
 /// The members of an object that has all of these and no other one.
-fn members<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Map<String, Value>> {
+pub(super) fn members<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Map<String, Value>> {
     let members = record(value)?;
     let has_these = names.iter().all(|name| members.contains_key(*name));
     (has_these && unknown_members(members, names).is_none()).then_some(members)
@@ -180,7 +180,7 @@ fn line(value: &Value, units: usize) -> Option<String> {
 }
 
 /// Text that may be empty, and may have tabs and ends of lines.
-fn lines(value: &Value, units: usize) -> Option<String> {
+pub(super) fn lines(value: &Value, units: usize) -> Option<String> {
     let text = value.as_str()?;
     (!is_longer(text, units) && text.chars().all(is_shown)).then(|| text.to_owned())
 }
