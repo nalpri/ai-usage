@@ -62,6 +62,6 @@ impl Target {
     }
 }
 
-fn is_id(text: &str) -> bool {
+pub(crate) fn is_id(text: &str) -> bool {
     !text.chars().all(is_blank) && !is_longer(text, MAX_ID)
 }
