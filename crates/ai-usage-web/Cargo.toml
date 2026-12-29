@@ -44,6 +44,7 @@ uuid.workspace = true
 ai-usage-store-writer.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

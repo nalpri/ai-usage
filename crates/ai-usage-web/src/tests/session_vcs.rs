@@ -1,8 +1,9 @@
 //! Queries of a synthetic publication, with the only gh on the server's PATH in a home of its own.
 
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt as _;
-use std::time::Duration;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_platform::process::owner::Owner;
@@ -24,7 +25,8 @@ use crate::services::Services;
 use crate::session::PullRequests;
 
 const VCS: &str = "/api/v1/session/vcs";
-const PLENTY: Duration = Duration::from_secs(3);
+/// Far longer than a busy machine needs to start a program, and shorter than what the programs here sleep.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 fn golden() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/session-vcs.json")).unwrap()
@@ -40,11 +42,11 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(script: &str, deadline: Duration) -> Self {
+    /// The program does what this script says.
+    fn new(script: &str) -> Self {
         let home = TempDir::new().unwrap();
-        let executable = home.path().join("gh");
-        fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&executable, Permissions::from_mode(0o700)).unwrap();
+        fs::write(home.path().join("behaviour"), script).unwrap();
+        install(home.path());
         // A file of that name that nobody can start is passed over.
         let first = home.path().join("first");
         fs::create_dir(&first).unwrap();
@@ -76,7 +78,7 @@ impl Fixture {
         )
         .unwrap()
         .telling(told.log());
-        services.pull_requests = PullRequests::new(&environment, deadline);
+        services.pull_requests = PullRequests::new(&environment, PATIENCE);
         let router = application(Some(services), None, 3000).layer(Extension(ConnectInfo(ClientConnection::default())));
         Self {
             router,
@@ -110,26 +112,30 @@ impl Fixture {
         assert_eq!(body, json!({"status":"unavailable","reason":reason}));
     }
 
+    /// Returns once this many programs told what they started. A clock of Tokio that stands still does not leap before
+    /// that, since a thread is busy.
     async fn started(&self, count: usize) -> Vec<Owner> {
         let file = self.home.path().join("pids");
-        timeout(PLENTY, async {
+        let waiting = tokio::task::spawn_blocking(move || {
+            let began = Instant::now();
             loop {
                 let text = fs::read_to_string(&file).unwrap_or_default();
                 if text.lines().count() == count {
-                    return text
-                        .split_whitespace()
-                        .map(|pid| Owner {
-                            pid: pid.parse().unwrap(),
-                            start: None,
-                        })
-                        .collect();
+                    let pids = text.split_whitespace().map(|pid| pid.parse().unwrap());
+                    return pids.map(|pid| Owner { pid, start: None }).collect();
                 }
-                sleep(Duration::from_millis(10)).await;
+                assert!(began.elapsed() < PATIENCE, "{count} programs did not start: {text}");
+                std::thread::sleep(Duration::from_millis(5));
             }
-        })
-        .await
-        .unwrap()
+        });
+        waiting.await.unwrap()
     }
+}
+
+/// Puts the stand-in for `gh` into a directory of the `PATH`.
+fn install(directory: &Path) {
+    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/gh");
+    symlink(program, directory.join("gh")).unwrap();
 }
 
 #[tokio::test]
@@ -139,7 +145,6 @@ async fn the_typescript_answers_and_refusals() {
         r#"echo private >&2
         echo called > "$HOME/called"
         /bin/cat "$HOME/output""#,
-        PLENTY,
     );
     let called = fixture.home.path().join("called");
     let database = rusqlite::Connection::open(fixture.store.path()).unwrap();
@@ -186,7 +191,6 @@ async fn the_last_recorded_branch_is_one_argument_even_when_it_looks_like_option
         r#"printf '%s\n' "$@" > "$HOME/arguments"
         /usr/bin/env > "$HOME/environment"
         echo '[]'"#,
-        PLENTY,
     );
     let home = fixture.home.path();
     for branch in ["--web", "-R autre/depot", "$(echo injected)"] {
@@ -216,37 +220,32 @@ async fn the_last_recorded_branch_is_one_argument_even_when_it_looks_like_option
 
 #[tokio::test]
 async fn the_first_executable_on_the_path_wins() {
-    let fixture = Fixture::new("exit 1", PLENTY);
-    let first = fixture.home.path().join("first/gh");
-    fs::write(&first, "#!/bin/sh\necho '[]'").unwrap();
-    fs::set_permissions(&first, Permissions::from_mode(0o700)).unwrap();
+    let fixture = Fixture::new(r#"case "$0" in */first/gh) echo '[]' ;; *) exit 1 ;; esac"#);
+    fixture.unavailable("resolver-unavailable").await;
+    let first = fixture.home.path().join("first");
+    fs::remove_file(first.join("gh")).unwrap();
+    install(&first);
     fixture.unavailable("not-found").await;
 }
 
 #[tokio::test]
 async fn neither_failed_output_nor_diagnostics_reach_the_page_or_log() {
-    let fixture = Fixture::new("echo private-output; echo private-error >&2; exit 1", PLENTY);
+    let fixture = Fixture::new("echo private-output; echo private-error >&2; exit 1");
     fixture.unavailable("resolver-unavailable").await;
     assert!(!json!(fixture.told.take()).to_string().contains("private-"));
-    let gh = fixture.home.path().join("gh");
-    fs::write(
-        &gh,
-        r#"#!/bin/sh
-        printf '\377[]'"#,
-    )
-    .unwrap();
+    fs::write(fixture.home.path().join("behaviour"), r"printf '\377[]'").unwrap();
     fixture.unavailable("resolver-unavailable").await;
-    fs::remove_file(gh).unwrap();
+    fs::remove_file(fixture.home.path().join("gh")).unwrap();
     fixture.unavailable("resolver-unavailable").await;
 }
 
 // The intermediate process spawns a grandchild, leaving both pipes open.
 const FAMILY: &str = r#"
-    /bin/sh -c '/bin/sleep 15 & echo "$$ $!" >> "$HOME/pids"; wait' &
+    /bin/sh -c '/bin/sleep 120 & echo "$$ $!" >> "$HOME/pids"; wait' &
     wait"#;
 
 async fn gone(processes: &[Owner]) {
-    timeout(PLENTY, async {
+    timeout(PATIENCE, async {
         while processes.iter().any(Owner::is_live) {
             sleep(Duration::from_millis(10)).await;
         }
@@ -257,22 +256,26 @@ async fn gone(processes: &[Owner]) {
 
 #[tokio::test]
 async fn the_deadline_stops_the_whole_group() {
-    let fixture = Fixture::new(FAMILY, Duration::from_millis(400));
-    let (status, body) = fixture.answer(&fixture.question).await;
+    let fixture = Fixture::new(FAMILY);
+    // The clock stands still until the whole group is there, then it leaps to the deadline.
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    let ((status, body), descendants) = tokio::join!(fixture.answer(&fixture.question), fixture.started(1));
+    assert!(began.elapsed() >= PATIENCE);
+    tokio::time::resume();
     let expected = &golden()["timedOut"];
     assert_eq!(status.as_u16(), expected["status"]);
     assert_eq!(body, expected["answer"]);
     assert_eq!(body["reason"], "timed-out");
-    let descendants = fixture.started(1).await;
     assert_eq!(descendants.len(), 2);
     gone(&descendants).await;
 }
 
 #[tokio::test]
 async fn a_child_that_ends_with_the_output_still_open_leaves_no_descendants() {
-    let script = r#"/bin/sh -c '/bin/sleep 15 & echo "$!" >> "$HOME/pids"'
+    let script = r#"/bin/sh -c '/bin/sleep 120 & echo "$!" >> "$HOME/pids"'
         echo '[]'"#;
-    let fixture = Fixture::new(script, PLENTY);
+    let fixture = Fixture::new(script);
     fixture.unavailable("resolver-unavailable").await;
     gone(&fixture.started(1).await).await;
 }
@@ -298,7 +301,7 @@ impl axum::serve::Listener for OnePage {
 
 #[tokio::test]
 async fn leaving_the_page_stops_the_group_and_gives_its_turn_to_a_page_that_still_waits() {
-    let fixture = Fixture::new(FAMILY, PLENTY);
+    let fixture = Fixture::new(FAMILY);
     let mut pages = Vec::new();
     for _ in 0..4 {
         let (mut client, stream) = duplex(4096);
@@ -316,9 +319,8 @@ async fn leaving_the_page_stops_the_group_and_gives_its_turn_to_a_page_that_stil
     assert_eq!(descendants.len(), 8);
     // A shell reads its script as it goes, so the four that run keep theirs.
     let next = fixture.home.path().join("next");
-    fs::write(&next, "#!/bin/sh\necho called >> \"$HOME/called\"\necho '[]'").unwrap();
-    fs::set_permissions(&next, Permissions::from_mode(0o700)).unwrap();
-    fs::rename(&next, fixture.home.path().join("gh")).unwrap();
+    fs::write(&next, r#"echo called >> "$HOME/called"; echo '[]'"#).unwrap();
+    fs::rename(&next, fixture.home.path().join("behaviour")).unwrap();
     let called = fixture.home.path().join("called");
     let mut waiting = [(); 2].map(|()| Box::pin(fixture.unavailable("not-found")));
     for page in &mut waiting {
@@ -329,7 +331,7 @@ async fn leaving_the_page_stops_the_group_and_gives_its_turn_to_a_page_that_stil
     let [fifth, sixth] = waiting;
     drop(fifth);
     drop(pages.pop());
-    timeout(PLENTY, sixth).await.unwrap();
+    timeout(PATIENCE, sixth).await.unwrap();
     assert_eq!(fs::read_to_string(called).unwrap(), "called\n");
     drop(pages);
     gone(&descendants).await;
@@ -337,7 +339,7 @@ async fn leaving_the_page_stops_the_group_and_gives_its_turn_to_a_page_that_stil
 
 #[tokio::test]
 async fn a_server_that_stops_ends_the_group() {
-    let fixture = Fixture::new(FAMILY, PLENTY);
+    let fixture = Fixture::new(FAMILY);
     let stop = async {
         let descendants = fixture.started(1).await;
         fixture.stopping.cancel();
@@ -348,7 +350,7 @@ async fn a_server_that_stops_ends_the_group() {
 
 #[tokio::test]
 async fn the_same_row_stops_authorizing_a_lookup_when_its_revision_expires() {
-    let fixture = Fixture::new(r#"echo called > "$HOME/called"; echo '[]'"#, PLENTY);
+    let fixture = Fixture::new(r#"echo called > "$HOME/called"; echo '[]'"#);
     fixture.change("DELETE FROM served_report_current");
     fixture.unavailable("not-found").await;
     let called = fixture.home.path().join("called");
@@ -361,10 +363,9 @@ async fn the_same_row_stops_authorizing_a_lookup_when_its_revision_expires() {
 #[tokio::test]
 async fn a_successful_exit_also_ends_a_descendant_that_closed_its_pipes() {
     let fixture = Fixture::new(
-        r#"/bin/sleep 15 >/dev/null 2>&1 &
+        r#"/bin/sleep 120 >/dev/null 2>&1 &
         echo "$!" > "$HOME/pids"
         echo '[]'"#,
-        PLENTY,
     );
     fixture.unavailable("not-found").await;
     gone(&fixture.started(1).await).await;
