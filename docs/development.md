@@ -277,6 +277,14 @@ bun crates/ai-usage-store-writer/tests/typescript/pull-request-tasks.js golden
 cargo test --package ai-usage-store-writer --test pull_request_tasks -- --include-ignored
 ```
 
+After a change to review attempts, reservations, delegation jobs or their tallies, refresh the fixed trace and
+run the seeded comparison and the cross-process race with Bun. Set `SEED` to replay a particular run.
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/reviews.js golden
+cargo test --package ai-usage-store-writer --test reviews -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
