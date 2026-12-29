@@ -414,7 +414,17 @@ bun crates/ai-usage-store-writer/tests/golden/make-skills.js
 cargo test -p ai-usage-store-writer --lib skills -- --include-ignored
 ```
 
-So is what it keeps of the questions that the Sessions of Codex asked (`packages/usage-store/src/codex-work-store.ts`):
+What is said of them in the end is compared too, up to whether a Skill was ever used
+(`packages/report-data/src/skill-observation-read.ts` and `apps/web/src/server/skill-observation-join.ts`). `SEED` and
+`HOMES` choose other stores and other Skills on the disk:
+
+```sh
+bun crates/ai-usage-reports/tests/golden/make-skills.js
+cargo test -p ai-usage-reports --test skills -- --include-ignored
+```
+
+So is what the store keeps of the questions that the Sessions of Codex asked
+(`packages/usage-store/src/codex-work-store.ts`):
 
 ```sh
 bun crates/ai-usage-store-writer/tests/golden/make-codex-work.js
