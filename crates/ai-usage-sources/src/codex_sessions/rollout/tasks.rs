@@ -153,7 +153,9 @@ impl RolloutReader<'_> {
             if child.pending.as_ref().is_some_and(|pending| pending.task == id) {
                 let measured = || Instant::from_ms(completed?.ms().checked_sub(duration?)?);
                 let start = instant_of_seconds(payload.get("started_at")).or_else(measured);
-                self.settle_pending(start, completed);
+                // In JavaScript an invalid Date still takes precedence over the completion as evidence of replay.
+                let invalid_start = start.is_none() && completed.is_some() && duration.is_some();
+                self.settle_pending(start, completed.filter(|_| !invalid_start));
             }
         }
         let end = completed.unwrap_or(at);

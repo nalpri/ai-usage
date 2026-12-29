@@ -42,7 +42,7 @@ use crate::jsonl::{ReadLimits, read_records};
 use crate::warning::CollectionWarning;
 
 /// Of what [`CodexSession`] holds and of how it is read. Another number makes the next collection read every file.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 /// Little enough for one transaction of the store.
 const ROWS_IN_A_BATCH: usize = 500;
 
