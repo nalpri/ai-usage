@@ -429,13 +429,13 @@ export const changingTrees = () => {
     projects: [],
     settings,
   });
-  const toggle = (skill, enabled) => ({ name: 'toggle', skill, enabled });
-  const reconcile = (skill) => ({ name: 'reconcile', skill });
+  const toggle = (id, enabled) => ({ name: 'toggle', skill: id, enabled });
+  const reconcile = (id) => ({ name: 'reconcile', skill: id });
   const all = { name: 'all' };
   const create = (id) => ({ name: 'create', id });
-  const write = (skill, base, content, times = 1) => ({ name: 'write', skill, base: sha256(base), content, times });
+  const write = (id, base, content, times = 1) => ({ name: 'write', skill: id, base: sha256(base), content, times });
   const tracker = 'library/.skill-tracker';
-  const state = (text) => [{ path: tracker }, { path: `${tracker}/state.json`, text }];
+  const state = (content) => [{ path: tracker }, { path: `${tracker}/state.json`, text: content }];
   const alpha = 'library/skills/alpha';
   const text = '---\nname: alpha\ndescription: A skill\n---\nOld\n';
   const next = '\ufeffChanged — 短い\n';
@@ -519,11 +519,7 @@ export const changingTrees = () => {
       },
     ),
     tree(
-      [
-        ...library,
-        { path: 'alias', link: 'one' },
-        { path: 'file', text: 'Keep me' },
-      ],
+      [...library, { path: 'alias', link: 'one' }, { path: 'file', text: 'Keep me' }],
       [all, create('alias'), create('below'), create('file')],
       {
         sourceRepoPath: '<root>/library',
