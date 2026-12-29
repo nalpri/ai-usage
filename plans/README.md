@@ -130,12 +130,12 @@ no new scenario, because the harness needs Linux x64.
 | Engine | The test of a second signal while the log is locked | Reviewed, draft #382 |
 | All | The lints of the Rust workspace pass on macOS | Reviewed, draft #383 |
 | C1 | Damaged dates in Cursor exports, a defect of main that #383 met | Reviewed, draft #384 |
+| C1 | Project aliases, project groups and campaign labels, on top of #381 | Reviewed, draft #386 |
+| C3 | The rules of the routes of a delegation, from #376 | In review, draft #385 |
 | C1 | The tickets of Jira as an engine source, from #379 | In progress |
 | C4 | Changing the Skills on the disk, from #372 | In progress |
 | C3 | Review attempts and delegation jobs in the store, from #376 | In progress |
-| C3 | The rules of the routes of a delegation, from #376 | In progress |
 | C3 | Starting a review with Claude or Codex | In progress |
-| C1 | Project aliases, project groups and campaign labels | In progress |
 
 ### December 14 report maintenance
 
