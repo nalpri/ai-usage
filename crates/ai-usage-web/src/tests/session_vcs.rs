@@ -108,9 +108,11 @@ impl Fixture {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
-    /// No answer waits for a program to end by itself.
+    /// No answer waits for a program to end by itself, not even one that keeps its thread.
     async fn unavailable(&self, reason: &str) {
+        let asked = Instant::now();
         let answer = timeout(PATIENCE, self.answer(&self.question)).await;
+        assert!(asked.elapsed() < PATIENCE);
         let (status, body) = answer.unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, json!({"status":"unavailable","reason":reason}));
