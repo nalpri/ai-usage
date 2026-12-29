@@ -16,6 +16,9 @@ mod locks;
 mod merges;
 #[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
 mod older_stores;
+mod projects;
+#[path = "live/settings.rs"]
+mod settings;
 mod story;
 mod support;
 

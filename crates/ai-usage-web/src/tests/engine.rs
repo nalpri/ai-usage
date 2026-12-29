@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::client::Client;
 use ai_usage_control::identity::{InstanceId, TargetId};
 use ai_usage_control::rendezvous::Rendezvous;
@@ -20,9 +21,8 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::sleep;
-use tokio_util::sync::CancellationToken;
 
-use super::Server;
+use super::{Server, no_configuration};
 use crate::source_control::tests::documents::{
     INSTANCE, QUICK, accepted, completed_event, frame, private_directory, respond, status_at, status_event, target,
     write_private,
@@ -53,6 +53,8 @@ pub(super) struct Engine {
     /// Each file that it was handed.
     pub(super) files: watch::Sender<Vec<Vec<u8>>>,
     pub(super) inbox: PathBuf,
+    /// What the server beside it reads. This one writes nothing there.
+    pub(super) configuration: ConfigFiles,
     /// Whether the server asked for its events, as it does before it sends a command.
     pub(super) is_followed: watch::Sender<bool>,
     /// Whether it keeps whoever asks for its events waiting.
@@ -80,6 +82,7 @@ impl Engine {
             takes_files: true,
             files: watch::Sender::default(),
             inbox: PathBuf::new(),
+            configuration: no_configuration(),
             is_followed: watch::Sender::default(),
             is_silent: watch::Sender::default(),
             ended: watch::Sender::default(),
@@ -138,7 +141,8 @@ impl Engine {
         });
         tokio::spawn(axum::serve(listener, router).into_future());
         let client = Client::new(&file, target()).unwrap().with_timing(QUICK);
-        let server = Server::with_inbox(SHORT, inbox, client, CancellationToken::new()).await;
+        let configuration = self.configuration.clone();
+        let server = Server::with_inbox(SHORT, inbox, configuration, client).await;
         (server, directory)
     }
 

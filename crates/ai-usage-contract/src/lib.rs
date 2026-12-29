@@ -25,6 +25,7 @@ pub mod choice;
 pub mod number;
 pub mod openapi;
 pub mod operation;
+pub mod project_group;
 pub mod quota;
 pub mod read;
 mod reader;
@@ -43,6 +44,8 @@ macro_rules! for_each_operation {
     ($visit:ident) => {
         $visit! {
             campaign::LabelOverrides,
+            campaign::SetLabelOverride,
+            project_group::Save,
             quota::Announcements,
             quota::History,
             report::ActivityRange,
