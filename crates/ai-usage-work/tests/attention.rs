@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 struct Case {
     name: String,
     now: Instant,
+    zone: Option<String>,
     sql: Vec<String>,
     answers: Vec<(Input, Value)>,
 }
@@ -28,10 +29,10 @@ struct Input {
     scope: Option<context::Scope>,
 }
 impl Input {
-    fn read(&self, path: &Path, now: Instant) -> Value {
+    fn read(&self, path: &Path, now: Instant, zone: &TimeZone) -> Value {
         let here = Here {
             machine: self.machine_id.as_deref(),
-            zone: &TimeZone::UTC,
+            zone,
         };
         if let Some(scope) = &self.scope {
             return context::read(path, scope, here, now, self.since_days);
@@ -70,8 +71,9 @@ fn compare(input: &str) -> Result<(), Box<dyn std::error::Error>> {
         let path = home.path().join("store/usage.sqlite");
         let writer = fixture(&case, &path)?;
         drop(writer);
-        for (query, expected) in case.answers {
-            let actual = query.read(&path, case.now).to_string();
+        let zone = TimeZone::get(case.zone.as_deref().unwrap_or("UTC"))?;
+        for (index, (query, expected)) in case.answers.into_iter().enumerate() {
+            let actual = query.read(&path, case.now, &zone).to_string();
             let expected = expected.to_string();
             if actual != expected {
                 let first = actual
@@ -84,7 +86,7 @@ fn compare(input: &str) -> Result<(), Box<dyn std::error::Error>> {
                         .into_owned()
                 };
                 return Err(format!(
-                    "{} {query:?} byte {first}: got {:?}, expected {:?}",
+                    "{} query {index} byte {first}: got {:?}, expected {:?}",
                     case.name,
                     around(&actual),
                     around(&expected)

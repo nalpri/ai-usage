@@ -138,6 +138,8 @@ impl Things {
                 identity
             };
             let bound = if page.is_some() { PAGE } else { self.most };
+            let machine = page.and_then(|(m, _)| m);
+            let on_machine = if machine.is_some() { "machine_id=?2 AND" } else { "" };
             let parts = (0..names.split(", ").count()).map(|at| format!("json_extract(value, '$[{at}]')"));
             let sql = format!(
                 "WITH ranked AS (
@@ -147,7 +149,7 @@ impl Things {
                        PARTITION BY {identity}, outcome = 'observed' ORDER BY observed_at DESC, id DESC
                      ) AS rank_outcome,
                      MAX(observed_at) OVER (PARTITION BY {identity}) AS key_latest
-                   FROM {table} WHERE (?2 IS NULL OR machine_id=?2) AND ({names}) IN (SELECT {} FROM json_each(?1))
+                   FROM {table} WHERE {on_machine} ({names}) IN (SELECT {} FROM json_each(?1))
                  )
                  SELECT * FROM ranked WHERE rank_all = 1 OR (outcome = 'observed' AND rank_outcome = 1)
                  ORDER BY key_latest DESC, {identity}, rank_all LIMIT ?3",
@@ -157,7 +159,7 @@ impl Things {
             let looks = each_in(
                 store,
                 &sql,
-                rusqlite::params![json_list(wanted)?, page.and_then(|(m, _)| m), 2 * (bound + 1)],
+                rusqlite::params![json_list(wanted)?, machine, 2 * (bound + 1)],
                 &zone,
                 |columns, zone| {
                     let record = Record::of(columns, zone);
