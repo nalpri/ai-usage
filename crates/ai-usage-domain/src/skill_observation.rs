@@ -3,6 +3,9 @@
 //!
 //! They hold no text of a person. Of the arguments of a Skill, only whether there were any is known.
 
+pub mod evidence;
+pub mod summary;
+
 use std::cmp::Reverse;
 
 use jiff::SignedDuration;
@@ -23,7 +26,7 @@ const MAX_OBSERVATIONS_OF_A_PASS: usize = 100_000;
 pub const EXPOSURE_RETENTION: SignedDuration = SignedDuration::from_hours(400 * 24);
 
 /// How strong the evidence is. A report never adds up observations of two tiers.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
     /// The harness recorded the invocation as one.
@@ -87,10 +90,10 @@ impl Sighting<'_> {
     /// `None` when one of its texts is blank or too long, also one that it could do without.
     pub fn observation(&self) -> Option<SkillObservation> {
         Some(SkillObservation {
-            session_id: bounded(self.session_id, MAX_NAME_UNITS)?,
+            session_id: bounded_name(self.session_id)?,
             tier: self.tier,
             key: bounded(self.key, MAX_PATH_UNITS)?,
-            skill: bounded(self.skill, MAX_NAME_UNITS)?,
+            skill: bounded_name(self.skill)?,
             at: self.at,
             project_path: optional_path(self.project_path)?,
             resolved_path: optional_path(self.resolved_path)?,
@@ -98,6 +101,11 @@ impl Sighting<'_> {
             has_succeeded: self.has_succeeded,
         })
     }
+}
+
+/// A Skill name, Session id or harness key as the store accepts it.
+pub fn bounded_name(text: &str) -> Option<String> {
+    bounded(text, MAX_NAME_UNITS)
 }
 
 /// The text without the blanks around it.
