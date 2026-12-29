@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
 
-use rustix::fs::{AtFlags, Mode, OFlags, Stat};
+use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 
 use crate::files::{self, Contents, Identity, READING};
@@ -60,6 +60,80 @@ impl Directory {
         Ok(Self { handle })
     }
 
+    /// Reaches a child without following a link, even when somebody else made it first.
+    pub(crate) fn ensure(&self, name: &str, mode: Mode) -> io::Result<Self> {
+        self.ensure_checked(name, mode, || Ok(()))
+    }
+
+    /// Check the parent after waiting and just before a missing name is made.
+    pub(crate) fn ensure_checked(
+        &self,
+        name: &str,
+        mode: Mode,
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let before = self.entry(name)?;
+        if before.is_none() {
+            before_change()?;
+        }
+        check()?;
+        if before.is_none() {
+            match rustix::fs::mkdirat(&self.handle, name, mode) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let child = self.below(name)?;
+        if let Some(stat) = before
+            && child.identity()? != Identity::of(&stat)
+        {
+            return Err(io::Error::other("another directory took its place"));
+        }
+        Ok(child)
+    }
+
+    pub(crate) fn make_private(&self, check: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let opened = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
+        before_change()?;
+        check()?;
+        Ok(rustix::fs::fchmod(opened, Mode::RWXU)?)
+    }
+
+    pub(crate) fn destination(&self, name: &str) -> io::Result<String> {
+        let text = rustix::fs::readlinkat(&self.handle, name, Vec::new())?;
+        text.into_string().map_err(io::Error::other)
+    }
+
+    pub(crate) fn symlink_if(&self, source: &str, name: &str, check: impl FnOnce() -> bool) -> io::Result<bool> {
+        before_change()?;
+        if !check() {
+            return Ok(false);
+        }
+        rustix::fs::symlinkat(source, &self.handle, name)?;
+        Ok(true)
+    }
+
+    /// Only a complete file may replace a known version under its lock.
+    pub(crate) fn publish_if(
+        &self,
+        from: &str,
+        to: &str,
+        replace: bool,
+        check: impl FnOnce() -> bool,
+    ) -> io::Result<bool> {
+        before_change()?;
+        if !check() {
+            return Ok(false);
+        }
+        if replace {
+            rustix::fs::renameat(&self.handle, from, &self.handle, to)?;
+        } else {
+            rustix::fs::renameat_with(&self.handle, from, &self.handle, to, RenameFlags::NOREPLACE)?;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn read(&self, name: &str, most: usize) -> Contents {
         files::read_opened(rustix::fs::openat(&self.handle, name, READING, Mode::empty()), most)
     }
@@ -79,16 +153,17 @@ impl Directory {
 
     /// Makes a file that nobody else can read, where there is nothing.
     pub(crate) fn create(&self, name: &str) -> io::Result<File> {
-        #[cfg(test)]
-        moment::before_a_change()?;
+        before_change()?;
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         Ok(rustix::fs::openat(&self.handle, name, flags, Mode::RUSR | Mode::WUSR)?.into())
     }
 
     /// Gives a file a second name, where there is nothing. The answer is `false` when something is there.
-    pub(crate) fn link(&self, name: &str, second: &str) -> io::Result<bool> {
-        #[cfg(test)]
-        moment::before_a_change()?;
+    pub(crate) fn link_if(&self, name: &str, second: &str, check: impl FnOnce() -> bool) -> io::Result<bool> {
+        before_change()?;
+        if !check() {
+            return Ok(false);
+        }
         match rustix::fs::linkat(&self.handle, name, &self.handle, second, AtFlags::empty()) {
             Ok(()) => Ok(true),
             Err(Errno::EXIST) => Ok(false),
@@ -106,8 +181,7 @@ impl Directory {
 
     /// Takes a name away if it is right to do so at the last moment.
     pub(crate) fn remove_if(&self, name: &str, is_right: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
-        #[cfg(test)]
-        moment::before_a_change()?;
+        before_change()?;
         if !is_right()? {
             return Ok(false);
         }
@@ -120,12 +194,17 @@ impl Directory {
 
     /// The names that it has now stay after a power loss.
     pub(crate) fn sync(&self) -> io::Result<()> {
-        #[cfg(test)]
-        moment::before_a_change()?;
+        before_change()?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let readable = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
         Ok(rustix::fs::fsync(readable)?)
     }
+}
+
+pub(crate) fn before_change() -> io::Result<()> {
+    #[cfg(test)]
+    moment::before_a_change()?;
+    Ok(())
 }
 
 /// Lets a test do something before any change that is made.
@@ -230,8 +309,8 @@ mod tests {
         let directory = Directory::at(text(&place)).unwrap();
         fs::rename(&place, &moved).unwrap();
         symlink(&elsewhere, &place).unwrap();
-        assert!(directory.link("a", "b").unwrap());
-        assert!(!directory.link("a", "b").unwrap());
+        assert!(directory.link_if("a", "b", || true).unwrap());
+        assert!(!directory.link_if("a", "b", || true).unwrap());
         let identity = Identity::of(&directory.entry("a").unwrap().unwrap());
         assert!(directory.remove("a", identity).unwrap());
         directory.sync().unwrap();
@@ -262,10 +341,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         fs::write(root.join("a"), "text").unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o300)).unwrap();
+        // macOS requires read access to open the handle. A handle already held still reaches the entries by name.
         let directory = Directory::at(text(&root)).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o300)).unwrap();
+        #[cfg(target_os = "linux")]
+        let directory = {
+            drop(directory);
+            Directory::at(text(&root)).unwrap()
+        };
         assert!(matches!(directory.read("a", 9), Contents::Whole { bytes, .. } if bytes == b"text"));
-        assert!(directory.link("a", "b").unwrap());
+        assert!(directory.link_if("a", "b", || true).unwrap());
         assert!(directory.sync().is_err());
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     }

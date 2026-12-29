@@ -3,16 +3,21 @@
 use std::io;
 
 use ai_usage_domain::json_input;
+use ai_usage_platform::clock::Clock;
 use indexmap::IndexMap;
+use rustix::fs::{FileType, Mode};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::diagnostic::Diagnostic;
 use crate::directory::Directory;
-use crate::files::{Contents, is_first_version};
+use crate::files::{Contents, is_first_version, kind_of};
+use crate::library::SkillsError;
 use crate::name::SkillName;
 use crate::path;
+use crate::{lock, write};
 
+const LOCK: &str = "state.json.ai-usage.lock";
 const DIRECTORY: &str = ".skill-tracker";
 const FILE: &str = "state.json";
 const MOST_BYTES: usize = 1_048_576;
@@ -134,6 +139,92 @@ fn read(library: &str) -> Result<(SourceState, Vec<Diagnostic>), Refusal> {
     let document = json_input::from_str(&String::from_utf8_lossy(&bytes)).map_err(|_| Refusal::Unreadable)?;
     let file = path::join(&library, &[DIRECTORY, FILE]);
     SourceState::parse(&document, &file).ok_or(Refusal::OfAnotherVersion)
+}
+
+/// The lock belongs to the tracker, even for the first switch. Reopen it after waiting to catch a move.
+fn locked<T>(
+    library: &str,
+    clock: &Clock,
+    work: impl FnOnce(&Directory) -> Result<T, SkillsError>,
+) -> Result<T, SkillsError> {
+    let root = Directory::at(&path::canonical(library)?)?;
+    if let Some(stat) = root.entry(DIRECTORY)? {
+        if kind_of(&stat) == FileType::Symlink {
+            return Err(SkillsError::TrackerLink);
+        }
+        if kind_of(&stat) != FileType::Directory {
+            return Err(SkillsError::NoTracker);
+        }
+    }
+    let tracker = root.ensure(DIRECTORY, Mode::RWXU)?;
+    let check = || {
+        if let Some(stat) = tracker.entry(FILE)? {
+            if kind_of(&stat) == FileType::Symlink {
+                return Err(SkillsError::StateLink);
+            }
+            if kind_of(&stat) != FileType::RegularFile {
+                return Err(SkillsError::NoStateFile);
+            }
+        }
+        Ok(())
+    };
+    check()?;
+    lock::alone(&tracker, LOCK, clock, || {
+        let current = Directory::at(&path::canonical(library)?)?.below(DIRECTORY)?;
+        if current.identity()? != tracker.identity()? {
+            return Err(SkillsError::TrackerChanged);
+        }
+        check()?;
+        work(&tracker)
+    })
+}
+
+/// The document that may be changed. As on a read, only known fields and well-formed origins survive.
+fn current(contents: &Contents) -> Option<SourceState> {
+    match contents {
+        Contents::Missing => Some(SourceState::default()),
+        Contents::Whole { bytes, .. } => {
+            let document = json_input::from_str(&String::from_utf8_lossy(bytes)).ok()?;
+            SourceState::parse(&document, FILE).map(|(state, _)| state)
+        }
+        Contents::Longer(_) | Contents::NoFile | Contents::Unreadable => None,
+    }
+}
+
+pub(crate) fn set_enabled(library: &str, clock: &Clock, name: &SkillName, enabled: bool) -> Result<(), SkillsError> {
+    locked(library, clock, |tracker| {
+        let contents = tracker.read(FILE, MOST_BYTES);
+        let mut state = current(&contents).ok_or(SkillsError::CannotUpdate)?;
+        state.skill_enabled_by_name.insert(name.clone(), enabled);
+        let mut text = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
+        text.push(b'\n');
+        if text.len() > MOST_BYTES {
+            return Err(SkillsError::CannotUpdate);
+        }
+        let (mode, previous) = if let Contents::Whole { bytes, identity } = &contents {
+            (
+                write::mode(tracker, FILE, *identity)?,
+                Some((*identity, bytes.as_slice())),
+            )
+        } else {
+            (Mode::RUSR | Mode::WUSR, None)
+        };
+        let temporary = format!(".{FILE}.{}.tmp", uuid::Uuid::new_v4());
+        write::publish(tracker, FILE, &temporary, &text, mode, previous)?.ok_or(SkillsError::CannotUpdate)?;
+        Ok(())
+    })
+}
+
+/// No switch can change while its projections are being changed.
+pub(crate) fn while_locked(
+    library: &str,
+    clock: &Clock,
+    work: impl FnOnce(&SourceState) -> Result<(), SkillsError>,
+) -> Result<(), SkillsError> {
+    locked(library, clock, |tracker| {
+        let state = current(&tracker.read(FILE, MOST_BYTES)).ok_or(SkillsError::CannotReconcile)?;
+        work(&state)
+    })
 }
 
 #[cfg(test)]
@@ -303,5 +394,62 @@ mod tests {
         fs::create_dir(library.path().join(DIRECTORY)).unwrap();
         symlink(elsewhere.file(), library.file()).unwrap();
         assert_eq!(library.load(), (SourceState::default(), expected));
+    }
+
+    #[test]
+    fn a_new_state_file_appearing_at_any_step_survives() {
+        use crate::directory::moment;
+
+        const OLD: &str = r#"{"version":1,"skillEnabledByName":{}}"#;
+        for change in 0.. {
+            let library = Library::with(OLD);
+            let path = library.file();
+            let replace = move || {
+                let other = path.with_extension("other");
+                fs::write(&other, "theirs").unwrap();
+                fs::rename(other, path).unwrap();
+            };
+            let clock = Clock::from_environment().unwrap();
+            let save = || set_enabled(library.path().to_str().unwrap(), &clock, &name("one"), false);
+            let (_, acted) = moment::meanwhile(change, replace, save);
+            if !acted {
+                break;
+            }
+            assert_eq!(fs::read_to_string(library.file()).unwrap(), "theirs", "change {change}");
+        }
+    }
+
+    #[test]
+    fn a_killed_switch_leaves_either_complete_version() {
+        use crate::directory::moment;
+
+        const OLD: &str = r#"{"version":1,"skillEnabledByName":{"off":false}}"#;
+        for change in 0.. {
+            let library = Library::with(OLD);
+            let clock = Clock::from_environment().unwrap();
+            let save = || set_enabled(library.path().to_str().unwrap(), &clock, &name("one"), false);
+            let result = moment::killed_after(change, save);
+            let (state, diagnostics) = library.load();
+            assert!(diagnostics.is_empty() && !state.is_enabled(&name("off")));
+            if result.is_ok() {
+                assert!(!state.is_enabled(&name("one")));
+                break;
+            }
+            if state.is_enabled(&name("one")) {
+                assert_eq!(fs::read_to_string(library.file()).unwrap(), OLD);
+            }
+        }
+    }
+
+    #[test]
+    fn a_switch_cannot_make_the_state_too_large_for_the_next_reader() {
+        let origin = "a".repeat(MOST_BYTES - 84);
+        let text = format!(r#"{{"version":1,"skillEnabledByName":{{}},"skillOriginByName":{{"one":"{origin}"}}}}"#);
+        let library = Library::with(&text);
+        assert!(library.load().1.is_empty());
+        let clock = Clock::from_environment().unwrap();
+        let result = set_enabled(library.path().to_str().unwrap(), &clock, &name("one"), false);
+        assert!(matches!(result, Err(SkillsError::CannotUpdate)));
+        assert_eq!(fs::read_to_string(library.file()).unwrap(), text);
     }
 }

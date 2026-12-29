@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 
+use crate::files::Identity;
 use crate::markdown::Validation;
 use crate::name::SkillName;
 use crate::projection::{Entry, ProjectedSkill, Projection, TargetIdentity};
@@ -12,6 +13,8 @@ use crate::source::SourceSkill;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectionAction {
+    #[serde(skip)]
+    pub(crate) observed_link: Option<Identity>,
     /// The link, or where it belongs.
     pub path: String,
     pub skill_name: SkillName,
@@ -48,6 +51,16 @@ pub enum Step {
     },
 }
 
+impl Step {
+    pub(crate) const fn expected_enabled(&self) -> Option<bool> {
+        match self {
+            Self::CreateSymlink { .. } | Self::RepairSymlink { .. } => Some(true),
+            Self::UnlinkManagedSymlink { .. } => Some(false),
+            Self::RefuseUnmanagedMutation { .. } | Self::Noop { .. } => None,
+        }
+    }
+}
+
 /// All steps for the Skills that `is_wanted` takes, in the targets that are used. What needs nothing is left out.
 pub(crate) fn plan(
     skills: &[SourceSkill],
@@ -66,6 +79,7 @@ pub(crate) fn plan(
                 && !matches!(step, Step::Noop { .. })
             {
                 actions.push(ProjectionAction {
+                    observed_link: found.observed_link,
                     path: found.expected_path.clone(),
                     skill_name: skill.name.clone(),
                     target_id: target.id.clone(),

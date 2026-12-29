@@ -111,6 +111,7 @@ impl Drop for Turn {
 }
 
 pub(crate) struct Held<'a> {
+    pub(crate) owner: Uuid,
     directory: &'a Directory,
     name: &'a str,
     /// Open until the lock is gone, so that no other file is given its number.
@@ -147,14 +148,15 @@ impl<'a> Held<'a> {
             thread::sleep(POLL);
         };
         let identity = Identity::of(&rustix::fs::fstat(&file).map_err(io::Error::from)?);
+        let owner = Owner::new(clock);
         let mut held = Self {
+            owner: owner.id,
             directory,
             name,
             file: Arc::clone(&file),
             identity,
             heartbeat: None,
         };
-        let owner = Owner::new(clock);
         owner.sign(&file, owner.created)?;
         let (until, ended) = mpsc::channel::<()>();
         let beat = move || {
@@ -243,6 +245,7 @@ fn host_name() -> String {
 
 /// What another owner said.
 struct Said {
+    owner: Option<Uuid>,
     created: Option<Instant>,
     alive: Option<Instant>,
     /// Whether the process is known to be gone. Of another host nothing is known.
@@ -253,12 +256,13 @@ impl Said {
     fn parse(text: &str) -> Option<Self> {
         let line: Value = json_input::from_str(text).ok()?;
         let text = |name: &str| line.get(name)?.as_str();
-        text("ownerId")?;
+        let owner = Uuid::parse_str(text("ownerId")?).ok();
         if !is_first_version(&line) {
             return None;
         }
         let pid = line.get("pid")?.as_i64()?;
         Some(Self {
+            owner,
             created: Instant::parse(text("createdAt")?),
             alive: Instant::parse(text("heartbeatAt")?),
             is_gone: text("hostname")? == host_name() && is_gone(pid),
@@ -292,7 +296,7 @@ fn remove_abandoned(directory: &Directory, name: &str, clock: &Clock) -> io::Res
     let modified = ms_of(metadata.modified()?);
     let made = metadata.created().map_or(modified, ms_of);
     let now = Instant::from(clock.now()).ms();
-    let is_abandoned = match said {
+    let is_abandoned = match &said {
         Some(said) => {
             let alive = said.alive.map_or(modified, Instant::ms);
             let created = said.created.map_or(made, Instant::ms);
@@ -302,6 +306,11 @@ fn remove_abandoned(directory: &Directory, name: &str, clock: &Clock) -> io::Res
     };
     if is_abandoned {
         let identity = Identity::of(&rustix::fs::fstat(&file)?);
+        if name == crate::recovery::LOCK
+            && let Some(owner) = said.and_then(|said| said.owner)
+        {
+            crate::recovery::discard_pending(directory, owner)?;
+        }
         directory.remove(name, identity)?;
     }
     Ok(is_abandoned)
@@ -653,9 +662,18 @@ mod tests {
                 made + seconds(20)
             };
             lock.set_modified(modified).unwrap();
-            let now = jiff::Timestamp::try_from(made + seconds(now)).unwrap();
-            assert!(!place.is_taken_over(now), "{is_older}");
-            fs::remove_file(place.lock()).unwrap();
+            // APFS moves the birth time back too. Use the dates the next reader will actually find.
+            let created = lock.metadata().unwrap().created().unwrap_or(modified);
+            let now = made + seconds(now);
+            let expired = now >= created.max(modified) + seconds(30);
+            assert_eq!(
+                place.is_taken_over(jiff::Timestamp::try_from(now).unwrap()),
+                expired,
+                "{is_older}"
+            );
+            if !expired {
+                fs::remove_file(place.lock()).unwrap();
+            }
         }
     }
 

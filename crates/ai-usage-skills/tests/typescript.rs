@@ -6,6 +6,7 @@ mod support;
 use std::os::unix::fs::MetadataExt as _;
 
 use ai_usage_platform::clock::Clock;
+use ai_usage_skills::digest::Digest;
 use ai_usage_skills::library::{Library, SkillsError};
 use ai_usage_skills::markdown;
 use ai_usage_skills::name::SkillName;
@@ -24,11 +25,29 @@ struct Planted {
     settings: Value,
     answers: Vec<Answer>,
     changes: Changes,
+    disk: Option<Vec<Vec<String>>>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "name")]
 enum Operation {
+    All,
+    Create {
+        id: String,
+    },
+    Reconcile {
+        skill: String,
+    },
+    Toggle {
+        skill: String,
+        enabled: bool,
+    },
+    Write {
+        skill: String,
+        base: String,
+        content: String,
+        times: usize,
+    },
     Snapshot,
     Preview,
     Inventories,
@@ -74,6 +93,16 @@ fn shown<T: Serialize>(answer: Result<T, SkillsError>) -> Result<Value, String> 
 fn run(operation: &Operation, library: &Library, projects: &[String], root: &str) -> Result<Value, String> {
     let name = |skill: &str| SkillName::parse(skill).unwrap();
     match operation {
+        Operation::All => shown(library.reconcile_all()),
+        Operation::Create { id } => shown(library.create_target(id)),
+        Operation::Reconcile { skill } => shown(library.reconcile_skill(&name(skill))),
+        Operation::Toggle { skill, enabled } => shown(library.toggle_skill(&name(skill), *enabled)),
+        Operation::Write {
+            skill,
+            base,
+            content,
+            times,
+        } => shown(library.write_markdown(&name(skill), &Digest::parse(base).unwrap(), &content.repeat(*times))),
         Operation::Snapshot => shown(library.snapshot()),
         Operation::Preview => shown(library.preview()),
         Operation::Inventories => shown(library.project_inventories(projects)),
@@ -194,7 +223,16 @@ fn differences(answer: &Result<Value, String>, expected: &Result<Value, String>)
 
 #[test]
 fn a_tree_is_read_as_the_reference_reads_it() {
-    let planted: Vec<Planted> = golden(include_str!("golden/trees.json"));
+    check_trees(include_str!("golden/trees.json"));
+}
+
+#[test]
+fn each_change_leaves_the_same_tree_as_the_reference() {
+    check_trees(include_str!("golden/changes.json"));
+}
+
+fn check_trees(text: &str) {
+    let planted: Vec<Planted> = golden(text);
     assert!(!planted.is_empty());
     for (index, planted) in planted.iter().enumerate() {
         let tree = Tree::planted(&planted.entries);
@@ -210,26 +248,36 @@ fn a_tree_is_read_as_the_reference_reads_it() {
         )
         .unwrap();
         let projects: Vec<_> = planted.projects.iter().map(|project| within(project)).collect();
-        for (operation, expected) in planted.operations.iter().zip(&planted.answers) {
+        assert_eq!(planted.operations.len(), planted.answers.len());
+        for (step, (operation, expected)) in planted.operations.iter().zip(&planted.answers).enumerate() {
             let mut answer = run(operation, &library, &projects, root);
+            if let Some(disk) = &planted.disk {
+                let mut listing = tree.listing();
+                listing.sort();
+                assert_eq!(listing, disk[step], "tree {index}: {operation:?}");
+            }
             if let Ok(answer) = &mut answer {
                 check_identities(answer);
                 let text = answer.to_string().replace(root, "<root>");
                 *answer = golden(&text.replace(&"x".repeat(262_144), "<262144 times x>"));
                 in_order(answer);
             }
-            let expected = match expected {
-                Answer::Same(earlier) => &planted.answers[*earlier],
-                Answer::Value(_) | Answer::Refusal(_) => expected,
-            };
-            let expected = match expected {
-                Answer::Value(value) => {
-                    let mut value: Value = golden(value);
-                    in_order(&mut value);
-                    Ok(value)
+            let mut index_of_answer = step;
+            let mut reference = expected;
+            let expected = loop {
+                match reference {
+                    Answer::Value(value) => {
+                        let mut value: Value = golden(value);
+                        in_order(&mut value);
+                        break Ok(value);
+                    }
+                    Answer::Refusal(refusal) => break Err(within(refusal)),
+                    Answer::Same(earlier) => {
+                        assert!(*earlier < index_of_answer);
+                        index_of_answer = *earlier;
+                        reference = &planted.answers[*earlier];
+                    }
                 }
-                Answer::Refusal(refusal) => Err(refusal.clone()),
-                Answer::Same(earlier) => panic!("the answer {earlier} is none"),
             };
             assert!(
                 answer == expected,

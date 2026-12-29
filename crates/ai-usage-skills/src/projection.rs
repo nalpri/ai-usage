@@ -9,7 +9,7 @@ use rustix::io::Errno;
 use serde::Serialize;
 
 use crate::diagnostic::Diagnostic;
-use crate::files::{self, kind_of};
+use crate::files::{self, Identity, kind_of};
 use crate::name::SkillName;
 use crate::path;
 use crate::settings::Target;
@@ -84,6 +84,8 @@ impl Projection {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(into = "ShownProjection")]
 pub struct ProjectedSkill {
+    /// A link to the same place can still be somebody else's replacement.
+    pub(crate) observed_link: Option<Identity>,
     pub diagnostics: Vec<Diagnostic>,
     /// Where the link belongs.
     pub expected_path: String,
@@ -222,6 +224,7 @@ fn projected(skill: &SourceSkill, target: &Target, identity: Option<&TargetIdent
         vec![diagnostic.of_skill(&skill.name).of_target(&target.id)]
     };
     let mut diagnostics = Vec::new();
+    let mut observed_link = None;
     let projection = match identity {
         None => {
             diagnostics = warning("MissingTarget", "Target directory is missing", &target.path);
@@ -237,7 +240,10 @@ fn projected(skill: &SourceSkill, target: &Target, identity: Option<&TargetIdent
                 target: identity.clone(),
                 entry: match found.as_ref().map(kind_of) {
                     Err(_) => Entry::Missing,
-                    Ok(FileType::Symlink) => link(skill, &target.path, &expected_path)?,
+                    Ok(FileType::Symlink) => {
+                        observed_link = found.as_ref().ok().map(Identity::of);
+                        link(skill, &target.path, &expected_path)?
+                    }
                     Ok(_) if skill.enabled => Entry::Copy,
                     Ok(_) => Entry::StillCopied,
                 },
@@ -245,6 +251,7 @@ fn projected(skill: &SourceSkill, target: &Target, identity: Option<&TargetIdent
         },
     };
     Ok(ProjectedSkill {
+        observed_link,
         diagnostics,
         expected_path,
         projection,

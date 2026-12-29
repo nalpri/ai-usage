@@ -15,13 +15,14 @@ use crate::lock::{self, LockError};
 use crate::markdown;
 use crate::name::SkillName;
 use crate::path;
-use crate::plan::{self, ProjectionAction};
+use crate::plan::{self, ProjectionAction, Step};
 use crate::project::{self, Placement, ProjectInventory, RuntimeDirectory};
 use crate::projection::{self, ProjectedSkill, ProjectionState, Projections, UnmanagedEntry};
 use crate::recovery::{self, LOCK, MARKDOWN, Recovery};
 use crate::settings::{Settings, Target};
 use crate::source::{self, SKILLS, Scanner, SourceSkill};
 use crate::state::{self, SourceState};
+use crate::target;
 
 const MOST_PROJECT_MARKDOWN_BYTES: usize = 65_536;
 
@@ -29,6 +30,36 @@ const MOST_PROJECT_MARKDOWN_BYTES: usize = 65_536;
 pub enum SkillsError {
     #[error("skills.sourceRepoPath is required")]
     NoLibrary,
+    #[error("Unknown skill target: {0}")]
+    UnknownTarget(String),
+    #[error("Skill target ancestor must be a non-symlink directory: {0}")]
+    UnsafeAncestor(String),
+    #[error("Skill target component must be a non-symlink directory: {0}")]
+    UnsafeComponent(String),
+    #[error("Skills projection lock directory is unsafe: {0}")]
+    UnsafeLocks(String),
+    #[error("Skill target ancestor identity changed before directory creation")]
+    AncestorChanged,
+    #[error("Refusing to mutate a projection whose target identity changed after planning")]
+    TargetChanged,
+    #[error("Refusing to mutate a projection that changed after observation")]
+    ProjectionChanged,
+    #[error("Refusing to overwrite an interloper; claimed projection retained at {0}")]
+    Retained(String),
+    #[error("source skill state directory must not be a symlink")]
+    TrackerLink,
+    #[error("source skill state directory must be a directory")]
+    NoTracker,
+    #[error("source skill state file must not be a symlink")]
+    StateLink,
+    #[error("source skill state must be a regular file")]
+    NoStateFile,
+    #[error("source skill state path changed while waiting for its mutation lock")]
+    TrackerChanged,
+    #[error("source skill state must be readable JSON before it can be updated")]
+    CannotUpdate,
+    #[error("source skill state must be readable JSON before projections can be reconciled")]
+    CannotReconcile,
     #[error("skill markdown not found")]
     NoMarkdown,
     #[error("skill markdown is too large")]
@@ -95,6 +126,27 @@ pub struct MarkdownDocument {
     pub skill_name: SkillName,
 }
 
+/// A refusal is an answer to a save. Other failures are reported as errors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Refusal {
+    Conflict,
+    NotFound,
+    TooLarge,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MarkdownWrite {
+    Saved {
+        document: MarkdownDocument,
+        snapshot: Box<Snapshot>,
+    },
+    Refused {
+        reason: Refusal,
+    },
+}
+
 /// The `SKILL.md` of a Skill of a project, or its beginning.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,7 +169,7 @@ pub struct Library {
 }
 
 impl Library {
-    /// `home` is only used for the usual targets.
+    /// `home` is used for the usual targets and the locks of all targets.
     pub fn new(settings: Settings, home: &str, clock: Clock) -> Result<Self, TextOrderError> {
         Ok(Self {
             settings,
@@ -176,6 +228,94 @@ impl Library {
             plan::is_active,
         );
         Ok(Reconciliation { actions, snapshot })
+    }
+
+    /// Enabling leaves the links for an explicit reconciliation. Disabling takes them away now.
+    pub fn toggle_skill(&self, name: &SkillName, enabled: bool) -> Result<Reconciliation, SkillsError> {
+        let library = self.settings.library().ok_or(SkillsError::NoLibrary)?;
+        state::set_enabled(library, &self.clock, name, enabled)?;
+        if enabled {
+            Ok(Reconciliation {
+                actions: Vec::new(),
+                snapshot: self.snapshot()?,
+            })
+        } else {
+            self.reconcile_skill(name)
+        }
+    }
+
+    pub fn reconcile_skill(&self, name: &SkillName) -> Result<Reconciliation, SkillsError> {
+        let snapshot = self.snapshot()?;
+        let actions = plan::plan(&snapshot.skills, &snapshot.targets, &snapshot.projections, |skill| {
+            skill.name == *name
+        });
+        self.apply(actions)
+    }
+
+    pub fn reconcile_all(&self) -> Result<Reconciliation, SkillsError> {
+        self.apply(self.preview()?.actions)
+    }
+
+    fn apply(&self, mut actions: Vec<ProjectionAction>) -> Result<Reconciliation, SkillsError> {
+        if actions.iter().any(|action| action.step.expected_enabled().is_some()) {
+            let library = self.settings.library().ok_or(SkillsError::NoLibrary)?;
+            state::while_locked(library, &self.clock, |current| {
+                for action in &mut actions {
+                    let Some(enabled) = action.step.expected_enabled() else {
+                        continue;
+                    };
+                    if current.is_enabled(&action.skill_name) == enabled {
+                        target::apply(&self.home, action, &self.clock)?;
+                    } else {
+                        action.step = Step::Noop {
+                            reason: "source skill enabled state changed after planning".to_owned(),
+                        };
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(Reconciliation {
+            actions,
+            snapshot: self.snapshot()?,
+        })
+    }
+
+    /// The caller can only name a target of these settings.
+    pub fn create_target(&self, id: &str) -> Result<Snapshot, SkillsError> {
+        let snapshot = self.snapshot()?;
+        let target = snapshot
+            .targets
+            .iter()
+            .find(|target| target.id == id)
+            .ok_or_else(|| SkillsError::UnknownTarget(id.to_owned()))?;
+        target::create(&self.home, &target.path, &self.clock)?;
+        self.snapshot()
+    }
+
+    pub fn write_markdown(&self, name: &SkillName, base: &Digest, content: &str) -> Result<MarkdownWrite, SkillsError> {
+        let library = self.settings.library().ok_or(SkillsError::NoLibrary)?;
+        if content.len() > markdown::MOST_BYTES {
+            return Ok(MarkdownWrite::Refused {
+                reason: Refusal::TooLarge,
+            });
+        }
+        let Some(directory) = skill_directory(library, name) else {
+            return Ok(MarkdownWrite::Refused {
+                reason: Refusal::NotFound,
+            });
+        };
+        let refusal = lock::alone_to_look(&directory, LOCK, &self.clock, |held| {
+            held.sync()?;
+            Ok::<_, SkillsError>(recovery::edit(&directory, held.owner, base, content.as_bytes())?)
+        })?;
+        if let Some(reason) = refusal {
+            return Ok(MarkdownWrite::Refused { reason });
+        }
+        Ok(MarkdownWrite::Saved {
+            document: self.markdown(name)?,
+            snapshot: Box::new(self.snapshot()?),
+        })
     }
 
     /// The `SKILL.md` of a Skill of the library. An edit of it that was cut off is finished or taken back first.
@@ -301,4 +441,50 @@ fn skill_directory(library: &str, name: &SkillName) -> Option<Directory> {
     // A link that is there by now is not followed.
     let below = skill.strip_prefix(&library)?;
     Directory::at(&library).and_then(|library| library.through(below)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_switch_after_planning_supersedes_a_creation_or_a_removal() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let skill = root.join("library/skills/one");
+        let target = root.join("target");
+        fs::create_dir_all(&skill).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(skill.join(MARKDOWN), "text").unwrap();
+        let settings = json!({
+            "sourceRepoPath": root.join("library"),
+            "targets": {"tool": {"enabled": true, "kind": "custom", "path": target, "scope": "system"}},
+        });
+        let settings = Settings::new(serde_json::from_value(settings).unwrap()).unwrap();
+        let library = Library::new(settings, root.to_str().unwrap(), Clock::from_environment().unwrap()).unwrap();
+        let name = SkillName::parse("one").unwrap();
+        for enabled in [false, true] {
+            if enabled {
+                std::os::unix::fs::symlink(&skill, target.join("one")).unwrap();
+            }
+            let before = library.snapshot().unwrap();
+            let actions = plan::plan(&before.skills, &before.targets, &before.projections, |_| true);
+            assert_eq!(actions[0].step.expected_enabled(), Some(!enabled));
+            state::set_enabled(library.settings.library().unwrap(), &library.clock, &name, enabled).unwrap();
+            let after = library.apply(actions).unwrap();
+            assert_eq!(
+                after.actions[0].step,
+                Step::Noop {
+                    reason: "source skill enabled state changed after planning".to_owned()
+                }
+            );
+            assert_eq!(after.snapshot.skills[0].enabled, enabled);
+            assert_eq!(target.join("one").is_symlink(), enabled);
+            assert!(!root.join(".config").exists());
+        }
+    }
 }

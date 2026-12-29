@@ -40,7 +40,14 @@ impl Tree {
         for entry in entries {
             let mut place = root.join(&entry.path);
             if let Some(name) = &entry.name {
-                place.push(OsStr::from_bytes(&STANDARD.decode(name).unwrap()));
+                let bytes = STANDARD.decode(name).unwrap();
+                // APFS cannot store this name. A closed file under the decoded name gives the scanner the same
+                // unreadable reference. Its contents and permissions stay unchanged throughout the test.
+                if cfg!(target_os = "macos") {
+                    place.push(String::from_utf8_lossy(&bytes).as_ref());
+                } else {
+                    place.push(OsStr::from_bytes(&bytes));
+                }
             }
             if let Some(link) = &entry.link {
                 symlink(link.replace("<root>", root.to_str().unwrap()), &place).unwrap();
@@ -59,7 +66,12 @@ impl Tree {
                 fs::create_dir_all(&place).unwrap();
                 usual = 0o755;
             }
-            modes.push((place, entry.mode.unwrap_or(usual)));
+            let mode = if cfg!(target_os = "macos") && entry.name.is_some() {
+                0
+            } else {
+                entry.mode.unwrap_or(usual)
+            };
+            modes.push((place, mode));
         }
         for (place, mode) in modes.iter().rev() {
             fs::set_permissions(place, Permissions::from_mode(*mode)).unwrap();

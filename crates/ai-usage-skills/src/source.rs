@@ -336,7 +336,7 @@ mod tests {
     use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
@@ -404,7 +404,7 @@ mod tests {
 
     /// It was there when it was looked for, so nobody is told that there are no Skills.
     #[test]
-    fn a_library_whose_path_is_no_text_is_not_taken_for_an_empty_one() {
+    fn a_library_that_cannot_be_opened_is_not_taken_for_an_empty_one() {
         let place = Place::new();
         let (order, settings) = (TextOrder::new().unwrap(), Settings::default());
         let scanner = Scanner {
@@ -412,11 +412,23 @@ mod tests {
             thresholds: settings.thresholds(),
         };
         let odd = place.root.join(OsStr::from_bytes(b"biblioth\xe8que"));
+        // APFS refuses non-UTF-8 names. Exercise the same failure to open an existing directory there.
+        let odd = if cfg!(target_os = "macos") {
+            place.root.join("closed")
+        } else {
+            odd
+        };
         fs::create_dir(&odd).unwrap();
         fs::rename(place.root.join("library"), odd.join("library")).unwrap();
+        if cfg!(target_os = "macos") {
+            fs::set_permissions(odd.join("library/skills"), fs::Permissions::from_mode(0o000)).unwrap();
+        }
         let link = place.root.join("link");
         symlink(odd.join("library"), &link).unwrap();
         let (skills, diagnostics) = scan(link.to_str().unwrap(), &SourceState::default(), &scanner, &clock());
+        if cfg!(target_os = "macos") {
+            fs::set_permissions(odd.join("library/skills"), fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let codes: Vec<_> = diagnostics.iter().map(|found| found.code).collect();
         assert_eq!((skills.len(), &codes[..]), (0, &["UnreadableSkillsDirectory"][..]));
     }
