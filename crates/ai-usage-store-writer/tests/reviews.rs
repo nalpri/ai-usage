@@ -124,13 +124,17 @@ fn patch_and_outcome_decoders_reject_unknown_fields_and_states() {
 
 #[test]
 fn every_closed_word_is_one_of_the_typescript_application() {
+    let golden: Value = serde_json::from_str(GOLDEN).unwrap();
+    agree_on_words(&golden["words"]);
+}
+
+fn agree_on_words(typescript: &Value) {
     use ai_usage_domain::{review as words, vocabulary::Vocabulary};
     fn sorted<T: Vocabulary>() -> Vec<&'static str> {
         let mut words: Vec<_> = T::ALL.iter().map(|word| word.text()).collect();
         words.sort_unstable();
         words
     }
-    let golden: Value = serde_json::from_str(GOLDEN).unwrap();
     for (list, ours) in [
         ("attemptStates", sorted::<words::AttemptState>()),
         ("attemptResults", sorted::<words::AttemptResultKind>()),
@@ -142,7 +146,7 @@ fn every_closed_word_is_one_of_the_typescript_application() {
         ("acceptanceVerdicts", sorted::<words::AcceptanceVerdict>()),
         ("qualificationPurposes", sorted::<words::QualificationPurpose>()),
     ] {
-        let mut theirs: Vec<&str> = decode_words(&golden["words"][list]);
+        let mut theirs: Vec<&str> = decode_words(&typescript[list]);
         theirs.sort_unstable();
         assert_eq!(ours, theirs, "{list}");
     }
