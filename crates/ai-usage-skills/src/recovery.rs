@@ -8,6 +8,8 @@
 //!    name `SKILL.md` as well. A link replaces nothing: a file that somebody put there meanwhile stays.
 //! 3. `published`: the new text has its name. The claim, the temporary name and the journal go.
 //!
+//! A partially written `.pending` stays because its bytes cannot prove that the file is ours.
+//!
 //! What is there afterwards is whole and either the old text or the new one. What does not fit together is left as it is,
 //! all of it, for a person to look at: it is their file, and nobody else has a copy.
 //!
@@ -118,7 +120,7 @@ struct Seen {
 pub(crate) fn is_needed(directory: &Directory) -> io::Result<bool> {
     Ok(directory.entry(JOURNAL)?.is_some()
         || directory.entry(CLAIM)?.is_some()
-        || edit::pending_files(directory)?.next().is_some())
+        || !edit::pending_files(directory)?.is_empty())
 }
 
 /// Finishes an edit that was cut off, or takes it back. The caller holds the [`LOCK`].

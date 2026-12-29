@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::diagnostic::Diagnostic;
 use crate::digest::Digest;
-use crate::directory::Directory;
+use crate::directory::{Directory, DirectoryChanged};
 use crate::files::Contents;
 use crate::lock::{self, LockError};
 use crate::markdown;
@@ -312,17 +312,14 @@ impl Library {
                 reason: Refusal::TooLarge,
             });
         }
-        let Some(directory) = skill_directory(library, name) else {
+        let Some(directory) = skill_directory(library, name)? else {
             return Ok(MarkdownWrite::Refused {
                 reason: Refusal::NotFound,
             });
         };
         let refusal = lock::alone_to_look(&directory, LOCK, &self.clock, |held| {
             held.sync()?;
-            let current = skill_directory(library, name).ok_or(SkillsError::SkillChanged)?;
-            if current.identity()? != directory.identity()? || current.path != directory.path {
-                return Err(SkillsError::SkillChanged);
-            }
+            check_skill_directory(library, name, &directory)?;
             Ok::<_, SkillsError>(recovery::edit(&directory, held.owner, base, content.as_bytes())?)
         })?;
         if let Some(reason) = refusal {
@@ -337,8 +334,9 @@ impl Library {
     /// The `SKILL.md` of a Skill of the library. An edit of it that was cut off is finished or taken back first.
     pub fn markdown(&self, name: &SkillName) -> Result<MarkdownDocument, SkillsError> {
         let library = self.settings.library().ok_or(SkillsError::NoLibrary)?;
-        let directory = skill_directory(library, name).ok_or(SkillsError::NoMarkdown)?;
+        let directory = skill_directory(library, name)?.ok_or(SkillsError::NoMarkdown)?;
         lock::alone(&directory, LOCK, &self.clock, || {
+            check_skill_directory(library, name, &directory)?;
             if recovery::recover(&directory, &Directory::sync)? == Recovery::Blocked {
                 return Err(SkillsError::RecoveryConflict);
             }
@@ -447,16 +445,31 @@ impl Snapshot {
 }
 
 /// The directory of a Skill, as long as no link leads out of the library.
-fn skill_directory(library: &str, name: &SkillName) -> Option<Directory> {
-    let library = path::canonical(library).ok()?;
-    let skills = path::canonical(&path::join(&library, &[SKILLS])).ok()?;
-    let skill = path::canonical(&path::join(&skills, &[name.as_str()])).ok()?;
-    if !path::is_same_or_below(&library, &skills) || !path::is_same_or_below(&skills, &skill) {
-        return None;
+fn skill_directory(library: &str, name: &SkillName) -> io::Result<Option<Directory>> {
+    let open = || {
+        let library = path::canonical(library)?;
+        let skills = path::canonical(&path::join(&library, &[SKILLS]))?;
+        let skill = path::canonical(&path::join(&skills, &[name.as_str()]))?;
+        if !path::is_same_or_below(&library, &skills) || !path::is_same_or_below(&skills, &skill) {
+            return Ok(None);
+        }
+        // A link that is there by now is not followed.
+        let below = skill.strip_prefix(&library).ok_or(io::ErrorKind::InvalidInput)?;
+        Directory::at(&library)?.through(below).map(Some)
+    };
+    match open() {
+        Err(error) if DirectoryChanged::explains(&error) => Ok(None),
+        result => result,
     }
-    // A link that is there by now is not followed.
-    let below = skill.strip_prefix(&library)?;
-    Directory::at(&library).and_then(|library| library.through(below)).ok()
+}
+
+/// The directory may have moved while we waited for its lock.
+fn check_skill_directory(library: &str, name: &SkillName, directory: &Directory) -> Result<(), SkillsError> {
+    let current = skill_directory(library, name)?.ok_or(SkillsError::SkillChanged)?;
+    if current.identity()? != directory.identity()? || current.path != directory.path {
+        return Err(SkillsError::SkillChanged);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -505,30 +518,69 @@ mod tests {
     }
 
     #[test]
-    fn the_skill_moved_while_the_editor_was_taking_the_lock() {
+    fn a_skill_that_moves_while_taking_the_lock_is_neither_read_nor_written() {
+        for writing in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().canonicalize().unwrap();
+            let skill = root.join("skills/one");
+            let moved = root.join("moved");
+            fs::create_dir_all(&skill).unwrap();
+            fs::write(skill.join(MARKDOWN), "before").unwrap();
+            let settings = json!({"sourceRepoPath": root, "targets": {}});
+            let settings = Settings::new(serde_json::from_value(settings).unwrap()).unwrap();
+            let library = Library::new(settings, root.to_str().unwrap(), Clock::from_environment().unwrap()).unwrap();
+            let (source, old) = (skill.clone(), moved.clone());
+            let swap = move |_| {
+                if source.join(LOCK).exists() {
+                    fs::rename(&source, &old)?;
+                    fs::create_dir(&source)?;
+                    fs::write(source.join(MARKDOWN), "replacement")?;
+                }
+                Ok(())
+            };
+            let result = crate::directory::moment::before_each(swap, || {
+                let name = SkillName::parse("one").unwrap();
+                if writing {
+                    library
+                        .write_markdown(&name, &Digest::of(b"before"), "after")
+                        .map(|_| ())
+                } else {
+                    library.markdown(&name).map(|_| ())
+                }
+            });
+            assert!(matches!(result, Err(SkillsError::SkillChanged)));
+            assert_eq!(fs::read_to_string(skill.join(MARKDOWN)).unwrap(), "replacement");
+            assert_eq!(fs::read_to_string(moved.join(MARKDOWN)).unwrap(), "before");
+        }
+    }
+
+    #[test]
+    fn a_failed_reopen_after_waiting_keeps_the_system_error() {
+        use rustix::io::Errno;
         let home = tempfile::tempdir().unwrap();
         let root = home.path().canonicalize().unwrap();
         let skill = root.join("skills/one");
-        let moved = root.join("moved");
         fs::create_dir_all(&skill).unwrap();
         fs::write(skill.join(MARKDOWN), "before").unwrap();
         let settings = json!({"sourceRepoPath": root, "targets": {}});
         let settings = Settings::new(serde_json::from_value(settings).unwrap()).unwrap();
         let library = Library::new(settings, root.to_str().unwrap(), Clock::from_environment().unwrap()).unwrap();
-        let (source, old) = (skill.clone(), moved.clone());
-        let swap = move |_| {
-            if source.join(LOCK).exists() {
-                fs::rename(&source, &old)?;
-                fs::create_dir(&source)?;
-                fs::write(source.join(MARKDOWN), "replacement")?;
-            }
-            Ok(())
-        };
-        let result = crate::directory::moment::before_each(swap, || {
-            library.write_markdown(&SkillName::parse("one").unwrap(), &Digest::of(b"before"), "after")
-        });
-        assert!(matches!(result, Err(SkillsError::SkillChanged)));
-        assert_eq!(fs::read_to_string(skill.join(MARKDOWN)).unwrap(), "replacement");
-        assert_eq!(fs::read_to_string(moved.join(MARKDOWN)).unwrap(), "before");
+        for error in [Errno::MFILE, Errno::ACCESS, Errno::IO] {
+            let lock = skill.join(LOCK);
+            let fail = move |call: &str, _: &str| {
+                if call == "open" && lock.exists() {
+                    Err(error)
+                } else {
+                    Ok(())
+                }
+            };
+            let result = crate::directory::moment::intercept(fail, || {
+                library.write_markdown(&SkillName::parse("one").unwrap(), &Digest::of(b"before"), "after")
+            });
+            assert!(
+                matches!(result, Err(SkillsError::Io(cause)) if cause.raw_os_error() == Some(error.raw_os_error()))
+            );
+            assert_eq!(fs::read_to_string(skill.join(MARKDOWN)).unwrap(), "before");
+        }
     }
 }

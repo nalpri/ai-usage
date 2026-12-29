@@ -409,16 +409,35 @@ mod tests {
         for change in 0.. {
             let library = Library::with(OLD);
             let path = library.file();
+            let published = std::rc::Rc::new(std::cell::Cell::new(false));
+            let changed = published.clone();
             let replace = move || {
+                changed.set(fs::read_to_string(&path).unwrap() != OLD);
                 let other = path.with_extension("other");
                 fs::write(&other, "theirs").unwrap();
                 fs::rename(other, path).unwrap();
             };
             let clock = Clock::from_environment().unwrap();
             let save = || set_enabled(library.path().to_str().unwrap(), &clock, &name("one"), false);
-            let (_, acted) = moment::meanwhile(change, replace, save);
+            let (result, acted) = moment::meanwhile(change, replace, save);
             if !acted {
+                result.unwrap();
+                assert!(!library.load().0.is_enabled(&name("one")));
                 break;
+            }
+            if published.get() {
+                result.unwrap();
+            } else if change < 3 {
+                // Creating, signing and syncing the lock precede the first read.
+                assert!(
+                    matches!(result, Err(SkillsError::CannotUpdate)),
+                    "at {change}: {result:?}"
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(SkillsError::StateChanged)),
+                    "at {change}: {result:?}"
+                );
             }
             assert_eq!(fs::read_to_string(library.file()).unwrap(), "theirs", "change {change}");
         }

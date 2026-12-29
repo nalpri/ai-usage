@@ -22,7 +22,7 @@ pub(crate) const SKILLS: &str = "skills";
 /// Whatever is in the directory counts, a Skill or not.
 const MOST_SKILLS: usize = 500;
 /// Directories count too.
-const MOST_FILES: usize = 200;
+pub(crate) const MOST_FILES: usize = 200;
 const MOST_TEXT_BYTES: usize = 200_000;
 const DEEPEST: usize = 64;
 /// What tools leave there, and nobody reads with the Skill.
