@@ -101,7 +101,8 @@ impl Server {
 
 struct Conversation<'a> {
     /// The lines that the client did not read yet. A task of its own writes them, so a client that is slow to read them is
-    /// heard all the same, above all when it cancels something. It is told everything that it asked for, however much that is.
+    /// heard all the same, above all when it cancels something. While it stays, it is told everything that it asked for,
+    /// however much that is.
     answers: UnboundedSender<Vec<u8>>,
     /// What the client called itself when it introduced itself, as [`name_of`] keeps it.
     client: Option<String>,
@@ -408,6 +409,7 @@ pub(crate) mod tests {
             asked.write_all(question.as_bytes()).await.unwrap();
             assert_eq!(told.next_line().await.unwrap(), Some(answer));
             asked.shutdown().await.unwrap();
+            assert_eq!(told.next_line().await.unwrap(), None);
         };
         let conversation = async { tokio::join!(server.serve(input, output), asking) };
         timeout(Duration::from_secs(60), conversation).await.unwrap();
