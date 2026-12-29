@@ -277,6 +277,17 @@ bun crates/ai-usage-store-writer/tests/typescript/pull-request-tasks.js golden
 cargo test --package ai-usage-store-writer --test pull_request_tasks -- --include-ignored
 ```
 
+And after a change to `jira-issue-source.ts` or `jira-sync.ts` of `usage-engine-runtime`, or to `work-fact-store.ts`,
+`work-thread-waits.ts` or `work-thread-jira-intake.ts`, which say which tickets a run looks at, what is left for the next
+one, and which tasks go on. The cases are what the TypeScript source does, and both the store and the source of the Rust
+engine are held against them:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/jira-issues.js golden
+cargo test --package ai-usage-store-writer --test jira_issues -- --include-ignored
+cargo test --package ai-usage-engine --bin ai-usage-engine jira_issues -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
@@ -436,6 +447,14 @@ bun crates/ai-usage-work/tests/golden/make-delegation-routes.js
 cargo test -p ai-usage-work --test delegation_rules --test delegation_routes -- --include-ignored
 ```
 
+What `acli` answers about tickets is read as `packages/local-collectors/src/jira-issues.ts` and
+`jira-issue-discovery.ts` read it:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-jira-issue-answers.js
+cargo test -p ai-usage-sources --lib jira_issues -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
@@ -465,9 +484,6 @@ interruption points and the seams of the
 `ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
 and `backup`. A command of a part that is not ported fails, with
 `usage-engine commandFailure=<command> reason=not-ported` on standard error.
-So does the collection of a report on a machine with a history that the engine does
-not collect yet. Its source is `unsupported` then, and `not-detected` where there is
-nothing to collect.
 
 Why any other command, publication or run of a source failed is in the
 [log of events](architecture.md#reading-the-logs), as with the TypeScript engine.

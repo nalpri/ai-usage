@@ -1,5 +1,5 @@
-//! The sources of the catalogue, one module for each kind that this engine collects. A source finds out whether its input is there, reads it
-//! and stores what it read. When it runs is up to the [schedule](crate::schedule).
+//! The sources of the catalogue, one module for each kind. A source finds out whether its input is there, reads it and
+//! stores what it read. When it runs is up to the [schedule](crate::schedule).
 //!
 //! To add one: write its module, then name it in [`source`].
 
@@ -14,7 +14,7 @@ mod desktop_targets;
 mod executor_capabilities;
 #[cfg(test)]
 mod fixture;
-mod not_ported;
+mod jira_issues;
 mod opencode_sessions;
 mod pull_requests;
 mod recorded_skills;
@@ -30,7 +30,7 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::error::ConfigError;
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::harness_paths::HarnessPaths;
-use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
+use ai_usage_control::source_control::{Availability, LastOutcome, Progress, Reason, ReasonCode, Warning};
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::{Cause, Within};
 use ai_usage_sources::input::HistoryError;
@@ -51,7 +51,7 @@ use cursor_sessions::CursorSessions;
 use desktop_sessions::DesktopSessions;
 use desktop_targets::LookedAt;
 use executor_capabilities::ExecutorCapabilities;
-use not_ported::NotPorted;
+use jira_issues::JiraIssues;
 use opencode_sessions::OpencodeSessions;
 use pull_requests::PullRequests;
 use rtk_savings::RtkSource;
@@ -77,22 +77,21 @@ pub(crate) fn all(host: &Arc<Host>) -> Vec<Arc<dyn Source>> {
 }
 
 fn source(id: SourceId, host: Arc<Host>, looked_at: LookedAt) -> Arc<dyn Source> {
-    let look: fn(&Host) -> Detection = match id {
-        SourceId::ClaudeSessions => return Arc::new(ClaudeSessions::new(host)),
-        SourceId::CodexSessions => return Arc::new(CodexSessions::new(host)),
-        SourceId::OpencodeSessions => return Arc::new(OpencodeSessions::new(host)),
-        SourceId::CursorSessions => return Arc::new(CursorSessions::new(host)),
-        SourceId::ClaudeDesktopSessions => return Arc::new(DesktopSessions::new(host, looked_at)),
-        SourceId::CodexUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
-        SourceId::ClaudeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
-        SourceId::OpencodeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::OpenCode, host)),
-        SourceId::ExecutorsCapabilities => return Arc::new(ExecutorCapabilities::new(host)),
-        SourceId::RtkSavings => return Arc::new(RtkSource::new(host)),
-        SourceId::CheckoutsStatus => return Arc::new(Checkouts::new(host, looked_at)),
-        SourceId::GithubPullRequests => return Arc::new(PullRequests::new(host, looked_at)),
-        SourceId::JiraIssues => not_ported::jira_issues,
-    };
-    Arc::new(NotPorted::new(id, host, look))
+    match id {
+        SourceId::ClaudeSessions => Arc::new(ClaudeSessions::new(host)),
+        SourceId::CodexSessions => Arc::new(CodexSessions::new(host)),
+        SourceId::OpencodeSessions => Arc::new(OpencodeSessions::new(host)),
+        SourceId::CursorSessions => Arc::new(CursorSessions::new(host)),
+        SourceId::ClaudeDesktopSessions => Arc::new(DesktopSessions::new(host, looked_at)),
+        SourceId::CodexUsageLimits => Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
+        SourceId::ClaudeUsageLimits => Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
+        SourceId::OpencodeUsageLimits => Arc::new(UsageLimits::new(LiveQuota::OpenCode, host)),
+        SourceId::ExecutorsCapabilities => Arc::new(ExecutorCapabilities::new(host)),
+        SourceId::RtkSavings => Arc::new(RtkSource::new(host)),
+        SourceId::CheckoutsStatus => Arc::new(Checkouts::new(host, looked_at)),
+        SourceId::GithubPullRequests => Arc::new(PullRequests::new(host, looked_at)),
+        SourceId::JiraIssues => Arc::new(JiraIssues::new(host, looked_at)),
+    }
 }
 
 impl Host {
@@ -230,8 +229,25 @@ pub(crate) struct RunReport {
     pub(crate) has_stored: bool,
     /// What was asked did not answer. It is asked less often while that lasts.
     pub(crate) has_to_back_off: bool,
+    /// It left something that nobody has tried yet, and nothing keeps the next run from it.
+    pub(crate) continues_soon: bool,
+    /// Its input went away while it ran, and why there is nothing to collect. What it found until then is told all the same.
+    pub(crate) unavailable: Option<(ReasonCode, &'static str)>,
     /// The sources that have something to look at now which they did not know of.
     pub(crate) wakes: Vec<SourceId>,
+}
+
+impl RunReport {
+    /// What the run came to, in a word.
+    pub(crate) fn outcome(&self) -> LastOutcome {
+        if self.unavailable.is_some() {
+            LastOutcome::Skipped
+        } else if self.warnings.is_empty() {
+            LastOutcome::Success
+        } else {
+            LastOutcome::Warning
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -300,13 +316,30 @@ impl Detection {
             Availability::NotDetected => (ReasonCode::InputMissing, Some("No supported local input was found.")),
             Availability::Unsupported => (
                 ReasonCode::UnsupportedPlatform,
-                Some("This engine does not collect this source yet."),
+                Some("This source is not supported on the current platform."),
             ),
             Availability::Misconfigured => (ReasonCode::Misconfigured, Some("The source configuration is invalid.")),
         };
         Reason {
             code,
             message: message.map(str::to_owned),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::Fixture;
+    use super::*;
+
+    #[tokio::test]
+    async fn every_source_of_the_catalogue_is_told_once_and_in_its_order() {
+        let machine = Fixture::new().await;
+        let sources = all(&machine.host);
+        let ids: Vec<SourceId> = sources.iter().map(|source| source.id()).collect();
+        assert_eq!(ids, SourceId::ALL);
+        for source in sources {
+            assert!(!source.detect().is_detected(), "{}", source.id());
         }
     }
 }

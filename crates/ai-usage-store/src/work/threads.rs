@@ -476,19 +476,49 @@ pub fn links(snapshot: &StoreSnapshot, ids: &[&str]) -> Result<Vec<ThreadLink>, 
     })
 }
 
-/// The keys of the pull requests that the tasks in progress of this machine are linked to, each once in lower case, the
-/// latest link first and at most this many, and whether there are more. A task that is combined into another one counts as
-/// that one.
-///
-/// One that the last look found merged is left out, once everything that happened to it is known: nothing changes there any
-/// more. It stays while a task still waits for its review from before the merge.
-pub fn open_pull_request_keys(
+/// What the tasks in progress are linked to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenLinks {
+    /// The issues of the site that `acli` is signed in to.
+    JiraIssues,
+    PullRequests,
+    /// Without those that the last look found merged, once everything that happened to them is known: nothing changes there
+    /// any more. One stays while a task still waits for its review from before the merge.
+    PullRequestsToRead,
+}
+
+/// The keys of what the tasks in progress of this machine are linked to, each once, the latest link first and at most this
+/// many, and whether there are more. Those of pull requests are in lower case. A task that is combined into another one
+/// counts as that one.
+pub fn open_link_keys(
     store: &Connection,
     machine_id: &str,
+    links: OpenLinks,
     most: usize,
 ) -> Result<(Vec<String>, bool), StoreFailure> {
     let zone = time_zone::of_host();
-    let mut statement = store.prepare(
+    let is_pull_request = links != OpenLinks::JiraIssues;
+    let key = if is_pull_request {
+        "lower(link.link_key)"
+    } else {
+        "link.link_key"
+    };
+    let which = match links {
+        OpenLinks::JiraIssues => "link.kind = 'jira-issue' AND instr(link.link_key, 'jira:default/') = 1",
+        OpenLinks::PullRequests => "link.kind = 'pull-request'",
+        OpenLinks::PullRequestsToRead => {
+            "link.kind = 'pull-request' AND NOT EXISTS (
+               SELECT 1 FROM latest WHERE latest.link_key = lower(link.link_key)
+                 AND latest.rank = 1 AND latest.outcome = 'observed' AND latest.state = 'MERGED'
+                 AND latest.history IS NOT NULL
+                 AND NOT coalesce(thread.follow_state = 'waiting'
+                   AND json_extract(thread.waiting_on_json, '$.kind') = 'pull-request-review'
+                   AND lower(json_extract(thread.waiting_on_json, '$.linkKey')) = lower(link.link_key)
+                   AND latest.merged_at > json_extract(thread.waiting_on_json, '$.since'), 0)
+             )"
+        }
+    };
+    let mut statement = store.prepare(&format!(
         "WITH latest AS MATERIALIZED (
            SELECT lower(host) || '/' || lower(repository) || '#' || number AS link_key, outcome, state, merged_at,
              history, ROW_NUMBER() OVER (
@@ -497,24 +527,15 @@ pub fn open_pull_request_keys(
          )
          SELECT * FROM (
            SELECT link.*, ROW_NUMBER() OVER (
-             PARTITION BY lower(link_key) ORDER BY link.created_at DESC, link.link_id) AS rank
+             PARTITION BY {key} ORDER BY link.created_at DESC, link.link_id) AS rank
            FROM work_thread_links link
            LEFT JOIN work_thread_combinations combination
              ON combination.member_thread_id = link.thread_id AND combination.separated_at IS NULL
            JOIN work_threads thread ON thread.thread_id = COALESCE(combination.kept_thread_id, link.thread_id)
            WHERE thread.machine_id = ?1 AND thread.follow_state != 'done'
-             AND link.kind = 'pull-request' AND link.detached_at IS NULL
-             AND NOT EXISTS (
-               SELECT 1 FROM latest WHERE latest.link_key = lower(link.link_key)
-                 AND latest.rank = 1 AND latest.outcome = 'observed' AND latest.state = 'MERGED'
-                 AND latest.history IS NOT NULL
-                 AND NOT coalesce(thread.follow_state = 'waiting'
-                   AND json_extract(thread.waiting_on_json, '$.kind') = 'pull-request-review'
-                   AND lower(json_extract(thread.waiting_on_json, '$.linkKey')) = lower(link.link_key)
-                   AND latest.merged_at > json_extract(thread.waiting_on_json, '$.since'), 0)
-             )
-         ) WHERE rank = 1 ORDER BY created_at DESC, link_id LIMIT ?2",
-    )?;
+             AND link.detached_at IS NULL AND {which}
+         ) WHERE rank = 1 ORDER BY created_at DESC, link_id LIMIT ?2"
+    ))?;
     let mut rows = statement.query(params![machine_id, most + 1])?;
     let mut keys = Vec::new();
     while let Some(row) = rows.next()? {

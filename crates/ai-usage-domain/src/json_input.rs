@@ -15,7 +15,8 @@
 //! - JSON written again from a cut text, and a digest over it: `JSON.stringify` spells the half that is left, `\ud800`,
 //!   and here it is U+FFFD. What one application stored is new to the other, once.
 //! - Two members whose names differ only in the half that is left are one here, with the value of the last.
-//! - A value nested deeper than 127 levels is refused, but by [`members`]. A number out of range counts as one level.
+//! - A value nested deeper than 127 levels is refused, but by [`members`] and [`down_to`]. A number out of range counts as
+//!   one level.
 //! - A whole number written `1.0` or `1e3` is no integer to a derived type. Read a double where that may come.
 
 use std::borrow::Cow;
@@ -57,10 +58,24 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
 /// They are read down to the `levels` that are asked for: a list or an object below them is empty. What is left out may be
 /// nested as deep as it likes, and takes no memory.
 pub fn members(text: &str, names: &[&str], levels: usize) -> Result<Value, serde_json::Error> {
+    read_part(text, |json| json.deserialize_map(Members { names, levels }))
+}
+
+/// Reads any value, and like [`members`] only down to the `levels` that are asked for.
+pub fn down_to(text: &str, levels: usize) -> Result<Value, serde_json::Error> {
+    read_part(text, |json| Down(levels).deserialize(json))
+}
+
+type Json<'text> = serde_json::Deserializer<serde_json::de::StrRead<'text>>;
+
+fn read_part(
+    text: &str,
+    read: impl Fn(&mut Json<'_>) -> Result<Value, serde_json::Error>,
+) -> Result<Value, serde_json::Error> {
     let read = |text: &str| {
         let mut json = serde_json::Deserializer::from_str(text);
-        let object = json.deserialize_map(Members { names, levels })?;
-        json.end().map(|()| object)
+        let value = read(&mut json)?;
+        json.end().map(|()| value)
     };
     read(text).or_else(|refused| match replaced(text, &|_| "\u{fffd}".to_owned()) {
         Some(replaced) => read(&replaced).map_err(|error| without_position(&error)),
@@ -480,7 +495,7 @@ mod tests {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use super::{ExactJson, Halves, from_str, in_order, infinity_of, is_out_of_range, members};
+    use super::{ExactJson, Halves, down_to, from_str, in_order, infinity_of, is_out_of_range, members};
 
     #[test]
     fn a_text_that_was_written_with_the_replacement_character_has_no_half() {
@@ -653,6 +668,28 @@ mod tests {
             let error = from_str::<Value>(text).unwrap_err();
             assert_eq!(error.to_string(), "key must be a string", "{text}");
             assert_eq!((error.line(), error.column()), (0, 0));
+        }
+    }
+
+    #[test]
+    fn any_value_is_read_down_to_the_levels_that_are_asked_for() {
+        let deep = format!("{}{}", "[".repeat(5_000), "]".repeat(5_000));
+        for (text, levels, expected) in [
+            (format!(r#"[{{"a":1,"b":{deep}}}]"#), 2, json!([{ "a": 1, "b": [] }])),
+            (
+                format!(r#" {{"a":[{deep},"cut \ud83d"]}} "#),
+                2,
+                json!({ "a": [[], "cut \u{fffd}"] }),
+            ),
+            (deep.clone(), 1, json!([[]])),
+            (deep, 0, json!([])),
+            ("1".to_owned(), 0, json!(1)),
+        ] {
+            assert_eq!(down_to(&text, levels).unwrap(), expected, "{levels}");
+        }
+        assert!(is_out_of_range(&down_to("[1e999]", 2).unwrap()[0]));
+        for text in ["", "[1,]", "[] []", r#"["\ud800",]"#] {
+            assert!(down_to(text, 1).is_err(), "{text}");
         }
     }
 

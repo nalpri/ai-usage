@@ -1,0 +1,40 @@
+#!/bin/sh
+# Stands for `acli`. It answers with the file that is named after what it is asked for, beside the link that it was started
+# by: `KEY-1` for an issue, `assigned` for those that the login has, `changed` for those that changed, or `changed.KEY-1`
+# when that is the first one of the question. Without such a file a search finds nothing. The exit code is in `KEY-1.code`,
+# and while there is a `KEY-1.stays` it does not end. It writes down every call, with the question about changes, and which
+# processes stay.
+
+root=${0%/*}
+question=
+first=
+case "$2 $3" in
+  'workitem view') name=$4 ;;
+  'workitem search')
+    case "$5" in
+      'key IN '*)
+        name=changed question=" $5"
+        first=${5#*\(}
+        first=${first%%[,)]*}
+        ;;
+      *) name=assigned ;;
+    esac
+    ;;
+  *) name=$3 ;;
+esac
+# Several are started at once, so each line is written whole.
+printf '%s\n' "$name$question" >> "$root/asked"
+if [ -e "$root/$name.stays" ]; then
+  printf '%s\n' $$ >> "$root/staying"
+  # The path of the tests leads to nothing else.
+  while [ -e "$root/$name.stays" ]; do /bin/sleep 0.01; done
+fi
+if [ -e "$root/$name.$first" ]; then name=$name.$first; fi
+if [ -e "$root/$name" ]; then
+  while read -r line; do printf '%s\n' "$line"; done < "$root/$name"
+elif [ "$3" = search ]; then
+  echo '[]'
+fi
+[ -e "$root/$name.code" ] || exit 0
+read -r code < "$root/$name.code"
+exit "$code"

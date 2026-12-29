@@ -31,6 +31,8 @@ const TABLES = [
   'served_report_rows',
   'claude_desktop_sessions',
   'pull_request_observations',
+  'jira_issue_observations',
+  'jira_sync_state',
   'work_threads',
   'work_thread_links',
   'work_thread_events',
@@ -40,6 +42,7 @@ const TABLES = [
   'work_session_branches',
   'work_session_branch_builds',
   'work_branch_reconciliation',
+  'work_jira_intake',
 ];
 
 const DIGEST = /^(.{8})(.{4})(.{4})(.{4})(.{12}).*/;
@@ -362,6 +365,9 @@ export const answerOf = async (effect) => {
   try {
     return await runPromise(effect);
   } catch (error) {
+    if (error.reason === undefined) {
+      throw error;
+    }
     return { failure: error.reason, operation: error.operation };
   }
 };
