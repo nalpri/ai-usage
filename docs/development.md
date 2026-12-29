@@ -277,6 +277,14 @@ bun crates/ai-usage-store-writer/tests/typescript/pull-request-tasks.js golden
 cargo test --package ai-usage-store-writer --test pull_request_tasks -- --include-ignored
 ```
 
+After a change to review attempts, reservations, delegation jobs or their tallies, refresh the fixed trace and
+run the seeded comparison and the cross-process race with Bun. Set `SEED` to replay a particular run.
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/reviews.js golden
+cargo test --package ai-usage-store-writer --test reviews -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
@@ -425,6 +433,22 @@ cargo test -p ai-usage-sources --lib pull_requests -- --include-ignored
 cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
 ```
 
+The settings, the rules, the routes, the prompt and the result of a delegation come from `delegation-policy.ts`,
+`delegation-request.ts`, `work-routing.ts`, `delegation-qualification.ts` and `delegation-result.ts` in
+`packages/report-core/src`, and what a reading of the limits may say from `provider-status.ts` there. `SEED` chooses other
+questions. The routes generator also writes `delegation-launches.json` with the decisions TypeScript makes
+after reading back the cited qualification. The stored qualification cases start from the first qualification in
+`delegation-routes.json`.
+Regenerate the views after the routes. The generator asks `delegation-job.ts` for the JSON of each view and
+summary and prints the cuts reached. The evidence counter stays at zero because that step runs only after every finding is gone.
+
+```sh
+bun crates/ai-usage-work/tests/golden/make-delegation-rules.js
+bun crates/ai-usage-work/tests/golden/make-delegation-routes.js
+bun crates/ai-usage-work/tests/golden/make-delegation-views.js
+cargo test -p ai-usage-work --test delegation_rules --test delegation_routes -- --include-ignored
+```
+
 The Skills, their targets and their projects (`packages/skills/src`) are read from random trees. `make.js <trees> <seed>`
 chooses other ones. The ignored tests kill an edit of a `SKILL.md` at each of its steps and have the TypeScript application
 read what is left. They also let both applications wait for the lock of each other:
@@ -432,6 +456,15 @@ read what is left. They also let both applications wait for the lock of each oth
 ```sh
 bun crates/ai-usage-skills/tests/golden/make.js
 cargo test -p ai-usage-skills -- --include-ignored
+```
+
+What needs the attention of the operator, and what is known of the work in a directory, are read from stores that the
+TypeScript application wrote, and compared byte for byte with `packages/report-data/src/work-attention-read.ts` and
+`work-context-read.ts`. `SEED` chooses other stores:
+
+```sh
+bun crates/ai-usage-work/tests/golden/make-attention.js
+cargo test -p ai-usage-work --test attention -- --include-ignored
 ```
 
 And the sentences that the state of a source says of a warning, from
