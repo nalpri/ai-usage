@@ -171,6 +171,7 @@ fn locked<T>(
     check()?;
     lock::alone(&tracker, LOCK, clock, || {
         let current = Directory::at(&path::canonical(library)?)?.below(DIRECTORY)?;
+        // A new tracker at the same path has a different lock.
         if current.identity()? != tracker.identity()? {
             return Err(SkillsError::TrackerChanged);
         }
@@ -194,12 +195,15 @@ fn current(contents: &Contents) -> Option<SourceState> {
 pub(crate) fn set_enabled(library: &str, clock: &Clock, name: &SkillName, enabled: bool) -> Result<(), SkillsError> {
     locked(library, clock, |tracker| {
         let contents = tracker.read(FILE, MOST_BYTES);
+        if matches!(contents, Contents::Longer(_)) {
+            return Err(SkillsError::StateTooLarge);
+        }
         let mut state = current(&contents).ok_or(SkillsError::CannotUpdate)?;
         state.skill_enabled_by_name.insert(name.clone(), enabled);
         let mut text = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
         text.push(b'\n');
         if text.len() > MOST_BYTES {
-            return Err(SkillsError::CannotUpdate);
+            return Err(SkillsError::StateTooLarge);
         }
         let (mode, previous) = if let Contents::Whole { bytes, identity } = &contents {
             (
@@ -210,7 +214,8 @@ pub(crate) fn set_enabled(library: &str, clock: &Clock, name: &SkillName, enable
             (Mode::RUSR | Mode::WUSR, None)
         };
         let temporary = format!(".{FILE}.{}.tmp", uuid::Uuid::new_v4());
-        write::publish(tracker, FILE, &temporary, &text, mode, previous)?.ok_or(SkillsError::CannotUpdate)?;
+        write::publish(tracker, FILE, &temporary, &text, mode, previous)?.ok_or(SkillsError::StateChanged)?;
+        tracker.sync()?;
         Ok(())
     })
 }
@@ -449,7 +454,53 @@ mod tests {
         assert!(library.load().1.is_empty());
         let clock = Clock::from_environment().unwrap();
         let result = set_enabled(library.path().to_str().unwrap(), &clock, &name("one"), false);
-        assert!(matches!(result, Err(SkillsError::CannotUpdate)));
+        assert!(matches!(result, Err(SkillsError::StateTooLarge)));
         assert_eq!(fs::read_to_string(library.file()).unwrap(), text);
+    }
+
+    #[test]
+    fn updating_requires_the_same_tracker_and_a_readable_version_one_file() {
+        let clock = Clock::from_environment().unwrap();
+        let change = |library: &Library| set_enabled(library.path().to_str().unwrap(), &clock, &name("one"), false);
+        for text in ["", "{", r#"{"version":2,"skillEnabledByName":{}}"#] {
+            let library = Library::with(text);
+            assert!(matches!(change(&library), Err(SkillsError::CannotUpdate)));
+            assert_eq!(fs::read_to_string(library.file()).unwrap(), text);
+        }
+        use std::os::unix::fs::PermissionsExt as _;
+        let library = Library::with(r#"{"version":1,"skillEnabledByName":{}}"#);
+        fs::set_permissions(library.file(), fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(matches!(change(&library), Err(SkillsError::CannotUpdate)));
+        fs::set_permissions(library.file(), fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            fs::read_to_string(library.file()).unwrap(),
+            r#"{"version":1,"skillEnabledByName":{}}"#
+        );
+
+        let library = Library::with(&"x".repeat(MOST_BYTES + 1));
+        assert!(matches!(change(&library), Err(SkillsError::StateTooLarge)));
+        fs::remove_file(library.file()).unwrap();
+        fs::create_dir(library.file()).unwrap();
+        assert!(matches!(change(&library), Err(SkillsError::NoStateFile)));
+        let library = Library(tempfile::tempdir().unwrap());
+        fs::write(library.path().join(DIRECTORY), "keep").unwrap();
+        assert!(matches!(change(&library), Err(SkillsError::NoTracker)));
+
+        let library = Library::with("original");
+        let tracker = library.path().join(DIRECTORY);
+        let moved = library.path().join("moved");
+        let old = moved.clone();
+        let swap = move |_| {
+            if tracker.join(LOCK).exists() {
+                fs::rename(&tracker, &old)?;
+                fs::create_dir(&tracker)?;
+                fs::write(tracker.join(FILE), "replacement")?;
+            }
+            Ok(())
+        };
+        let result = crate::directory::moment::before_each(swap, || change(&library));
+        assert!(matches!(result, Err(SkillsError::TrackerChanged)));
+        assert_eq!(fs::read_to_string(library.file()).unwrap(), "replacement");
+        assert_eq!(fs::read_to_string(moved.join(FILE)).unwrap(), "original");
     }
 }

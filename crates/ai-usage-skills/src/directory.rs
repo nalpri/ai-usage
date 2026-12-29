@@ -23,6 +23,7 @@ const REACHING: OFlags = OFlags::RDONLY;
 #[derive(Debug)]
 pub(crate) struct Directory {
     handle: OwnedFd,
+    pub(crate) path: String,
 }
 
 impl Directory {
@@ -35,7 +36,10 @@ impl Directory {
         // a link.
         let is_there = path::canonical(canonical)? == canonical;
         if is_there && Identity::of(&rustix::fs::lstat(canonical)?) == opened {
-            Ok(Self { handle })
+            Ok(Self {
+                handle,
+                path: canonical.to_owned(),
+            })
         } else {
             Err(io::Error::other("another directory took its place"))
         }
@@ -57,7 +61,10 @@ impl Directory {
     pub(crate) fn below(&self, name: &str) -> io::Result<Self> {
         let flags = REACHING | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let handle = rustix::fs::openat(&self.handle, name, flags, Mode::empty())?;
-        Ok(Self { handle })
+        Ok(Self {
+            handle,
+            path: path::join(&self.path, &[name]),
+        })
     }
 
     /// Reaches a child without following a link, even when somebody else made it first.
@@ -100,14 +107,19 @@ impl Directory {
         Ok(rustix::fs::fchmod(opened, Mode::RWXU)?)
     }
 
-    pub(crate) fn destination(&self, name: &str) -> io::Result<String> {
+    pub(crate) fn destination(&self, name: &str) -> io::Result<Vec<u8>> {
         let text = rustix::fs::readlinkat(&self.handle, name, Vec::new())?;
-        text.into_string().map_err(io::Error::other)
+        Ok(text.into_bytes())
     }
 
-    pub(crate) fn symlink_if(&self, source: &str, name: &str, check: impl FnOnce() -> bool) -> io::Result<bool> {
+    pub(crate) fn symlink_if(
+        &self,
+        source: &str,
+        name: &str,
+        check: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<bool> {
         before_change()?;
-        if !check() {
+        if !check()? {
             return Ok(false);
         }
         rustix::fs::symlinkat(source, &self.handle, name)?;
@@ -120,16 +132,31 @@ impl Directory {
         from: &str,
         to: &str,
         replace: bool,
-        check: impl FnOnce() -> bool,
+        check: impl FnOnce() -> io::Result<bool>,
     ) -> io::Result<bool> {
         before_change()?;
-        if !check() {
+        if !check()? {
             return Ok(false);
         }
         if replace {
             rustix::fs::renameat(&self.handle, from, &self.handle, to)?;
         } else {
-            rustix::fs::renameat_with(&self.handle, from, &self.handle, to, RenameFlags::NOREPLACE)?;
+            let rename = || {
+                #[cfg(test)]
+                moment::at_call("rename", from)?;
+                rustix::fs::renameat_with(&self.handle, from, &self.handle, to, RenameFlags::NOREPLACE)
+            };
+            match rename() {
+                Ok(()) => {}
+                // On these volumes the lock and the last lookup are all that either application has.
+                Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => {
+                    if self.entry(to)?.is_some() {
+                        return Err(Errno::EXIST.into());
+                    }
+                    rustix::fs::renameat(&self.handle, from, &self.handle, to)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         Ok(true)
     }
@@ -151,6 +178,18 @@ impl Directory {
         Ok(rustix::fs::openat(&self.handle, name, READING, Mode::empty())?.into())
     }
 
+    pub(crate) fn entries(&self) -> io::Result<rustix::fs::Dir> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let readable = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
+        Ok(rustix::fs::Dir::new(readable)?)
+    }
+
+    /// Only for a fixed-size correction to a journal we just published.
+    pub(crate) fn writable(&self, name: &str) -> io::Result<File> {
+        let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        Ok(rustix::fs::openat(&self.handle, name, flags, Mode::empty())?.into())
+    }
+
     /// Makes a file that nobody else can read, where there is nothing.
     pub(crate) fn create(&self, name: &str) -> io::Result<File> {
         before_change()?;
@@ -164,6 +203,8 @@ impl Directory {
         if !check() {
             return Ok(false);
         }
+        #[cfg(test)]
+        moment::at_call("link", name)?;
         match rustix::fs::linkat(&self.handle, name, &self.handle, second, AtFlags::empty()) {
             Ok(()) => Ok(true),
             Err(Errno::EXIST) => Ok(false),
@@ -213,6 +254,28 @@ pub(crate) mod moment {
     use std::cell::{Cell, RefCell};
     use std::io;
     use std::rc::Rc;
+
+    use rustix::io::Errno;
+
+    type Call = Box<dyn FnMut(&str, &str) -> Result<(), Errno>>;
+    thread_local! {
+        static CALL: RefCell<Option<Call>> = const { RefCell::new(None) };
+    }
+
+    /// Intervene after the last check, at the system call itself.
+    pub(crate) fn at_call(call: &str, name: &str) -> Result<(), Errno> {
+        CALL.with_borrow_mut(|hook| hook.as_mut().map_or(Ok(()), |hook| hook(call, name)))
+    }
+
+    pub(crate) fn intercept<T>(
+        hook: impl FnMut(&str, &str) -> Result<(), Errno> + 'static,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        CALL.set(Some(Box::new(hook)));
+        let result = work();
+        CALL.set(None);
+        result
+    }
 
     type Act = Box<dyn FnMut(usize) -> io::Result<()>>;
 
@@ -369,5 +432,26 @@ mod tests {
         assert!(!directory.remove("a", identity).unwrap());
         assert!(root.join("a").exists());
         assert_eq!(directory.create("a").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn a_volume_without_exclusive_rename_still_checks_the_destination() {
+        for error in [Errno::INVAL, Errno::NOTSUP, Errno::NOSYS] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().canonicalize().unwrap();
+            let directory = Directory::at(text(&root)).unwrap();
+            fs::write(root.join("a"), "mine").unwrap();
+            fs::write(root.join("b"), "theirs").unwrap();
+            let rename = |to| {
+                moment::intercept(
+                    move |_, _| Err(error),
+                    || directory.publish_if("a", to, false, || Ok(true)),
+                )
+            };
+            assert_eq!(rename("b").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "theirs");
+            assert!(rename("c").unwrap());
+            assert_eq!(fs::read_to_string(root.join("c")).unwrap(), "mine");
+        }
     }
 }

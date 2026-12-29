@@ -58,6 +58,18 @@ pub enum SkillsError {
     TrackerChanged,
     #[error("source skill state must be readable JSON before it can be updated")]
     CannotUpdate,
+    #[error("source skill state is too large")]
+    StateTooLarge,
+    #[error("source skill state changed before it could be updated")]
+    StateChanged,
+    #[error("skill directory changed while waiting for its mutation lock")]
+    SkillChanged,
+    #[error("{failure}. Could not restore the claimed projection at {path}: {restore}")]
+    RestoreProjection {
+        path: String,
+        failure: Box<Self>,
+        restore: io::Error,
+    },
     #[error("source skill state must be readable JSON before projections can be reconciled")]
     CannotReconcile,
     #[error("skill markdown not found")]
@@ -74,7 +86,7 @@ pub enum SkillsError {
     OutsideProject,
     #[error(transparent)]
     Lock(#[from] LockError),
-    #[error("the Skills cannot be read: {0}")]
+    #[error(transparent)]
     Io(#[from] io::Error),
 }
 
@@ -307,6 +319,10 @@ impl Library {
         };
         let refusal = lock::alone_to_look(&directory, LOCK, &self.clock, |held| {
             held.sync()?;
+            let current = skill_directory(library, name).ok_or(SkillsError::SkillChanged)?;
+            if current.identity()? != directory.identity()? || current.path != directory.path {
+                return Err(SkillsError::SkillChanged);
+            }
             Ok::<_, SkillsError>(recovery::edit(&directory, held.owner, base, content.as_bytes())?)
         })?;
         if let Some(reason) = refusal {
@@ -486,5 +502,33 @@ mod tests {
             assert_eq!(target.join("one").is_symlink(), enabled);
             assert!(!root.join(".config").exists());
         }
+    }
+
+    #[test]
+    fn the_skill_moved_while_the_editor_was_taking_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let skill = root.join("skills/one");
+        let moved = root.join("moved");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join(MARKDOWN), "before").unwrap();
+        let settings = json!({"sourceRepoPath": root, "targets": {}});
+        let settings = Settings::new(serde_json::from_value(settings).unwrap()).unwrap();
+        let library = Library::new(settings, root.to_str().unwrap(), Clock::from_environment().unwrap()).unwrap();
+        let (source, old) = (skill.clone(), moved.clone());
+        let swap = move |_| {
+            if source.join(LOCK).exists() {
+                fs::rename(&source, &old)?;
+                fs::create_dir(&source)?;
+                fs::write(source.join(MARKDOWN), "replacement")?;
+            }
+            Ok(())
+        };
+        let result = crate::directory::moment::before_each(swap, || {
+            library.write_markdown(&SkillName::parse("one").unwrap(), &Digest::of(b"before"), "after")
+        });
+        assert!(matches!(result, Err(SkillsError::SkillChanged)));
+        assert_eq!(fs::read_to_string(skill.join(MARKDOWN)).unwrap(), "replacement");
+        assert_eq!(fs::read_to_string(moved.join(MARKDOWN)).unwrap(), "before");
     }
 }
