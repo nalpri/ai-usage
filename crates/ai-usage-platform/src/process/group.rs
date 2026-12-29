@@ -114,7 +114,7 @@ impl ProcessGroup {
         status.ok()
     }
 
-    fn has_ended(&self) -> bool {
+    pub(super) fn has_ended(&self) -> bool {
         let Some(leader) = self.leader else {
             return true;
         };

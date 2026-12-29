@@ -140,13 +140,19 @@ impl InteractiveProcess {
         self.received.rest()
     }
 
+    /// Whether the program itself ended. What it wrote may still be there to be read.
+    pub fn has_ended(&self) -> bool {
+        self.group.has_ended()
+    }
+
     /// Stops a client that broke the protocol, even while the owner is waiting for a durable record.
     pub fn kill_group(&self) {
         self.group.signal(rustix::process::Signal::KILL);
     }
 
-    /// Prefer a read so that a dead program gives EOF before a refused write. A pipe holds less than
-    /// four full reads. After four reads with a pending question, give the writer the first chance.
+    /// Prefer a read, so that a program that was dead before it is asked gives EOF before a refused write: a pipe holds less
+    /// than four full reads. After four reads with a pending question, give the writer the first chance. A program that
+    /// dies only then may refuse the write first.
     async fn exchange(&mut self) -> Result<bool, ProcessError> {
         let waiting = !self.to_send.is_empty();
         let read = self.output.read(&mut self.chunk);

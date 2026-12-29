@@ -487,10 +487,11 @@ async fn a_continuous_writer_still_receives_a_question() {
     );
     command.environment = Environment::default()
         .with("HOME", home.path())
-        .with("PATH", "/usr/bin:/bin");
+        .with("PATH", std::env::var_os("PATH").unwrap());
     command.directory = Some(home.path().to_owned());
     let exchange = async {
-        let mut process = InteractiveProcess::start(&command, 4 * 1024 * 1024).unwrap();
+        // How much comes before the writer is stopped is up to the machine.
+        let mut process = InteractiveProcess::start(&command, usize::MAX).unwrap();
         assert_eq!(process.next_line().await.unwrap(), Some(b"x".to_vec()));
         process.send("hello");
         while let Some(line) = process.next_line().await.unwrap() {
