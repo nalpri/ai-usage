@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,23 +13,17 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import {
-  ClaudeReviewLaunchError,
-  launchClaudeReview,
-} from '../../../../packages/local-collectors/src/claude-review-launcher';
-import { prepareReviewScope } from '../../../../packages/local-collectors/src/claude-review-scope';
-import { codexAccountFingerprint } from '../../../../packages/local-collectors/src/codex-app-server-client';
-import {
-  CodexReviewLaunchError,
-  launchCodexReview,
-} from '../../../../packages/local-collectors/src/codex-review-launcher';
-import {
-  freezeDelegationScope,
-  readDelegationCheckoutFacts,
-  resolveDelegationCheckout,
-} from '../../../../packages/local-collectors/src/delegation-checkout';
+
+const reference = (name) =>
+  import(join(resolve(import.meta.dir, '../../../..'), 'packages/local-collectors/src', name));
+const { ClaudeReviewLaunchError, launchClaudeReview } = await reference('claude-review-launcher');
+const { prepareReviewScope } = await reference('claude-review-scope');
+const { codexAccountFingerprint } = await reference('codex-app-server-client');
+const { CodexReviewLaunchError, launchCodexReview } = await reference('codex-review-launcher');
+const { freezeDelegationScope, readDelegationCheckoutFacts, resolveDelegationCheckout } =
+  await reference('delegation-checkout');
 
 // Supply loose objects and a v2 index directly. No Git command creates or changes a repository.
 const files = {};
@@ -133,8 +128,7 @@ const withHome = async (mode, use) => {
   }
 };
 
-const start = (client, { checkoutPath, env, executable }, { events = {}, maxOutputBytes } = {}) => {
-  // No limit in time is what ends one of these launches.
+const start = (client, { checkoutPath, env, executable }, { events = {}, maxOutputBytes, requestMs } = {}) => {
   const timeoutMs = 60_000;
   const spec = {
     accountFingerprint: pin,
@@ -147,11 +141,11 @@ const start = (client, { checkoutPath, env, executable }, { events = {}, maxOutp
     timeoutMs,
   };
   return client === 'codex'
-    ? launchCodexReview(spec, events, { env, executable, timeoutMs })
+    ? launchCodexReview(spec, events, { env, executable, timeoutMs: requestMs ?? timeoutMs })
     : launchClaudeReview(spec, events, { env, executable, managedSettingsPaths: [] });
 };
 
-/** What the engine stores: `launchFailureReason` of `review-attempts.ts`, which does not export it. */
+/** Copy of launchFailureReason in review-attempts.ts. Keep the two in sync. */
 const reasonOf = (error) => {
   if (error instanceof CodexReviewLaunchError) {
     return `${error.kind}: ${error.message}`;
@@ -204,24 +198,38 @@ const refusalOf = (client, mode) =>
     throw new Error(`${client} started in the mode ${mode}`);
   });
 
-/** Returns once the client of this home is gone. */
-const ended = async (home) => {
-  const client = Number(readFileSync(join(home, 'leader'), 'utf8'));
-  for (;;) {
-    try {
-      process.kill(client, 0);
-    } catch {
-      return;
+const within = async (ready) => {
+  const end = performance.now() + 60_000;
+  while (!ready()) {
+    if (performance.now() >= end) {
+      throw new Error('The synthetic client did not reach the expected state');
     }
     await Bun.sleep(5);
   }
 };
 
+/** Returns once the client of this home is gone. */
+const ended = (home) => {
+  const client = Number(readFileSync(join(home, 'leader'), 'utf8'));
+  return within(() => {
+    try {
+      process.kill(client, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+};
+
 const ENDED = {
   claude: ['dead', 'error', 'line', 'overflow'],
   codex: [
+    'closed',
     'dead',
     'fail',
+    'init-bad',
+    'init-long',
+    'init-quota',
     'gone',
     'invalid',
     'line',
@@ -230,15 +238,27 @@ const ENDED = {
     'quota',
     'refused',
     'reroute',
+    'stale',
     'stop-lost',
     'tool',
   ],
 };
 const outcomeOf = (client, mode) =>
   withHome(mode, async (place) => {
+    const onInit = async () => {
+      if (mode.startsWith('init-')) {
+        writeFileSync(join(place.home, 'go'), '');
+        const signal = mode === 'init-quota' ? 'refused' : 'failed';
+        // Keep the process alive until after the protocol failure has been observed.
+        await within(() => existsSync(join(place.home, signal)));
+      } else if (mode === 'gone') {
+        await ended(place.home);
+      }
+    };
     const launch = await start(client, place, {
-      events: mode === 'gone' ? { onInit: () => ended(place.home) } : {},
-      maxOutputBytes: ['line', 'overflow'].includes(mode) ? 32 * 1024 : undefined,
+      events: { onInit },
+      requestMs: mode === 'closed' ? 2000 : undefined,
+      maxOutputBytes: ['line', 'overflow', 'init-long'].includes(mode) ? 32 * 1024 : undefined,
     });
     if (mode === 'stop-lost') {
       launch.terminate();

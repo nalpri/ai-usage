@@ -104,19 +104,47 @@ impl Server {
     }
 
     async fn next(&mut self) -> Result<Option<Value>, LaunchError> {
-        self.process
-            .next_line()
+        let Some(line) = self
+            .process
+            .next_line_until_exit()
             .await
             .map_err(|_| LaunchError::AppServer)?
-            .map(|line| self.parse(&line))
-            .transpose()
+        else {
+            return Ok(None);
+        };
+        self.parse(&line).map(Some)
+    }
+
+    fn discard_received(&mut self) -> Result<(), LaunchError> {
+        while let Some(line) = self.process.received_line() {
+            self.parse(&line)?;
+        }
+        Ok(())
+    }
+
+    // Before subscribing to turn notifications we still owe a refusal to every server request.
+    async fn record_init(&mut self, record: impl Future<Output = bool>) -> Result<Option<Terminal>, LaunchError> {
+        tokio::pin!(record);
+        let mut failure = None;
+        loop {
+            tokio::select! {
+                biased;
+                saved = &mut record => return if saved { Ok(failure) } else { Err(LaunchError::RecordFailed) },
+                message = self.next(), if failure.is_none() => match message {
+                    Ok(Some(_)) => {}
+                    Ok(None) => failure = Some(CONTACT_LOST),
+                    Err(_) => {
+                        self.process.kill_group();
+                        failure = Some(START_LOST);
+                    }
+                }
+            }
+        }
     }
 
     async fn ask(&mut self, method: &str, params: Value) -> Result<Value, LaunchError> {
         // Never treat buffered output as an acknowledgement for a question not yet sent.
-        while let Some(line) = self.process.received_line() {
-            self.parse(&line)?;
-        }
+        self.discard_received()?;
         let request = self.send(method, &params);
         loop {
             let mut message = tokio::time::timeout_at(request.deadline, self.next())
@@ -145,7 +173,7 @@ impl Server {
         model: &str,
         clock: &Clock,
         events: &impl Events,
-    ) -> Result<String, LaunchError> {
+    ) -> Result<(String, Option<Terminal>), LaunchError> {
         self.ask(
             "initialize",
             json!({"clientInfo":{"name":"ai-usage","version":"0.1.0"},"capabilities":null}),
@@ -200,12 +228,10 @@ impl Server {
         if !mcp["data"].as_array().is_some_and(Vec::is_empty) || mcp.get("nextCursor") != Some(&Value::Null) {
             return Err(LaunchError::McpActive);
         }
-        // This is the engine's writer, not a request to the client. The launch token still cancels it.
-        if !events.record(Event::Init(id.to_owned())).await {
-            return Err(LaunchError::RecordFailed);
-        }
+        let failure = self.record_init(events.record(Event::Init(id.to_owned()))).await?;
+        // A refusal here takes precedence even if the server failed during the write.
         capacity::check(&quota, model, clock)?;
-        Ok(id.to_owned())
+        Ok((id.to_owned(), failure))
     }
 }
 
@@ -284,7 +310,7 @@ pub(super) async fn start(
     let process = InteractiveProcess::start(&command, limits.output_bytes).map_err(|_| LaunchError::AppServer)?;
     let pid = process.pid().ok_or(LaunchError::AppServer)?;
     let mut server = Server { process, limits, id: 0 };
-    let session = match server.qualify(spec, pin, model, clock, &events).await {
+    let (session, failure) = match server.qualify(spec, pin, model, clock, &events).await {
         Ok(id) => id,
         Err(error) => {
             server.stop().await;
@@ -313,7 +339,13 @@ pub(super) async fn start(
         "model": model,
         "effort": spec.effort,
     });
-    let start = server.send("turn/start", &params);
+    let start = match failure {
+        Some(end) => Err(end),
+        None => server
+            .discard_received()
+            .map_err(|_| START_LOST)
+            .map(|()| server.send("turn/start", &params)),
+    };
     let mut state = State {
         session,
         model: model.to_owned(),
@@ -325,7 +357,10 @@ pub(super) async fn start(
     };
     let task = tokio::spawn(async move {
         let began = Instant::now();
-        let terminal = state.run(&mut server, start, &events).await;
+        let terminal = match start {
+            Ok(request) => state.run(&mut server, request, &events).await,
+            Err(end) => end,
+        };
         let elapsed = milliseconds(began.elapsed());
         let reaped = server.stop().await;
         state.finish(terminal, elapsed, reaped)
@@ -437,12 +472,14 @@ impl State {
         let mut stopping = None;
         let mut interrupt = None;
         let mut sent = false;
+        let mut wait_for_record = false;
         // A slow writer must never block the deadline or prevent a terminal notification from settling.
         let mut recording = FuturesUnordered::new();
         let mut beats = FuturesUnordered::new();
         loop {
             if stopping.is_some()
                 && !sent
+                && !wait_for_record
                 && let Some(id) = &self.turn
             {
                 sent = true;
@@ -450,43 +487,49 @@ impl State {
             }
             let stop_at = stopping.unwrap_or(deadline);
             let pending = interrupt.or_else(|| self.turn.is_none().then_some(start));
-            let message = tokio::select! {
-                biased;
-                () = sleep_until(stop_at), if stopping.is_some() => {
-                    return Terminal::Lost("Codex stop requested without a confirmed interrupted turn; reservation retained");
-                }
-                () = sleep_until(deadline), if !self.timed_out => {
-                    self.timed_out = true;
-                    self.stop.cancel();
-                    continue;
-                }
-                () = self.stop.cancelled(), if stopping.is_none() => {
-                    stopping = Some(Instant::now() + limits.stop_grace);
-                    continue;
-                }
-                () = sleep_until(pending.map_or(deadline, |r| r.deadline)), if pending.is_some() => {
-                    return if sent { STOP_LOST } else { START_LOST };
-                }
-                // Every end is taken and the loop goes round again. A pattern for the refusals alone would leave these branches
-                // off, and the next beat with them, until the client says something.
-                Some(saved) = recording.next(), if !recording.is_empty() => {
-                    if saved {
+            // Dispatch the whole received block before reacting to a rejected turn record.
+            let message = if let Some(line) = server.process.received_line() {
+                server.parse(&line).map(Some)
+            } else {
+                tokio::select! {
+                    biased;
+                    () = sleep_until(stop_at), if stopping.is_some() => {
+                        return Terminal::Lost("Codex stop requested without a confirmed interrupted turn; reservation retained");
+                    }
+                    () = sleep_until(deadline), if !self.timed_out => {
+                        self.timed_out = true;
+                        self.stop.cancel();
                         continue;
                     }
-                    return START_LOST;
-                }
-                Some(saved) = beats.next(), if !beats.is_empty() => {
-                    if saved {
+                    () = self.stop.cancelled(), if stopping.is_none() => {
+                        stopping = Some(Instant::now() + limits.stop_grace);
                         continue;
                     }
-                    self.stop.cancel();
-                    continue;
+                    () = sleep_until(pending.map_or(deadline, |r| r.deadline)), if pending.is_some() => {
+                        return if sent { STOP_LOST } else { START_LOST };
+                    }
+                    // Every end is taken and the loop goes round again. A pattern for the refusals alone would leave these branches
+                    // off, and the next beat with them, until the client says something.
+                    Some(saved) = recording.next(), if !recording.is_empty() => {
+                        wait_for_record = false;
+                        if saved {
+                            continue;
+                        }
+                        return START_LOST;
+                    }
+                    Some(saved) = beats.next(), if !beats.is_empty() => {
+                        if saved {
+                            continue;
+                        }
+                        self.stop.cancel();
+                        continue;
+                    }
+                    _ = heartbeat.tick(), if beats.is_empty() && stopping.is_none() => {
+                        beats.push(events.record(Event::Heartbeat));
+                        continue;
+                    }
+                    message = server.next() => message,
                 }
-                _ = heartbeat.tick(), if beats.is_empty() && stopping.is_none() => {
-                    beats.push(events.record(Event::Heartbeat));
-                    continue;
-                }
-                message = server.next() => message,
             };
             let message = match message {
                 Ok(Some(message)) => message,
@@ -508,6 +551,8 @@ impl State {
                     return Terminal::Lost("Codex turn launch acknowledgement was incomplete; reservation retained");
                 };
                 self.turn = Some(id.to_owned());
+                // Only a stop already requested at acknowledgement waits for onTurn.
+                wait_for_record = stopping.is_some() || self.stop.is_cancelled();
                 recording.push(events.record(Event::Turn(id.to_owned())));
             } else if interrupt.is_some_and(|r| r.matches(&message, &server.process)) {
                 if message.get("error").is_some() {

@@ -41,6 +41,8 @@ struct Observer {
     /// The init is not recorded before somebody opens it.
     door: Option<Arc<Notify>>,
     reject_init: bool,
+    reject_turn: bool,
+    block_turn: bool,
     block_heartbeat: bool,
     refuses_beats: Arc<AtomicBool>,
 }
@@ -52,18 +54,23 @@ impl Events for Observer {
                 if let Some(door) = &self.door {
                     door.notified().await;
                 }
-                return !self.reject_init;
+                !self.reject_init
             }
-            Event::Turn(_) => self.turn.notify_one(),
+            Event::Turn(_) => {
+                self.turn.notify_one();
+                if self.block_turn {
+                    std::future::pending::<()>().await;
+                }
+                !self.reject_turn
+            }
             Event::Heartbeat => {
                 self.heartbeat.notify_one();
                 if self.block_heartbeat {
                     std::future::pending::<()>().await;
                 }
-                return !self.refuses_beats.load(Ordering::Relaxed);
+                !self.refuses_beats.load(Ordering::Relaxed)
             }
         }
-        true
     }
 }
 
@@ -222,6 +229,9 @@ impl Fixture {
         };
         within(launch(&self.spec, harness, &self.env, events, &self.stop)).await
     }
+    async fn during_start<T>(&self, work: impl Future<Output = T>) -> (Result<Launch, LaunchError>, T) {
+        within(async { tokio::join!(Box::pin(self.start(true)), work) }).await
+    }
     async fn run(&self, codex: bool) -> Outcome {
         finish(self.start(codex).await.unwrap()).await
     }
@@ -232,6 +242,12 @@ impl Fixture {
     /// Lets the client go on, where its mode waits for this.
     fn go(&self) {
         fs::write(self.home.join("go"), "").unwrap();
+    }
+    fn drain(&self) -> common::Process {
+        let mut command = common::command(&self.env, false).unwrap();
+        command.program = self.home.join("drain");
+        symlink(format!("{CLIENTS}/drain"), &command.program).unwrap();
+        common::Process::start(&command).unwrap()
     }
     /// The number of a process that the client wrote down.
     async fn pid(&self, name: &str) -> u32 {
@@ -412,7 +428,7 @@ async fn silence_closed_output_and_a_dead_client_settle() {
 
 #[tokio::test]
 async fn codex_lost_contact_cannot_confirm_interruption() {
-    for mode in ["hang", "closed", "dead", "lost"] {
+    for mode in ["hang", "dead", "lost"] {
         let mut f = Fixture::new(mode);
         if mode == "hang" {
             (f.spec.limits.timeout, f.spec.limits.stop_grace) = (SHORT, SHORT);
@@ -424,7 +440,6 @@ async fn codex_lost_contact_cannot_confirm_interruption() {
                 outcome.failure_reason.as_deref(),
                 Some("Codex stop requested without a confirmed interrupted turn; reservation retained")
             ),
-            "closed" => compare_end(true, "dead", &outcome),
             _ => compare_end(true, mode, &outcome),
         }
         assert!(!outcome.codex.unwrap().stop_confirmed);
@@ -444,7 +459,7 @@ async fn a_codex_that_ended_before_the_turn_starts_is_a_lost_contact() {
             dead(f.pid("leader").await).await;
             door.notify_one();
         };
-        let (launch, ()) = tokio::join!(f.start(true), open);
+        let (launch, ()) = f.during_start(open).await;
         compare_end(true, "gone", &finish(launch.unwrap()).await);
     }
 }
@@ -477,7 +492,7 @@ async fn cancellation_during_startup_reaps_the_server() {
         f.stop.cancel();
         pid
     };
-    let (result, pid) = tokio::join!(f.start(true), cancel);
+    let (result, pid) = f.during_start(cancel).await;
     assert!(matches!(result, Err(LaunchError::Cancelled)));
     gone(pid).await;
     assert_eq!(f.asked("turn/start"), 0);
@@ -534,12 +549,15 @@ const INTERRUPTED: &str = "Codex confirmed this turn interrupted; descendant ter
 #[tokio::test]
 async fn claude_shutdown_preserves_init_and_first_stop_reason() {
     let mut f = Fixture::new("hang");
-    f.spec.limits.stop_grace = SHORT;
+    f.spec.limits.stop_grace = LONG * 2;
     let launch = f.start(false).await.unwrap();
     within(f.observer.init.notified()).await;
-    within(f.observer.heartbeat.notified()).await;
+    written(&f.home.join("ready")).await;
     launch.terminate();
-    launch.terminate();
+    settle().await;
+    pass(LONG).await;
+    settle().await;
+    pass(LONG * 2).await;
     let outcome = finish(launch).await;
     assert!(outcome.native_session_id.is_some());
     assert!(outcome.failure_reason.as_deref() == Some("terminated by the engine"));
@@ -850,20 +868,42 @@ async fn dropping_a_launch_leaves_no_client() {
 
 #[tokio::test]
 async fn a_slow_turn_recorder_cannot_prevent_a_stop() {
-    struct Busy;
-    impl Events for Busy {
-        async fn record(&self, event: Event) -> bool {
-            if matches!(event, Event::Turn(_) | Event::Heartbeat) {
-                std::future::pending::<()>().await;
-            }
-            true
-        }
-    }
-
-    let f = Fixture::new("wait");
-    let launch = f.start_with(true, Busy).await.unwrap();
+    let mut f = Fixture::new("wait");
+    f.observer.block_turn = true;
+    let launch = f.start(true).await.unwrap();
+    within(f.observer.turn.notified()).await;
     launch.terminate();
     assert!(finish(launch).await.codex.unwrap().stop_confirmed);
+}
+
+const UNCONFIRMED: &str = "Codex stop requested without a confirmed interrupted turn; reservation retained";
+
+#[tokio::test]
+async fn an_early_stop_waits_for_the_turn_record() {
+    let mut f = Fixture::new("early");
+    f.observer.block_turn = true;
+    f.spec.limits.stop_grace = LONG / 2;
+    let launch = f.start(true).await.unwrap();
+    launch.terminate();
+    settle().await;
+    f.go();
+    within(f.observer.turn.notified()).await;
+    settle().await;
+    pass(LONG / 2).await;
+    let outcome = finish(launch).await;
+    assert_eq!(f.asked("turn/interrupt"), 0);
+    assert_eq!(outcome.kind, Kind::Lost);
+    assert_eq!(outcome.failure_reason.as_deref(), Some(UNCONFIRMED));
+    assert!(!outcome.codex.unwrap().stop_confirmed);
+}
+
+#[tokio::test]
+async fn a_terminal_line_in_the_same_block_wins_over_a_refused_record() {
+    let mut f = Fixture::new("together");
+    f.observer.reject_turn = true;
+    let outcome = f.run(true).await;
+    assert_eq!(outcome.kind, Kind::Finished);
+    assert_eq!(outcome.codex.unwrap().native_turn_id.as_deref(), Some("native-turn"));
 }
 
 /// The beat holds the writer until the client says its init, and the init needs that writer.
@@ -931,7 +971,7 @@ async fn codex_init_can_take_longer_than_a_request() {
         pass(f.spec.limits.request * 2).await;
         door.notify_one();
     };
-    let (launch, ()) = tokio::join!(f.start(true), open);
+    let (launch, ()) = f.during_start(open).await;
     assert_eq!(finish(launch.unwrap()).await.kind, Kind::Finished);
 }
 
@@ -950,7 +990,7 @@ async fn codex_init_must_succeed_and_can_be_cancelled() {
                 f.stop.cancel();
             }
         };
-        let (result, ()) = tokio::join!(f.start(true), watch);
+        let (result, ()) = f.during_start(watch).await;
         let error = result.err().unwrap();
         if cancel {
             assert_eq!(error, LaunchError::Cancelled);
@@ -965,26 +1005,39 @@ async fn codex_init_must_succeed_and_can_be_cancelled() {
 /// The client says that the window ends some seconds later. The init is recorded once that moment passed.
 #[tokio::test]
 async fn codex_checks_capacity_again_after_recording_the_session() {
-    let mut f = Fixture::new("crossed");
-    f.clock = Clock::from_environment().unwrap();
-    let door = f.door();
-    let open = async {
-        f.observer.init.notified().await;
-        let reset: i64 = written(&f.home.join("reset")).await.parse().unwrap();
-        within(async {
-            while f.clock.now().as_second() <= reset {
-                sleep(Duration::from_millis(50)).await;
+    for window in [4, 16, 60] {
+        let mut f = Fixture::new("crossed");
+        f.clock = Clock::from_environment().unwrap();
+        fs::write(f.home.join("window"), window.to_string()).unwrap();
+        let door = f.door();
+        let mut start = pin!(f.start(true));
+        let result = within(async {
+            tokio::select! {
+                biased;
+                () = f.observer.init.notified() => {}
+                result = &mut start => {
+                    assert!(matches!(result, Err(LaunchError::CapacityUnavailable(CapacityReason::UnknownCapacity))));
+                    return None;
+                }
             }
+            let reset: i64 = written(&f.home.join("reset")).await.parse().unwrap();
+            while f.clock.now().as_second() < reset {
+                sleep(Duration::from_millis(25)).await;
+            }
+            door.notify_one();
+            Some(start.await)
         })
         .await;
-        door.notify_one();
-    };
-    let (result, ()) = tokio::join!(f.start(true), open);
-    assert_eq!(
-        result.err(),
-        Some(LaunchError::CapacityUnavailable(CapacityReason::UnknownCapacity))
-    );
-    assert_eq!(f.asked("turn/start"), 0);
+        if let Some(result) = result {
+            assert_eq!(
+                result.err(),
+                Some(LaunchError::CapacityUnavailable(CapacityReason::UnknownCapacity))
+            );
+            assert_eq!(f.asked("turn/start"), 0);
+            return;
+        }
+    }
+    panic!("no capacity window reached init");
 }
 
 #[tokio::test]
@@ -1032,19 +1085,8 @@ async fn the_rest_of_an_output_is_awaited_for_a_while() {
         }
     }
 
-    let f = Fixture::new("success");
-    let mut command = common::command(&f.env, false).unwrap();
-    command.program = Environment::of_this_process().find("bash").unwrap();
-    let descendant = r#"set -m
-        (
-            n=1
-            while printf '%s\nrest of ' "$n" && echo yes > "$HOME/written-$n"; do
-                until [ -e "$HOME/told-$n" ]; do [ -d "$HOME" ] || exit; sleep 0.01; done
-                n=$((n + 1))
-            done
-        ) 2> /dev/null &"#;
-    command.arguments = vec!["-c".into(), descendant.into()];
-    let process = common::Process::start(&command).unwrap();
+    let f = Fixture::new("parts");
+    let process = f.drain();
     written(&f.home.join("written-1")).await;
     dead(process.pid).await;
     let mut slow = Slow {
@@ -1052,6 +1094,7 @@ async fn the_rest_of_an_output_is_awaited_for_a_while() {
         lines: Vec::new(),
     };
     let end = within(process.run("", f.spec.limits, &f.stop, &mut slow, &f.observer)).await;
+    gone(f.pid("pid").await).await;
     assert_eq!(slow.lines, ["1", "rest of 2", "rest of "]);
     assert_eq!(end.exit_code, Some(0));
     assert!(end.stop.is_none());
@@ -1060,12 +1103,14 @@ async fn the_rest_of_an_output_is_awaited_for_a_while() {
 #[tokio::test]
 async fn stop_after_exit_before_reaping_preserves_the_unterminated_result_and_ends_the_descendant() {
     let mut f = Fixture::new("descendant");
-    // Nobody opens it: the stop ends the wait for the record.
-    f.door();
+    let door = f.door();
     let launch = f.start(false).await.unwrap();
     within(f.observer.init.notified()).await;
     dead(launch.pid).await;
     launch.terminate();
+    settle().await;
+    assert!(!launch.task.is_finished());
+    door.notify_one();
     let outcome = finish(launch).await;
     assert_eq!(outcome.kind, Kind::Finished);
     assert!(outcome.result_excerpt.as_deref() == Some("fixture result"));
@@ -1217,5 +1262,168 @@ async fn spawn_failure_keeps_the_os_code_without_the_path_or_arguments() {
     assert_eq!(
         error.failure_reason(),
         "executor-unavailable: claude could not be started in the checkout: Error ENOENT"
+    );
+}
+
+#[tokio::test]
+async fn stale_completion_before_turn_start_is_discarded() {
+    let f = Fixture::new("stale");
+    let outcome = f.run(true).await;
+    compare_end(true, "stale", &outcome);
+    assert_eq!(f.asked("turn/start"), 1);
+    assert!(outcome.result_excerpt.as_deref() == Some("fixture result"));
+}
+
+#[tokio::test]
+async fn requests_are_refused_and_notifications_ignored_during_init() {
+    let mut f = Fixture::new("init-quota");
+    let door = f.door();
+    let open = async {
+        f.observer.init.notified().await;
+        f.go();
+        written(&f.home.join("refused")).await;
+        door.notify_one();
+    };
+    let (launch, ()) = f.during_start(open).await;
+    compare_end(true, "init-quota", &finish(launch.unwrap()).await);
+    assert_eq!(f.asked("turn/start"), 1);
+}
+
+#[tokio::test]
+async fn invalid_output_during_init_loses_the_launch_without_sending_a_turn() {
+    for mode in ["init-bad", "init-long"] {
+        let mut f = Fixture::new(mode);
+        f.spec.limits.output_bytes = 32 * 1024;
+        let door = f.door();
+        let open = async {
+            f.observer.init.notified().await;
+            f.go();
+            dead(f.pid("leader").await).await;
+            door.notify_one();
+        };
+        let (launch, ()) = f.during_start(open).await;
+        compare_end(true, mode, &finish(launch.unwrap()).await);
+        assert_eq!(f.asked("turn/start"), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_closed_output_without_exit_waits_for_the_start_deadline() {
+    let mut f = Fixture::new("closed");
+    f.spec.limits.timeout = LONG * 3;
+    let launch = f.start(true).await.unwrap();
+    written(&f.home.join("closed")).await;
+    settle().await;
+    pass(LONG * 2).await;
+    let outcome = finish(launch).await;
+    compare_end(true, "closed", &outcome);
+    assert!(!outcome.codex.unwrap().stop_confirmed);
+}
+
+#[tokio::test]
+async fn a_known_turn_with_closed_output_waits_for_timeout_and_grace() {
+    let mut f = Fixture::new("closed-turn");
+    f.spec.limits.request = LONG * 4;
+    let launch = f.start(true).await.unwrap();
+    within(f.observer.turn.notified()).await;
+    written(&f.home.join("closed")).await;
+    settle().await;
+    pass(LONG).await;
+    settle().await;
+    assert!(!launch.task.is_finished());
+    written(&f.home.join("interrupted")).await;
+    assert_eq!(f.asked("turn/interrupt"), 1);
+    pass(LONG).await;
+    let outcome = finish(launch).await;
+    assert_eq!(outcome.result_kind, ResultKind::Timeout);
+    assert_eq!(outcome.failure_reason.as_deref(), Some(UNCONFIRMED));
+    assert!(!outcome.codex.unwrap().stop_confirmed);
+}
+
+#[tokio::test]
+async fn claude_beats_during_init_even_after_exit() {
+    let mut f = Fixture::new("success");
+    let door = f.door();
+    let launch = f.start(false).await.unwrap();
+    within(f.observer.init.notified()).await;
+    dead(launch.pid).await;
+    for _ in 0..4 {
+        within(f.observer.heartbeat.notified()).await;
+    }
+    door.notify_one();
+    assert_eq!(finish(launch).await.kind, Kind::Finished);
+}
+
+#[tokio::test]
+async fn claude_stop_and_timeout_kill_during_init_but_delivery_waits() {
+    for shutdown in [true, false] {
+        let mut f = Fixture::new("blocked");
+        let door = f.door();
+        let launch = f.start(false).await.unwrap();
+        within(f.observer.init.notified()).await;
+        f.go();
+        written(&f.home.join("reported")).await;
+        if shutdown {
+            launch.terminate();
+        } else {
+            pass(LONG).await;
+        }
+        settle().await;
+        pass(LONG * 2).await;
+        dead(launch.pid).await;
+        assert!(!launch.task.is_finished());
+        door.notify_one();
+        let outcome = finish(launch).await;
+        assert_eq!(outcome.exit_code, Some(137));
+        assert!(outcome.result_excerpt.as_deref() == Some("fixture result"));
+        assert_eq!(
+            outcome.failure_reason.as_deref(),
+            Some(if shutdown {
+                "terminated by the engine"
+            } else {
+                "timed out after 600 s; the process was terminated"
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_drain_ceiling_starts_when_the_client_exits_during_a_line() {
+    struct Hold<'a> {
+        fixture: &'a Fixture,
+        pid: u32,
+        lines: Vec<String>,
+    }
+    impl common::Lines for Hold<'_> {
+        async fn line(&mut self, text: &str) {
+            self.lines.push(text.to_owned());
+            if text == "init" {
+                self.fixture.go();
+                dead(self.pid).await;
+                pass(Duration::from_secs(11)).await;
+                fs::write(self.fixture.home.join("late"), "").unwrap();
+                written(&self.fixture.home.join("written")).await;
+            }
+        }
+    }
+    let f = Fixture::new("late");
+    let process = f.drain();
+    let mut hold = Hold {
+        fixture: &f,
+        pid: process.pid,
+        lines: Vec::new(),
+    };
+    let end = within(process.run("", f.spec.limits, &f.stop, &mut hold, &f.observer)).await;
+    gone(f.pid("pid").await).await;
+    assert_eq!(end.exit_code, Some(0));
+    assert_eq!(hold.lines, ["init"]);
+}
+
+#[test]
+fn spawn_reports_only_the_new_errno() {
+    let error = LaunchError::SpawnFailed(SpawnFailure(Some(Errno::ISDIR)));
+    assert_eq!(
+        error.failure_reason(),
+        "executor-unavailable: claude could not be started in the checkout: Error EISDIR"
     );
 }

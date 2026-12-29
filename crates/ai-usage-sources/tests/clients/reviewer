@@ -39,9 +39,9 @@ stall() {
   case "$mode" in
     overflow) while :; do printf '%08192d\n' 1; done ;;
     line) while :; do printf '%08192d' 1; done ;;
-    closed) exec 1>&-; stay ;;
+    closed) exec 1>&-; echo yes > "$HOME/closed"; stay ;;
     dead) exit 7 ;;
-    hang) trap '' TERM; stay ;;
+    hang) trap '' TERM; echo yes > "$HOME/ready"; stay ;;
   esac
 }
 descendant() {
@@ -57,11 +57,15 @@ if [ -z "$CODEX_HOME" ]; then
   echo 'private response' >&2
   stall
   descendant
+  if [ "$mode" = blocked ]; then
+    trap '' TERM
+    wait_for_go
+  fi
   error=false subtype=success result='fixture\u0001 result'
   if [ "$mode" = error ]; then error=true subtype=error_future; fi
   if [ "$mode" = long ]; then result=$(printf '%05000d' 1); fi
   printf '{"type":"result","is_error":%s,"subtype":"%s","duration_ms":19,"num_turns":2,"result":"%s"}' "$error" "$subtype" "$result"
-  if [ "$mode" = reported ]; then
+  if [ "$mode" = reported ] || [ "$mode" = blocked ]; then
     echo
     echo yes > "$HOME/reported"
     stay
@@ -95,7 +99,7 @@ while read_request; do
         credits) credits=true ;;
         identity) account=different ;;
         crossed)
-          reset=$(($(date +%s) + 4))
+          reset=$(($(date +%s) + $(cat "$HOME/window")))
           printf %s "$reset" > "$HOME/reset" ;;
         included) allowed=false ;;
         alias) alias='""' ;;
@@ -133,18 +137,39 @@ while read_request; do
     *'"method":"mcpServerStatus/list"'*)
       data='[]'
       if [ "$mode" = mcp ]; then data='[{}]'; fi
+      if [ "$mode" = stale ]; then
+        printf '%s\n%s\n' '{"id":6,"result":{"data":[],"nextCursor":null}}' '{"method":"turn/completed","params":{"threadId":"native-thread","turn":{"id":"old","status":"failed"}}}'
+        continue
+      fi
       printf '{"id":6,"result":{"data":%s,"nextCursor":null}}\n' "$data"
-      if [ "$mode" = gone ]; then exit 0; fi ;;
+      case "$mode" in
+        gone) exit 0 ;;
+        init-quota)
+          wait_for_go
+          notify account/rateLimits/updated '"rateLimits":{"spendControlReached":true}'
+          echo '{"id":"init","method":"item/permissions/requestApproval","params":{}}'
+          read_request
+          case "$line" in *'"code":-32000'*) echo yes > "$HOME/refused" ;; *) exit 1 ;; esac ;;
+        init-bad|init-long)
+          wait_for_go
+          trap 'echo yes > "$HOME/failed"; trap - TERM' TERM
+          if [ "$mode" = init-bad ]; then echo 'not json'; else printf '%065536d' 1; fi
+          while [ -d "$HOME" ]; do sleep 0.01; done ;;
+      esac ;;
     *'"method":"turn/start"'*)
       stall
       case "$mode" in
         invalid) echo '{"id":7,"result":{}}'; continue ;;
         refused) echo '{"id":7,"error":{"message":"private response"}}'; continue ;;
         early) wait_for_go ;;
+        together)
+          printf '%s\n%s\n' '{"id":7,"result":{"turn":{"id":"native-turn"}}}' '{"method":"turn/completed","params":{"threadId":"native-thread","turn":{"id":"native-turn","status":"completed"}}}'
+          continue ;;
       esac
       echo '{"id":7,"result":{"turn":{"id":"native-turn"}}}'
       notify item/agentMessage/delta '"delta":"partial"'
       case "$mode" in
+        closed-turn) exec 1>&-; echo yes > "$HOME/closed"; read_request; echo yes > "$HOME/interrupted"; stay ;;
         tool) notify item/started '"item":{"type":"fileChange"}'; continue ;;
         reroute) notify model/rerouted '"model":"other"'; continue ;;
         quota) notify account/rateLimits/updated '"rateLimits":{"spendControlReached":true}'; continue ;;
