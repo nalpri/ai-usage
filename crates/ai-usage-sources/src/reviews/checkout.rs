@@ -109,9 +109,13 @@ pub async fn freeze(
         Revision::Commit(name) => (name, None),
         Revision::Range { base, head } => (head, Some(base)),
     };
+    // Of two unknown names, the refusal names the base.
+    let range_base = match base_ref {
+        Some(name) => Some((name, git.resolve(name).await?)),
+        None => None,
+    };
     let head_sha = git.resolve(head_ref).await?;
-    let (base, base_sha, commit_count) = if let Some(name) = base_ref {
-        let sha = git.resolve(name).await?;
+    let (base, base_sha, commit_count) = if let Some((name, sha)) = range_base {
         let ancestry = git
             .read(
                 &["merge-base", "--is-ancestor", "--end-of-options", &sha, &head_sha],
@@ -259,7 +263,7 @@ fn remote_facts(text: &str) -> (List, List) {
         match LINE
             .captures(line)
             .and_then(|c| c.get(2))
-            .map(|url| classify(url.as_str()))
+            .map(|url| classify(trimmed(url.as_str())))
         {
             Some(Remote::Github(owner, repo)) => {
                 owners

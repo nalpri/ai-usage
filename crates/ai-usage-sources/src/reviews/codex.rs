@@ -467,10 +467,18 @@ impl State {
                 () = sleep_until(pending.map_or(deadline, |r| r.deadline)), if pending.is_some() => {
                     return if sent { STOP_LOST } else { START_LOST };
                 }
-                Some(false) = recording.next(), if !recording.is_empty() => {
+                // Every end is taken and the loop goes round again. A pattern for the refusals alone would leave these branches
+                // off, and the next beat with them, until the client says something.
+                Some(saved) = recording.next(), if !recording.is_empty() => {
+                    if saved {
+                        continue;
+                    }
                     return START_LOST;
                 }
-                Some(false) = beats.next(), if !beats.is_empty() => {
+                Some(saved) = beats.next(), if !beats.is_empty() => {
+                    if saved {
+                        continue;
+                    }
                     self.stop.cancel();
                     continue;
                 }

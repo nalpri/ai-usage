@@ -34,7 +34,8 @@ impl Environment {
             .filter(|(name, value)| is_bounded(name) && !value.is_empty())
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
-        // A shebang using env searches again after the change of working directory.
+        // A shebang using env searches again after the change of working directory. The TypeScript application keeps the
+        // relative entries, so there it can find a program of the checkout.
         if let Some(path) = bounded.get("PATH") {
             let entries = std::env::split_paths(path).filter(|entry| entry.is_absolute());
             let absolute = std::env::join_paths(entries).unwrap_or_default();

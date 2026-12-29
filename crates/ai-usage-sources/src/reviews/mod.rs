@@ -132,7 +132,7 @@ pub enum LaunchError {
     AppServer,
     #[error("BoundedProcessError")]
     VersionProcess,
-    #[error("Error")]
+    #[error("UsageStoreError")]
     RecordFailed,
     #[error(transparent)]
     ScopeUnavailable(#[from] ScopeError),

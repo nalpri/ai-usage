@@ -11,7 +11,7 @@ use ai_usage_platform::process::bounded::{Completed, ProcessLimits, run};
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_platform::process::interactive::InteractiveProcess;
 use ai_usage_platform::process::{ProcessCommand, ProcessError};
-use rustix::process::{Pid, test_kill_process};
+use rustix::process::{Pid, WaitId, WaitIdOptions, test_kill_process, waitid};
 use tokio_util::sync::CancellationToken;
 
 const PLENTY: ProcessLimits = ProcessLimits {
@@ -324,6 +324,27 @@ async fn a_program_that_closed_its_output_is_told_nothing_more() {
     }
     process.stop(Duration::from_secs(10), Duration::ZERO).await;
     assert_eq!(std::fs::read_to_string(directory.path().join("heard")).unwrap(), "");
+}
+
+/// The end of its output and the refusal of the question are both there to be noticed. Which one is looked at first must
+/// not be chance, so several programs are asked.
+#[tokio::test]
+async fn a_program_that_ended_is_not_said_to_refuse_a_question() {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    for _ in 0..8 {
+        let mut process = InteractiveProcess::start(&shell("echo last"), 1024).unwrap();
+        assert_eq!(process.next_line().await, Ok(Some(b"last".to_vec())));
+        let pid = Pid::from_raw(process.pid().unwrap().try_into().unwrap()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while matches!(waitid(WaitId::Pid(pid), options), Ok(None)) {
+            assert!(Instant::now() < deadline, "the program did not end");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The end of the output is there now, and is known once the loop went round.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        process.send("anybody");
+        assert_eq!(process.next_line().await, Ok(None));
+    }
 }
 
 /// The question is longer than a pipe holds. A short one could still be written after the program closed its input: a
