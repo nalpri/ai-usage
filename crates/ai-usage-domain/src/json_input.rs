@@ -6,7 +6,7 @@
 //!   U+FFFD. That is also what SQLite holds once the TypeScript application stored such a text.
 //! - A number out of the range of a double. JavaScript reads an infinity, which its checks for a finite number refuse
 //!   and which it writes back as `null`. A [`Value`] cannot hold one, so it holds an object in its place that
-//!   [`is_out_of_range`] knows. Whoever expects a number, a null, a text or a list refuses it, and whoever does not look
+//!   [`infinity_of`] knows. Whoever expects a number, a null, a text or a list refuses it, and whoever does not look
 //!   at that member never meets it. Whoever takes an object without a required member has to ask.
 //!   [`json_output::stringify`](crate::json_output::stringify) writes it as `null`; `serde_json` would write the object.
 //!
@@ -15,7 +15,8 @@
 //! - JSON written again from a cut text, and a digest over it: `JSON.stringify` spells the half that is left, `\ud800`,
 //!   and here it is U+FFFD. What one application stored is new to the other, once.
 //! - Two members whose names differ only in the half that is left are one here, with the value of the last.
-//! - A value nested deeper than 127 levels is refused, but by [`members`]. A number out of range counts as one level.
+//! - A value nested deeper than 127 levels is refused, but by [`members`] and [`down_to`]. A number out of range counts as
+//!   one level.
 //! - A whole number written `1.0` or `1e3` is no integer to a derived type. Read a double where that may come.
 
 use std::borrow::Cow;
@@ -30,8 +31,8 @@ use serde::de::{
 };
 use serde_json::{Map, Value};
 
-/// The only member of the object that stands for a number out of range. Each run of the program has a name of its own for
-/// it, so nobody can write a text that is taken for one.
+/// The only member of the object that stands for a number out of range. It tells whether that is negative. Each run of
+/// the program has a name of its own for it, so nobody can write a text that is taken for one.
 static OUT_OF_RANGE: LazyLock<String> = LazyLock::new(|| {
     let run = RandomState::new().hash_one(0_u64);
     format!("ai-usage: number out of range {run:016x}")
@@ -57,10 +58,24 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
 /// They are read down to the `levels` that are asked for: a list or an object below them is empty. What is left out may be
 /// nested as deep as it likes, and takes no memory.
 pub fn members(text: &str, names: &[&str], levels: usize) -> Result<Value, serde_json::Error> {
+    read_part(text, |json| json.deserialize_map(Members { names, levels }))
+}
+
+/// Reads any value, and like [`members`] only down to the `levels` that are asked for.
+pub fn down_to(text: &str, levels: usize) -> Result<Value, serde_json::Error> {
+    read_part(text, |json| Down(levels).deserialize(json))
+}
+
+type Json<'text> = serde_json::Deserializer<serde_json::de::StrRead<'text>>;
+
+fn read_part(
+    text: &str,
+    read: impl Fn(&mut Json<'_>) -> Result<Value, serde_json::Error>,
+) -> Result<Value, serde_json::Error> {
     let read = |text: &str| {
         let mut json = serde_json::Deserializer::from_str(text);
-        let object = json.deserialize_map(Members { names, levels })?;
-        json.end().map(|()| object)
+        let value = read(&mut json)?;
+        json.end().map(|()| value)
     };
     read(text).or_else(|refused| match replaced(text, &|_| "\u{fffd}".to_owned()) {
         Some(replaced) => read(&replaced).map_err(|error| without_position(&error)),
@@ -215,9 +230,14 @@ pub fn has_half(json: &str) -> bool {
 
 /// Whether the value stands for a number out of the range of a double, which is an infinity to JavaScript.
 pub fn is_out_of_range(value: &Value) -> bool {
-    value
-        .as_object()
-        .is_some_and(|members| members.len() == 1 && members.contains_key(OUT_OF_RANGE.as_str()))
+    infinity_of(value).is_some()
+}
+
+/// The infinity that JavaScript reads, when the value stands for a number out of the range of a double.
+pub fn infinity_of(value: &Value) -> Option<f64> {
+    let members = value.as_object().filter(|members| members.len() == 1)?;
+    let is_negative = members.get(OUT_OF_RANGE.as_str())?.as_bool()?;
+    Some(if is_negative { f64::NEG_INFINITY } else { f64::INFINITY })
 }
 
 /// JSON whose digest JavaScript wrote, which can be written again byte for byte: the halves that a cut left are told
@@ -409,9 +429,10 @@ fn replaced(text: &str, in_place_of: &dyn Fn(u16) -> String) -> Option<String> {
             }
             b'-' | b'0'..=b'9' if !is_in_string => {
                 let (length, is_out_of_range) = number_at(text.get(position..)?);
+                let is_negative = *byte == b'-';
                 (
                     length,
-                    is_out_of_range.then(|| format!(r#"{{"{}":null}}"#, *OUT_OF_RANGE)),
+                    is_out_of_range.then(|| format!(r#"{{"{}":{is_negative}}}"#, *OUT_OF_RANGE)),
                 )
             }
             _ => (1, None),
@@ -474,7 +495,7 @@ mod tests {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use super::{ExactJson, Halves, from_str, in_order, is_out_of_range, members};
+    use super::{ExactJson, Halves, down_to, from_str, in_order, infinity_of, is_out_of_range, members};
 
     #[test]
     fn a_text_that_was_written_with_the_replacement_character_has_no_half() {
@@ -511,9 +532,14 @@ mod tests {
 
     #[test]
     fn a_number_out_of_range_is_marked_and_is_neither_a_number_nor_a_null_nor_a_text() {
-        for text in ["1e400", "-1E+400", &"9".repeat(400)] {
+        for (text, infinity) in [
+            ("1e400", f64::INFINITY),
+            ("-1E+400", f64::NEG_INFINITY),
+            (&"9".repeat(400), f64::INFINITY),
+        ] {
             let value: Value = from_str(text).unwrap();
             assert!(is_out_of_range(&value), "{text}");
+            assert_eq!(infinity_of(&value), Some(infinity), "{text}");
             assert!(!value.is_null() && !value.is_number() && !value.is_string() && !value.is_array());
         }
         let value: Value = from_str(r#"{"a":1e400,"b":"1e400","c":[-1.5e999, 1e308, 1e-400]}"#).unwrap();
@@ -642,6 +668,28 @@ mod tests {
             let error = from_str::<Value>(text).unwrap_err();
             assert_eq!(error.to_string(), "key must be a string", "{text}");
             assert_eq!((error.line(), error.column()), (0, 0));
+        }
+    }
+
+    #[test]
+    fn any_value_is_read_down_to_the_levels_that_are_asked_for() {
+        let deep = format!("{}{}", "[".repeat(5_000), "]".repeat(5_000));
+        for (text, levels, expected) in [
+            (format!(r#"[{{"a":1,"b":{deep}}}]"#), 2, json!([{ "a": 1, "b": [] }])),
+            (
+                format!(r#" {{"a":[{deep},"cut \ud83d"]}} "#),
+                2,
+                json!({ "a": [[], "cut \u{fffd}"] }),
+            ),
+            (deep.clone(), 1, json!([[]])),
+            (deep, 0, json!([])),
+            ("1".to_owned(), 0, json!(1)),
+        ] {
+            assert_eq!(down_to(&text, levels).unwrap(), expected, "{levels}");
+        }
+        assert!(is_out_of_range(&down_to("[1e999]", 2).unwrap()[0]));
+        for text in ["", "[1,]", "[] []", r#"["\ud800",]"#] {
+            assert!(down_to(text, 1).is_err(), "{text}");
         }
     }
 
