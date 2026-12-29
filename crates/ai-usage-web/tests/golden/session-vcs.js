@@ -7,6 +7,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+const application = path.resolve(import.meta.dir, '../../../..', 'apps/web/src');
 const directory = await mkdtemp(path.join(tmpdir(), 'session-vcs-'));
 const file = (name) => path.join(directory, name);
 const revision = 'revision-current';
@@ -80,7 +81,7 @@ const main = async () => {
   const { CLOCK, makeSessions, publish } = await import('./sessions.js');
   const { inOrpc, telling, withoutOrpc } = await import('./orpc.js');
   const { handleWebRpcRequest, createWebRpcHttpHandler } = await import(
-    '../../../../apps/web/src/lib/server/rpc/handler.server.ts'
+    path.join(application, 'lib/server/rpc/handler.server.ts')
   );
   const [session] = makeSessions({ count: 1 });
   Object.assign(session.source, { machineId: 'machine-a', machineLabel: 'Machine A', vcs });
@@ -143,8 +144,8 @@ const main = async () => {
     await record(name, { input });
   }
   // Only the time allowed to the process differs from the production resolver.
-  const { createGhSessionVcsProviderResolver } = await import('../../../../apps/web/src/server/session-vcs.server.ts');
-  const { runBoundedStdoutProcess } = await import('../../../../apps/web/src/server/bounded-stdout-process.server.ts');
+  const { createGhSessionVcsProviderResolver } = await import(path.join(application, 'server/session-vcs.server.ts'));
+  const { runBoundedStdoutProcess } = await import(path.join(application, 'server/bounded-stdout-process.server.ts'));
   const resolver = createGhSessionVcsProviderResolver({
     findExecutable: () => Promise.resolve(file('gh')),
     run: (options) => runBoundedStdoutProcess({ ...options, timeoutMs: 200 }),
