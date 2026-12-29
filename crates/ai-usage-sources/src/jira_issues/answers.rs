@@ -5,7 +5,7 @@
 use ai_usage_domain::jira_issue::{
     Comment, Issue, IssueKey, MAX_COMMENTS, MAX_EXCERPT, MAX_PERSON, MAX_SHORT, Status, StatusCategory, written_key,
 };
-use ai_usage_domain::json_input;
+use ai_usage_domain::json_input::{is_out_of_range, members};
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::text::{CutText, cut, is_blank, single_spaced, trimmed};
 use serde_json::{Map, Value};
@@ -15,6 +15,24 @@ use crate::client_answers::{instant_of, maybe_instant, whole_number};
 /// The parts of the text of a comment that are read, and how deep they may lie.
 const MAX_PARTS: usize = 2000;
 const MAX_DEPTH: usize = 20;
+/// What is read of an issue. Its fields are beside its key when it has no `fields`.
+const MEMBERS: [&str; 13] = [
+    "assignee",
+    "comment",
+    "comments",
+    "fields",
+    "key",
+    "parent",
+    "self",
+    "sprint",
+    "status",
+    "summary",
+    "updated",
+    "updatedAt",
+    "url",
+];
+/// How deep the deepest of it is: who is mentioned in the last part that is read of a comment in the fields.
+const LEVELS: usize = MAX_DEPTH + 6;
 /// Whoever has no name that can be told.
 const SOMEONE: &str = "someone";
 /// In the addresses that Jira gives for an issue whose site only `acli auth status` tells.
@@ -31,7 +49,8 @@ pub(super) struct View {
 impl View {
     /// `None` when it is not what was asked for.
     pub(super) fn of_answer(answer: &str, key: &IssueKey) -> Option<Self> {
-        let view: Value = json_input::from_str(answer).ok()?;
+        // Whatever else is in it may be nested as deep as it likes.
+        let view = members(answer, &MEMBERS, LEVELS).ok()?;
         let view = view.as_object()?;
         if let Some(named) = view.get("key") {
             let named = trimmed(named.as_str()?).to_uppercase();
@@ -39,7 +58,7 @@ impl View {
                 return None;
             }
         }
-        let fields = view.get("fields").and_then(Value::as_object).unwrap_or(view);
+        let fields = view.get("fields").and_then(object).unwrap_or(view);
         let of = |name: &str| fields.get(name).filter(|value| !value.is_null());
         let (comments, comment_count) = match of("comment").or_else(|| of("comments")) {
             None => (Vec::new(), None),
@@ -54,7 +73,9 @@ impl View {
                 .and_then(|address| key.page_at(address.as_str()?)),
             assignee: match of("assignee") {
                 None => None,
-                Some(person @ (Value::String(_) | Value::Object(_))) => Some(person_of(Some(person)).to_string()),
+                Some(person) if person.is_string() || object(person).is_some() => {
+                    Some(person_of(Some(person)).to_string())
+                }
                 Some(_) => return None,
             },
             comments,
@@ -63,11 +84,10 @@ impl View {
             parent: match of("parent") {
                 None => None,
                 Some(Value::String(parent)) => written_key(parent),
-                Some(Value::Object(parent)) => match parent.get("key") {
+                Some(parent) => match object(parent)?.get("key") {
                     None | Some(Value::Null) => None,
                     Some(parent) => written_key(parent.as_str()?),
                 },
-                Some(_) => return None,
             },
             sprint: of("sprint").and_then(sprint_of),
             status: match of("status") {
@@ -85,6 +105,11 @@ impl View {
             needs_site: own.is_some_and(|own| own.contains(SERVICES)),
         })
     }
+}
+
+/// An object, and not what stands for a number out of range.
+fn object(value: &Value) -> Option<&Map<String, Value>> {
+    value.as_object().filter(|_| !is_out_of_range(value))
 }
 
 fn short(text: &str) -> String {
@@ -298,6 +323,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use ai_usage_domain::jira_issue::{IssueLook, comments_json};
+    use ai_usage_domain::json_input;
     use serde::Deserialize;
     use serde_json::json;
 
