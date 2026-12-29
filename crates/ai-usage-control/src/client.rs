@@ -4,6 +4,8 @@
 //! one engine keeps to that one. To give up on a request is to drop its future.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ai_usage_config::paths::RuntimePaths;
@@ -20,6 +22,7 @@ use crate::document::Document;
 use crate::envelope::{CancellationResult, CommandRequest, CommandResult, ErrorResponse};
 use crate::error::{ContractError, ControlError, ErrorCode, ErrorPayload, Operation, Refusal};
 use crate::event::{Event, Payload};
+use crate::execution::{Completed, CompletionError, Execution};
 use crate::identity::{CommandId, EventId, InstanceId, TargetId};
 use crate::javascript::decoded;
 use crate::rendezvous::{Rendezvous, RendezvousError};
@@ -60,6 +63,7 @@ pub struct Client {
     http: reqwest::Client,
     address: Address,
     timing: Timing,
+    submission: Option<Arc<AtomicBool>>,
 }
 
 /// Where a client learns how to reach the engine.
@@ -113,6 +117,7 @@ impl Client {
             http,
             address,
             timing: Timing::default(),
+            submission: None,
         })
     }
 
@@ -139,6 +144,24 @@ impl Client {
             ));
         }
         Ok(status)
+    }
+
+    /// Like [`Self::complete`], but also tells whether the POST was attempted on error.
+    /// The events connection can fail before that point. Only this call observes its own submission.
+    pub async fn complete_with_submission(
+        &self,
+        execution: &Execution,
+        cancelled: &tokio_util::sync::CancellationToken,
+    ) -> Result<Completed, (CompletionError, bool)> {
+        let submitted = Arc::new(AtomicBool::new(false));
+        let client = Self {
+            submission: Some(submitted.clone()),
+            ..self.clone()
+        };
+        client
+            .complete(execution, cancelled)
+            .await
+            .map_err(|error| (error, submitted.load(Ordering::Relaxed)))
     }
 
     /// Sends a command and says whether the engine took it. A command that this protocol cannot carry is refused with
@@ -266,11 +289,15 @@ impl Client {
         } = exchange;
         let deadline = Instant::now() + self.timing.request;
         let rendezvous = self.rendezvous(operation, deadline).await?;
+        let submitting = method == Method::POST;
         let mut request = self.request(&rendezvous, method, path, operation)?.header(ACCEPT, JSON);
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, JSON).body(body);
         }
         let answered = async {
+            if submitting && let Some(flag) = &self.submission {
+                flag.store(true, Ordering::Relaxed);
+            }
             let response = send(request, operation).await?;
             if !has_media_type(&response, JSON) {
                 return Err(ControlError::invalid(

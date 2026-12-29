@@ -6,6 +6,8 @@
     reason = "a fixture that cannot be made and a program that does not end fail the test"
 )]
 
+#[path = "process/delegation.rs"]
+mod delegation;
 mod support;
 
 use std::fs::{OpenOptions, read_to_string, write};

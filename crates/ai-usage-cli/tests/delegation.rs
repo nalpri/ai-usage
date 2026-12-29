@@ -1,5 +1,9 @@
 //! Inputs at the process boundary, including the pipe the operator keeps open.
-#![allow(clippy::unwrap_used, reason = "a fixture that cannot be made fails its test")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a fixture that cannot be made fails its test"
+)]
 mod support;
 use std::fs::write;
 use std::io::{Seek as _, Write as _};
@@ -40,26 +44,55 @@ fn a_worker_refuses_to_delegate_even_with_an_empty_depth_and_no_request_file() {
     }
 }
 
-#[test]
-fn requests_are_regular_files_and_never_follow_links_or_wait_for_a_pipe() {
-    use rustix::fs::{CWD, Mode, mkfifoat};
-    let machine = Machine::new();
-    write(machine.at("work/input"), "{}").unwrap();
-    std::os::unix::fs::symlink("input", machine.at("work/link")).unwrap();
-    mkfifoat(CWD, machine.at("work/pipe"), Mode::RWXU).unwrap();
-    for name in [".", "absent", "link", "pipe"] {
-        let child = machine
-            .command(&format!("delegation qualify --request {name}"))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-
-        assert_eq!(
-            before_eof(child),
-            Answer::failed(&format!("The delegation request file could not be read: {name}"))
-        );
+/// Wait for the process to open its end, without leaving a blocked writer if it refuses the pipe.
+fn pipe_writer(machine: &Machine, child: &mut Child) -> std::fs::File {
+    use rustix::fs::{Mode, OFlags, open};
+    let began = Instant::now();
+    loop {
+        if let Ok(fd) = open(
+            machine.at("work/pipe"),
+            OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            return fd.into();
+        }
+        assert!(child.try_wait().unwrap().is_none(), "request pipe refused");
+        if began.elapsed() >= LONGEST {
+            drop(child.kill());
+            drop(child.wait());
+            panic!("request pipe was not opened");
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn pipe(machine: &Machine) {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+    mkfifoat(CWD, machine.at("work/pipe"), Mode::RWXU).unwrap();
+}
+
+#[test]
+fn an_idle_request_pipe_can_be_interrupted() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let machine = Machine::new();
+    pipe(&machine);
+    let mut child = machine
+        .command("delegation qualify --request pipe")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let writer = pipe_writer(&machine, &mut child);
+    kill_process(Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap(), Signal::INT).unwrap();
+    assert_eq!(
+        before_eof(child),
+        Answer {
+            code: Some(130),
+            stdout: String::new(),
+            stderr: String::new()
+        }
+    );
+    drop(writer);
 }
 
 #[test]
@@ -130,7 +163,16 @@ fn standard_input_and_worker_refusals_match_the_reference() {
                 .iter()
                 .map(|arg| arg.as_str().unwrap()),
         );
-        if source == "worker" {
+        if source == "link" || source == "broken-link" {
+            write(machine.at("work/request"), cases["files"]["request"].as_str().unwrap()).unwrap();
+            std::os::unix::fs::symlink(
+                if source == "link" { "request" } else { "absent" },
+                machine.at("work").join(source),
+            )
+            .unwrap();
+        } else if source == "pipe" {
+            pipe(&machine);
+        } else if source == "worker" {
             command.env("AI_USAGE_DELEGATION_DEPTH", "1");
         } else {
             if source == "stdin" {
@@ -142,13 +184,21 @@ fn standard_input_and_worker_refusals_match_the_reference() {
                 command.stdin(std::fs::File::open(&file).unwrap());
             }
         }
-        let shown = Answer::of(command.output().unwrap());
+        let shown = if source == "pipe" {
+            let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            pipe_writer(&machine, &mut child)
+                .write_all(cases["files"]["request"].as_str().unwrap().as_bytes())
+                .unwrap();
+            before_eof(child)
+        } else {
+            Answer::of(command.output().unwrap())
+        };
         assert_eq!(shown.code.map(i64::from), answer["code"].as_i64());
         assert_eq!(shown.stdout, answer["stdout"]);
         assert_eq!(shown.stderr, answer["stderr"], "{} {source}", answer["args"]);
         compared += 1;
     }
-    assert_eq!(compared, 14);
+    assert_eq!(compared, 20);
 }
 
 #[test]
@@ -203,5 +253,19 @@ fn invalid_text_in_a_request_is_never_repeated() {
         Answer::failed(
             "The delegation request is invalid:\n  objective: must be a non-blank printable string of at most 2000 characters"
         )
+    );
+}
+
+#[test]
+fn an_unreadable_stdin_has_a_portable_diagnostic() {
+    let machine = Machine::new();
+    let command = machine
+        .command("delegation qualify --request -")
+        .stdin(std::fs::File::open(machine.at("work")).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(
+        Answer::of(command),
+        Answer::failed("The delegation request is not a UTF-8 JSON document.")
     );
 }

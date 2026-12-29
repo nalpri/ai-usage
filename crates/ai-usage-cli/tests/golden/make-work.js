@@ -1,6 +1,6 @@
 /** Run the real CLI against synthetic stores and the control server. Run with Bun from the repository root. */
 import { Database } from 'bun:sqlite';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Effect } from 'effect';
@@ -76,13 +76,22 @@ const run = async (args, reply, source) => {
   if (source === 'worker') {
     input.AI_USAGE_DELEGATION_DEPTH = '1';
   }
-  let stdin = 'ignore';
+  const directory = source === 'directory' ? await open(home, 'r') : undefined;
+  let stdin = directory?.fd ?? 'ignore';
   if (source === 'oversized') {
     stdin = new Uint8Array(65_537);
   }
   if (source === 'stdin') {
     stdin = new TextEncoder().encode(request);
   }
+  const writer =
+    source === 'pipe'
+      ? Bun.spawn(['/bin/sh', '-c', 'exec /bin/cat request >pipe'], {
+          cwd: home,
+          env: input,
+          timeout: 90_000,
+        })
+      : undefined;
   const child = Bun.spawn([...reference, ...args], {
     cwd: home,
     env: input,
@@ -92,6 +101,10 @@ const run = async (args, reply, source) => {
     timeout: 90_000,
   });
   const [code, stderr, stdout] = await Promise.all([child.exited, child.stderr.text(), child.stdout.text()]);
+  await directory?.close();
+  if (writer && (await writer.exited) !== 0) {
+    throw new Error('The request pipe was not read.');
+  }
   if ((code !== 0 && code !== 1) || (store === 'linked' && code !== 0)) {
     throw new Error(`CLI exited ${code}: ${stderr}`);
   }
@@ -102,7 +115,7 @@ const compare = async (line, reply, source) => {
     if (reply) {
       await Bun.write(path.join(home, 'reply.json'), JSON.stringify(reply));
     }
-    const args = [...line.split(' '), ...options];
+    const args = [...(Array.isArray(line) ? line : line.split(' ')), ...options];
     const { code, stderr, stdout } = await run(args, reply, source);
     const command = reply ? await Bun.file(path.join(home, 'asked.json')).json() : undefined;
     if (reply) {
@@ -188,6 +201,23 @@ try {
     'delegation list',
     work,
   );
+  // Bun reports its own fstat operation for this input. Record the observation outside the portable cases.
+  console.log('Directory on stdin', await run(['delegation', 'qualify', '--request', '-'], undefined, 'directory'));
+  for (const number of ['1e2', ' 5 ', '+3', 'Infinity', '-0']) {
+    await lines(
+      ['delegation', 'list', '--limit', number],
+      [...work.split(' '), '--since-days', number],
+      [...start.split(' '), '--route', 'r', '--confidence', number],
+    );
+  }
+  await symlink('request', path.join(home, 'link'));
+  await symlink('absent', path.join(home, 'broken-link'));
+  if (!Bun.spawnSync(['mkfifo', path.join(home, 'pipe')]).success) {
+    throw new Error('Cannot create request pipe.');
+  }
+  for (const source of ['link', 'broken-link', 'pipe']) {
+    await compare(`delegation qualify --request ${source}`, undefined, source);
+  }
   for (const source of ['stdin', 'oversized', 'worker']) {
     await compare('delegation qualify --request -', undefined, source);
     await compare(`${start.replace('request request', 'request -')} --abstain keep-with-caller`, undefined, source);
@@ -245,6 +275,7 @@ try {
   await write({ ...job, idempotencyKey: 'second-key', jobId: UUID, launchMarker: OTHER_UUID });
   const db = new Database(dbPath);
   const columns = db.query("SELECT name FROM pragma_table_info('delegation_jobs') ORDER BY cid").all();
+  const sessionColumns = db.query("SELECT name FROM pragma_table_info('claude_desktop_sessions') ORDER BY cid").all();
   const values = columns.map(({ name }) => `quote("${name}")`).join(" || ',' || ");
   const jobs = db
     .query(`SELECT ${values} AS row FROM delegation_jobs`)
@@ -264,17 +295,32 @@ try {
     'delegation list --live',
     'delegation list --limit 1',
   );
+  const history = { work: [...sql], delegation: [...jobs] };
+  const variant = async (name, statements, ...cases) => {
+    store = name;
+    const applied = name.startsWith('work-') ? history.work : history.delegation;
+    applied.push(...statements);
+    stores[name] = { version, statements: [...applied] };
+    change(statements);
+    await lines(...cases);
+  };
   const damage = "UPDATE delegation_jobs SET request_json='{}'";
   change([damage]);
   store = 'damaged';
   stores[store] = { statements: [...sql, ...jobs, damage], version };
   await lines('delegation list', status);
-
   await compare(qualify, success({ kind: 'delegation-qualification', qualification }));
   await compare(
     `${qualify} --simulation`,
     success({ kind: 'delegation-qualification', qualification: { ...qualification, extra: true } }),
   );
+  const alternate = structuredClone(qualification);
+  alternate.appliedRules[0].applies = 'assumed';
+  alternate.checkout.admittedBy = null;
+  alternate.purpose = 'simulation';
+  alternate.routes[0].context = null;
+  alternate.routes[0].model = null;
+  await compare(`${qualify} --simulation`, success({ kind: 'delegation-qualification', qualification: alternate }));
   for (const [choice, reused] of [
     ['--route r', false],
     ['--route r --selector-version v2 --confidence 0.6', true],
@@ -303,6 +349,80 @@ try {
   for (const code of ['engine-busy', 'command-rejected', 'command-failed', 'aborted', 'transport-failed']) {
     await compare(cancel, { state: 'failed', error: { code, message: 'Private engine detail.' } });
   }
+
+  change(['DELETE FROM delegation_jobs', ...jobs]);
+
+  const failed = `UPDATE delegation_jobs SET state='failed', failure_reason='No result.', cancel_requested_at=ended_at,
+    executor_harness=NULL, model_requested=NULL, context=NULL, scope_json=json_set(scope_json,'$.base','empty-tree'),
+    result_json=json_set(result_json,'$.review.findings',json('[]')) WHERE job_id='${OTHER_UUID}'`;
+  await variant('failed', [failed], status);
+  const range = `UPDATE delegation_jobs SET scope_json=json_set(scope_json,'$.kind','range','$.base','range-base',
+    '$.baseRef','main','$.commitCount',3), request_json=json_set(request_json,'$.scope',
+    json_object('kind','range','base','main','head','HEAD')) WHERE job_id='${UUID}'`;
+  await variant('range', [range], `delegation status ${UUID}`);
+  const abstained = `UPDATE delegation_jobs SET state='abstained',route_id=NULL,scope_json=NULL,
+    selection_json=NULL WHERE job_id='${UUID}'`;
+  const bad = `UPDATE delegation_jobs SET request_json='{}' WHERE job_id='${OTHER_UUID}'`;
+  await variant('abstained', [abstained, bad], `delegation status ${UUID}`, 'delegation list');
+  const observations = [
+    'UPDATE checkout_status_observations SET staged_count=0,modified_count=0,untracked_count=0,ahead=0,dirty=0,branch=NULL WHERE id=1',
+    "UPDATE checkout_status_observations SET outcome='missing' WHERE id=2",
+    'UPDATE work_threads SET objective=NULL',
+    'UPDATE claude_desktop_sessions SET declared_pull_requests_json=(SELECT declared_pull_requests_json FROM claude_desktop_sessions WHERE id=2) WHERE id=3',
+    'DELETE FROM jira_issue_observations',
+    `INSERT INTO work_threads SELECT '${UUID}',machine_id,'Second',NULL,project_label,intent,origin,NULL,follow_state,1,
+       NULL,NULL,NULL,NULL,NULL,created_at,updated_at,last_activity_at FROM work_threads`,
+    `INSERT INTO work_thread_links SELECT '${OTHER_UUID}','${UUID}',kind,link_key,provenance,created_at,NULL FROM work_thread_links`,
+    `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<21)
+      INSERT INTO work_thread_links SELECT printf('30000000-0000-4000-8000-%012d',i),'${UUID}','jira-issue',
+      'jira:default/SHOP-'||i,'user','${now}',NULL FROM n`,
+  ];
+  await variant('work-clean', observations, work, `${work} --branch feature/XYZ-42/detail`);
+  for (const [outcome, counts] of [
+    ['not-a-repository', 'untracked_count=3,behind=1,dirty=1'],
+    ['denied', 'untracked_count=NULL,behind=NULL,dirty=1'],
+    ['invalid', 'untracked_count=NULL,behind=NULL,dirty=NULL'],
+  ]) {
+    const edits = [
+      `UPDATE checkout_status_observations SET ${counts} WHERE id=1`,
+      `UPDATE checkout_status_observations SET outcome='${outcome}' WHERE id=2`,
+    ];
+
+    await variant(`work-${outcome}`, edits, work);
+  }
+
+  await variant(
+    'work-relative',
+    [
+      "UPDATE served_report_rows SET active_time=NULL, source_row_json=json_set(source_row_json,'$.source.sourcePath','relative') WHERE ordinal=1",
+    ],
+    'work context --checkout /fixture/other',
+  );
+
+  // Desktop roots fill the attention page before the Codex campaign.
+  const overrides = new Map([
+    ['id', '100+i'],
+    ['desktop_session_id', "'local_page'||i"],
+    ['cli_session_id', "'page'||i"],
+    ['file_path', "'fixture/page'||i"],
+    ['cwd', "'/fixture/repo'"],
+    ['title', "'Page '||i"],
+  ]);
+  const projection = sessionColumns.map(({ name }) => overrides.get(name) ?? name).join(',');
+  await variant(
+    'work-page',
+    [
+      "UPDATE served_report_rows SET active_time=(SELECT active_time FROM served_report_rows WHERE ordinal=2), source_row_json=json_set(source_row_json,'$.source.sourcePath','/fixture/repo') WHERE ordinal=1",
+      `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201)
+    INSERT INTO claude_desktop_sessions SELECT ${projection} FROM claude_desktop_sessions,n WHERE id=1`,
+      'UPDATE claude_desktop_sessions SET latest_user_frame_at=NULL WHERE id>100',
+      `INSERT INTO claude_desktop_turn_declarations SELECT d.machine_id,s.desktop_session_id,d.declaration_key,d.status_category,
+       d.status_detail,d.needs_action,d.declared_at,d.first_observed_at,NULL,NULL,NULL
+       FROM claude_desktop_turn_declarations d,claude_desktop_sessions s
+       WHERE d.desktop_session_id='local_root' AND s.id>100`,
+    ],
+    work,
+  );
   await Bun.write(path.join(import.meta.dir, 'work.json'), `${JSON.stringify({ now, files, stores, answers })}\n`);
   console.log(answers.length, 'answers');
 } finally {
