@@ -3,6 +3,8 @@
 //! A task that is combined into another one is not shown by itself: the one that is kept answers for both. So what is
 //! asked of a task here is asked of its members too.
 
+pub mod candidates;
+
 use std::sync::LazyLock;
 
 use ai_usage_domain::instant::Instant;
@@ -727,14 +729,23 @@ pub(super) fn each<T>(
     store: &Connection,
     sql: &str,
     params: impl Params,
+    of: impl FnMut(&Map<String, Value>, &TimeZone) -> Result<T, StoreFailure>,
+) -> Result<Vec<T>, StoreFailure> {
+    each_in(store, sql, params, &time_zone::of_host(), of)
+}
+
+pub(super) fn each_in<T>(
+    store: &Connection,
+    sql: &str,
+    params: impl Params,
+    zone: &TimeZone,
     mut of: impl FnMut(&Map<String, Value>, &TimeZone) -> Result<T, StoreFailure>,
 ) -> Result<Vec<T>, StoreFailure> {
-    let zone = time_zone::of_host();
     let mut statement = store.prepare(sql)?;
     let mut rows = statement.query(params)?;
     let mut read = Vec::new();
     while let Some(row) = rows.next()? {
-        read.push(of(&columns(row)?, &zone)?);
+        read.push(of(&columns(row)?, zone)?);
     }
     Ok(read)
 }
