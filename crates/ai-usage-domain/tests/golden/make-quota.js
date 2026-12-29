@@ -341,6 +341,7 @@ const outOfRange = [
   ['codex', available.replace('"primary":{', '"primary":1e400,"other":{')],
   ['codex', available.replace('"secondary":null', '"secondary":1e400')],
   ['codex', available.replace('"usedPercent":20', '"usedPercent":1e400')],
+  ['codex', available.replace('"usedPercent":20', '"usedPercent":-1e400')],
   ['codex', available.replace('"windowDurationMins":300', '"windowDurationMins":1e400')],
   ['codex', available.replace(String(RESETS_AT), '1e400')],
   ['codex', available.replace('{', '{"rateLimitsByLimitId":1e400,"rateLimitResetCredits":1e400,')],
