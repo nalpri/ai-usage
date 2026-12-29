@@ -277,28 +277,28 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_that_cannot_be_listed_and_comes_during_the_read_changes_nothing() {
-        use std::os::unix::fs::PermissionsExt as _;
+    fn what_the_search_would_refuse_changes_nothing_when_it_comes_during_the_read() {
         let tmp = TempDir::new().unwrap();
         let project = tmp.path().join(".claude/projects/p");
         fs::create_dir_all(project.join("session")).unwrap();
         append(&project.join("session.jsonl"));
+        let shown = || {
+            let clock = Clock::frozen(jiff::Timestamp::UNIX_EPOCH);
+            read(
+                tmp.path(),
+                Harness::Claude,
+                "session",
+                &clock,
+                &CancellationToken::new(),
+            )
+        };
         AFTER_OPEN.set(Some(|path| {
-            let agents = path.with_extension("").join("subagents");
-            fs::create_dir(&agents).unwrap();
-            fs::set_permissions(&agents, fs::Permissions::from_mode(0o000)).unwrap();
+            // The name of a transcript, and no file.
+            fs::create_dir_all(path.with_extension("").join("subagents/session.jsonl")).unwrap();
         }));
-        let clock = Clock::frozen(jiff::Timestamp::UNIX_EPOCH);
-        let answer = read(
-            tmp.path(),
-            Harness::Claude,
-            "session",
-            &clock,
-            &CancellationToken::new(),
-        );
+        assert_eq!(shown().unwrap().unwrap()["detail"]["prompts"][0]["text"], "Later");
         assert!(AFTER_OPEN.take().is_none(), "expected a read");
-        fs::set_permissions(project.join("session/subagents"), fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(answer.unwrap().unwrap()["detail"]["prompts"][0]["text"], "Later");
+        assert_eq!(shown().err(), Some(Error::Unreadable));
     }
 
     #[test]
