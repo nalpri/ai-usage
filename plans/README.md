@@ -138,7 +138,7 @@ Linux x64 and nobody here waits for it.
 | C3 | Review attempts and delegation jobs in the store | Reviewed, draft #388 |
 | C3 | Starting a review with Claude or Codex | Reviewed, draft #396 |
 | C3 | The engine starts, follows and stops the reviews, on top of #388 and #396 | In progress |
-| C3 | The work of a delegation in a program of its own, on top of #396 | In progress |
+| C3 | The work of a delegation in a program of its own, on top of #396 | Reviewed, draft #399 |
 | C3 | The view of a delegation and the strict reading of a qualification, on top of #385 and #388 | Reviewed, draft #392 |
 | C3 | The attention of the work and the context of a directory, on top of #385 | Reviewed, draft #391 |
 | C3 | The tool server and its registration | Reviewed, draft #398 |
