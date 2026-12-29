@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::delegation::request::{MAX_CHECKOUT_PATH, checkout_path};
 use crate::delegation::rules::is_below;
-use crate::issues::{Issue, Issues, LOST_TEXT, has_lost_text, printable, record, unknown_members};
+use crate::issues::{Issue, Issues, LOST_NAME, has_lost_name, printable, record, unknown_members};
 
 const MAX_ENTRIES: usize = 32;
 /// In UTF-16 units.
@@ -61,11 +61,7 @@ impl ReviewTarget {
         if let Some(unknown) = unknown_members(members, &["checkoutPath", "label"]) {
             return Err(("", format!("unknown field(s): {unknown}")));
         }
-        let path = members.get("checkoutPath");
-        if path.is_some_and(has_lost_text) {
-            return Err((".checkoutPath", LOST_TEXT.to_owned()));
-        }
-        let path = path.and_then(checkout_path).ok_or_else(|| {
+        let path = members.get("checkoutPath").and_then(checkout_path).ok_or_else(|| {
             let reason =
                 format!("must be an absolute path of at most {MAX_CHECKOUT_PATH} characters without . or .. segments");
             (".checkoutPath", reason)
@@ -77,6 +73,9 @@ impl ReviewTarget {
                 (".label", reason)
             })?),
         };
+        if has_lost_name(entry, &["label"]) {
+            return Err((".checkoutPath", LOST_NAME.to_owned()));
+        }
         Ok(Self {
             checkout_path: path,
             label: label.map(str::to_owned),

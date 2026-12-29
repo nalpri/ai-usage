@@ -10,7 +10,7 @@ use ai_usage_domain::text::trimmed;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 
-use crate::issues::{Here, Issue, Issues, LOST_TEXT, has_lost_text, moment, printable, record, unknown_members};
+use crate::issues::{Here, Issue, Issues, has_lost_name, lost_name, moment, printable, record, unknown_members};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_ALTERNATES: usize = 8;
@@ -69,11 +69,6 @@ impl Declaration {
     /// The entries of `routing.executors`, and what is wrong with the others.
     pub fn read_all(entries: &[Value], here: Here<'_>) -> (Vec<Self>, Vec<Issue>) {
         let mut issues = Issues::default();
-        // Those that are too many are left out anyway, whatever they say.
-        if entries.iter().take(MAX_ENTRIES).any(has_lost_text) {
-            issues.add("routing.executors", LOST_TEXT);
-            return (Vec::new(), issues.into_vec());
-        }
         let mut kept: Vec<(usize, Self)> = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             let path = format!("routing.executors[{index}]");
@@ -86,6 +81,9 @@ impl Declaration {
             let Some(declaration) = declaration.filter(|_| issues.len() == before) else {
                 continue;
             };
+            if has_lost_name(entry, &[]) {
+                return (Vec::new(), lost_name("routing.executors"));
+            }
             if let Some((first, _)) = kept.iter().find(|(_, other)| other.id() == declaration.id()) {
                 issues.add(
                     path,
