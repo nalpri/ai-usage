@@ -169,11 +169,18 @@ async fn a_second_signal_ends_an_engine_that_waits_for_its_log() {
     let machine = machine();
     let mut engine = machine.serve().await;
     machine.ran(SourceId::CodexUsageLimits).await;
-    std::fs::write(
-        machine.path("logs/wide-events.lock"),
-        format!("{}\n0\n", std::process::id()),
-    )
-    .unwrap();
+    // The engine may still be writing. It removes its lock when it finishes.
+    let lock = machine.path("logs/wide-events.lock");
+    until(&machine, &mut engine, || {
+        let mut file = match std::fs::File::create_new(&lock) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return false,
+            Err(error) => panic!("cannot take the log lock: {error}"),
+        };
+        writeln!(file, "{}\n0", std::process::id()).unwrap();
+        true
+    })
+    .await;
     let publish = machine.client();
     let publish = publish
         .complete(&Execution::new(Command::Publish, 5), &CancellationToken::new())
