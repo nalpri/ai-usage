@@ -159,7 +159,7 @@ mod tests {
     }
 
     fn append(path: &Path) {
-        let mut file = File::options().append(true).open(path).unwrap();
+        let mut file = File::options().append(true).create(true).open(path).unwrap();
         if path.ends_with("session.jsonl") {
             writeln!(
                 file,
@@ -274,6 +274,31 @@ mod tests {
         assert_eq!(shown(), [r#""Early""#]);
         assert!(AFTER_OPEN.take().is_none(), "expected a read");
         assert_eq!(shown(), [r#""Early""#, r#""Late""#]);
+    }
+
+    #[test]
+    fn what_the_search_would_refuse_changes_nothing_when_it_comes_during_the_read() {
+        let tmp = TempDir::new().unwrap();
+        let project = tmp.path().join(".claude/projects/p");
+        fs::create_dir_all(project.join("session")).unwrap();
+        append(&project.join("session.jsonl"));
+        let shown = || {
+            let clock = Clock::frozen(jiff::Timestamp::UNIX_EPOCH);
+            read(
+                tmp.path(),
+                Harness::Claude,
+                "session",
+                &clock,
+                &CancellationToken::new(),
+            )
+        };
+        AFTER_OPEN.set(Some(|path| {
+            // The name of a transcript, and no file.
+            fs::create_dir_all(path.with_extension("").join("subagents/session.jsonl")).unwrap();
+        }));
+        assert_eq!(shown().unwrap().unwrap()["detail"]["prompts"][0]["text"], "Later");
+        assert!(AFTER_OPEN.take().is_none(), "expected a read");
+        assert_eq!(shown().err(), Some(Error::Unreadable));
     }
 
     #[test]

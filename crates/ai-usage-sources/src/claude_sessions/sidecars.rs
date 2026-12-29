@@ -85,15 +85,20 @@ impl SidecarFiles {
         if !(directory.exists() || (is_listed && directory.is_symlink())) {
             return Self::default();
         }
+        Self::listed(&directory, order)
+    }
+
+    /// `directory` was there. It is counted as not listed when it is there no more.
+    pub(super) fn listed(directory: &Path, order: &TextOrder) -> Self {
         let mut found = Self {
             has_directory: true,
             ..Self::default()
         };
-        let Ok(entries) = entries_of(&directory, order) else {
+        let Ok(entries) = entries_of(directory, order) else {
             found.unlisted = 1;
             return found;
         };
-        found.add(&directory, &entries, None);
+        found.add(directory, &entries, None);
         let is_workflows = |(name, metadata): &(String, Metadata)| name == "workflows" && metadata.is_dir();
         if entries.iter().any(is_workflows) {
             found.add_workflows(&directory.join("workflows"), order);
