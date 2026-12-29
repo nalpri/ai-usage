@@ -88,7 +88,9 @@ fn can_tell_models(row: &SourceRow, order: &TextOrder) -> bool {
         None => row.member("model").and_then(Value::as_str).into_iter().collect(),
     };
     models.sort_by(|left, right| order.compare(left, right));
-    models.iter().all(|model| model.encode_utf16().count() <= 256)
+    models
+        .iter()
+        .all(|model| row.stored(model).encode_utf16().count() <= 256)
         && models.windows(2).all(|pair| order.compare(pair[0], pair[1]).is_lt())
 }
 
@@ -108,14 +110,13 @@ fn local_head(snapshot: &StoreSnapshot, anchor: Option<(String, SourceRow)>) -> 
         "portable-opaque" => return Err(Reason::NotLocal),
         _ => return Err(missing),
     }
-    let machine = row.source_text("machineId").ok_or(missing)?;
-    if local_machine(snapshot).map_err(|_| Reason::NotLocal)?.id != machine {
+    let source = row.member("source").ok_or(missing)?;
+    let machine = source.get("machineId").and_then(Value::as_str).ok_or(missing)?;
+    // SQLite holds U+FFFD for half of a character, so a name with one is not the name that it has for this machine.
+    if row.stored(machine) != machine || local_machine(snapshot).map_err(|_| Reason::NotLocal)?.id != machine {
         return Err(Reason::NotLocal);
     }
-    let context = row
-        .member("source")
-        .and_then(|source| source.get("vcs"))
-        .ok_or(missing)?;
+    let context = source.get("vcs").ok_or(missing)?;
     let mut vcs: VcsContext = serde_json::from_value(context.clone()).map_err(|_| missing)?;
     let repository = vcs.repository.ok_or(missing)?;
     let branch = vcs.branches.pop().ok_or(missing)?.name;
