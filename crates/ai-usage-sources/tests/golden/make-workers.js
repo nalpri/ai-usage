@@ -138,6 +138,8 @@ for (const adapter of [claudeReviewWorkerAdapter, codexReviewWorkerAdapter]) {
     'probe-error',
     'overflow',
     'line',
+    'echo',
+    'prompt',
   ];
   modes.push(
     ...(adapter.harness === 'codex'

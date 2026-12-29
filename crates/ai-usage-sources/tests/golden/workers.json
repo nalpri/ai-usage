@@ -171,6 +171,46 @@
         "kind": "failed"
       }
     },
+    "echo": {
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "private response",
+        "nativeSessionId": "native-session",
+        "numTurns": null,
+        "resolvedModel": "actual",
+        "usage": null,
+        "failureReason": "the harness reported an error result (private response)",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "prompt": {
+      "init": [
+        [
+          "native-session",
+          "actual"
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": null,
+        "nativeSessionId": "native-session",
+        "numTurns": null,
+        "resolvedModel": "actual",
+        "usage": null,
+        "failureReason": "the harness reported an error result (Synthetic prompt\n<<<patch\n+é\n>>>end of patch\n)",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
     "result-only": {
       "init": [],
       "end": {
@@ -400,6 +440,56 @@
         "failureReason": "stdout exceeded 65536 bytes; the process was terminated",
         "resultKind": "error",
         "kind": "failed"
+      }
+    },
+    "echo": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "private response",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex error: private response",
+        "kind": "failed",
+        "resultKind": "error"
+      }
+    },
+    "prompt": {
+      "init": [
+        [
+          "native-thread",
+          null
+        ]
+      ],
+      "end": {
+        "durationMs": null,
+        "exitCode": 0,
+        "finalText": "{\"summary\":\"ok\"}",
+        "nativeSessionId": "native-thread",
+        "numTurns": 1,
+        "resolvedModel": null,
+        "usage": {
+          "cachedInputTokens": 50,
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "source": "harness-reported"
+        },
+        "failureReason": "codex error: failed: Synthetic prompt <<<patch +é >>>end of patch",
+        "kind": "failed",
+        "resultKind": "error"
       }
     },
     "array": {

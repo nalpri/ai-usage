@@ -173,9 +173,6 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn terminate(&self, reason: Termination) {
-        self.stop.terminate(reason);
-    }
     pub async fn outcome(mut self) -> Result<Outcome, super::LaunchError> {
         (&mut self.task).await.map_err(|_| super::LaunchError::SupervisorLost)
     }
@@ -252,21 +249,39 @@ pub async fn launch(
     env: &Environment,
     events: impl Events,
 ) -> Result<Launch, LaunchError> {
+    let client_error = |error: &super::LaunchError| LaunchError::from_client(harness, error);
+    let refused = |message: String| LaunchError::new(harness, Failure::SpawnFailed, message);
+    let is_codex = harness == ExecutorHarness::Codex;
+    let found = common::resolve(env, is_codex, false);
+    // As in the TypeScript application, a Codex that is not there is told after what is wrong with the job.
+    if let Err(error) = &found
+        && !(is_codex && matches!(error, super::LaunchError::ExecutableMissing(_)))
+    {
+        return Err(client_error(error));
+    }
     if !common::valid_marker(&spec.launch_marker) {
-        return Err(LaunchError::new(harness, Failure::SpawnFailed, INVALID_MARKER));
+        return Err(refused(INVALID_MARKER.into()));
     }
+    if is_codex {
+        codex::check(spec)?;
+    }
+    let mut command = found.map_err(|error| client_error(&error))?;
     let limits = spec.limits;
-    let client_error = |error| LaunchError::from_client(harness, &error);
-    if limits.heartbeat.is_zero() || limits.turns == 0 || spec.model.as_ref().is_some_and(|s| s.starts_with('-')) {
-        return Err(client_error(super::LaunchError::InvalidOptions));
+    if limits.heartbeat.is_zero() || limits.turns == 0 {
+        return Err(client_error(&super::LaunchError::InvalidOptions));
     }
-    let mut command = common::resolve(env, harness == ExecutorHarness::Codex, false).map_err(client_error)?;
+    // The client could take it for an option.
+    for (name, value) in [("model", &spec.model), ("effort", &spec.effort)] {
+        if value.as_ref().is_some_and(|value| value.starts_with('-')) {
+            return Err(refused(format!("the {name} must not begin with -")));
+        }
+    }
     let (version, files) = match harness {
         ExecutorHarness::ClaudeCode => {
             let (model, effort) = (spec.model.as_deref(), spec.effort.as_deref());
             let version = claude::qualify(&mut command, model, effort, limits)
                 .await
-                .map_err(client_error)?;
+                .map_err(|error| client_error(&error))?;
             command.arguments = claude::arguments(&spec.launch_marker, model, effort, limits.turns);
             (version, None)
         }
@@ -277,7 +292,7 @@ pub async fn launch(
     };
     command.environment = command.environment.with("AI_USAGE_DELEGATION_DEPTH", "1");
     command.directory = Some(spec.checkout.clone());
-    let process = Process::start(&command).map_err(client_error)?;
+    let process = Process::start(&command).map_err(|error| client_error(&error))?;
     let pid = process.pid;
     let stop = Stop::default();
     let control = stop.clone();
@@ -286,7 +301,7 @@ pub async fn launch(
         let observer = Observer(events);
         let mut state = Stream::new(&observer.0, files);
         let end = process.run(&input, limits, &control.token, &mut state, &observer).await;
-        state.finish(end, limits, control.reason.get().copied(), &input)
+        state.finish(end, limits, control.reason.get().copied())
     });
     Ok(Launch {
         args: command.arguments,

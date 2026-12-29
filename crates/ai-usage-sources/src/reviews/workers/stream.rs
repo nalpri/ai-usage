@@ -101,10 +101,10 @@ impl Codex {
         None
     }
 
-    fn reason(&self, code: Option<i32>, prompt: &str) -> Option<String> {
+    fn reason(&self, code: Option<i32>) -> Option<String> {
         if let Some((name, detail)) = &self.failure {
             let detail = detail.as_deref().map(clean).unwrap_or_default();
-            if detail.is_empty() || echoes(&detail, prompt, self.text.as_deref()) {
+            if detail.is_empty() {
                 return Some((*name).into());
             }
             return Some(format!("{name}: {}", cut(&detail, 200)));
@@ -131,14 +131,6 @@ fn clean(detail: &str) -> String {
         text = shape.replace_all(&text, "[redacted]").into_owned();
     }
     single_spaced(&text)
-}
-
-// Check before shortening the diagnostic. A long echo could otherwise leave a private prefix.
-fn echoes(detail: &str, prompt: &str, answer: Option<&str>) -> bool {
-    [Some(prompt), answer].into_iter().flatten().any(|private| {
-        let private = clean(private);
-        !private.is_empty() && (detail.contains(&private) || private.contains(detail))
-    })
 }
 
 enum Client {
@@ -187,15 +179,9 @@ impl<'a, E> Stream<'a, E> {
         Self { events, client }
     }
 
-    pub(super) fn finish(self, end: End, limits: Limits, requested: Option<Termination>, prompt: &str) -> Outcome {
+    pub(super) fn finish(self, end: End, limits: Limits, requested: Option<Termination>) -> Outcome {
         let mut outcome = match self.client {
-            Client::Claude(mut messages, model) => {
-                if let Some(result) = &mut messages.result
-                    && let Some(subtype) = result["subtype"].as_str()
-                    && (subtype.chars().any(char::is_control) || echoes(subtype, prompt, result["result"].as_str()))
-                {
-                    result["subtype"] = Value::Null;
-                }
+            Client::Claude(messages, model) => {
                 let result = messages.result.as_ref().unwrap_or(&Value::Null);
                 Outcome {
                     failure_reason: messages.failure(end, limits),
@@ -213,7 +199,7 @@ impl<'a, E> Stream<'a, E> {
             Client::Codex(mut state, files) => {
                 state.text = state.text.or_else(|| files.last_message());
                 Outcome {
-                    failure_reason: state.reason(end.exit_code, prompt),
+                    failure_reason: state.reason(end.exit_code),
                     duration_ms: end.wall_ms,
                     final_text: state.text.as_deref().map(|text| bound(text).to_owned()),
                     native_session_id: state.session,

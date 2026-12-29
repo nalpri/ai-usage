@@ -42,7 +42,8 @@ fn check_checkout(path: &Path) -> Result<(), LaunchError> {
         "the checkout carries .codex/config.toml, which Codex would load beneath the read-only overrides; remove or rename it before delegating to Codex"))
 }
 
-pub(super) async fn prepare(command: &mut ProcessCommand, spec: &Spec) -> Result<(String, Files), LaunchError> {
+/// What can be told before the client is looked for.
+pub(super) fn check(spec: &Spec) -> Result<(), LaunchError> {
     if !spec.private_directory.is_absolute() {
         return Err(refused("the private directory must be an absolute path"));
     }
@@ -54,6 +55,10 @@ pub(super) async fn prepare(command: &mut ProcessCommand, spec: &Spec) -> Result
     {
         return Err(refused("the effort must be a short token (letters, digits, - or _)"));
     }
+    Ok(())
+}
+
+pub(super) async fn prepare(command: &mut ProcessCommand, spec: &Spec) -> Result<(String, Files), LaunchError> {
     check_checkout(&spec.checkout)?;
     let request = spec.limits.request;
     let version = common::probe(command, "--version", 256 * 1024, request)
@@ -154,7 +159,7 @@ impl Files {
         let token = scan::delegation_token(&spec.launch_marker);
         let output = spec.private_directory.join(format!("{token}.last-message.txt"));
         // A stale file could supply somebody else's answer, or redirect the client's write.
-        if !matches!(output.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        if output.symlink_metadata().is_ok() {
             return Err(refused("the private output path is not available"));
         }
         let mut files = Self { output, schema: None };
