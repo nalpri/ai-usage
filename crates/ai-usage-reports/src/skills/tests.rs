@@ -164,7 +164,7 @@ fn a_name_restored_from_inventory_has_a_provisional_verdict_after_invocation_los
     let response = joined(&data, &inventory);
     assert!(response.skills[0].verdict_provisional);
     assert_eq!(response.evidence.harness_incompleteness.invocation, ["claude", "codex"]);
-    assert!(!response.evidence.is_lower_bound("opencode", Tier::Declared));
+    assert!(!response.evidence.harness_incompleteness.invocation_unattributed);
 }
 
 fn add_harnesses(data: &mut Dataset, number: usize) {

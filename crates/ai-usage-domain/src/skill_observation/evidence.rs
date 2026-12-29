@@ -124,13 +124,6 @@ impl Evidence {
         lost.invocation.truncate(maximum);
     }
 
-    pub fn is_lower_bound(&self, harness: &str, tier: Tier) -> bool {
-        let lost = &self.harness_incompleteness;
-        lost.invocation_unattributed
-            || lost.invocation.iter().any(|key| key == harness)
-            || (!tier.is_invocation() && (lost.exposure_unattributed || lost.exposure.iter().any(|key| key == harness)))
-    }
-
     /// A single invocation proves use. Absence needs every harness.
     pub fn provisional(&self, invoked: bool) -> bool {
         !invoked && self.invocation_lower_bound
@@ -168,12 +161,21 @@ mod tests {
     use super::*;
     use Tier::{Declared, Exposed, Inferred};
 
+    /// What the page makes of the losses: whether there may be more than it counted.
+    fn is_lower_bound(evidence: &Evidence, harness: &str, tier: Tier) -> bool {
+        let lost = &evidence.harness_incompleteness;
+        let is_named = |keys: &[String]| keys.iter().any(|key| key == harness);
+        lost.invocation_unattributed
+            || is_named(&lost.invocation)
+            || (!tier.is_invocation() && (lost.exposure_unattributed || is_named(&lost.exposure)))
+    }
+
     #[test]
     fn only_a_claim_of_absence_needs_a_complete_pass() {
         let evidence = Evidence::resolve(Collection::default(), true, false, false, &[]);
         assert!(evidence.provisional(false));
         assert!(!evidence.provisional(true));
-        assert!(evidence.is_lower_bound("future", Declared));
+        assert!(is_lower_bound(&evidence, "future", Declared));
     }
 
     #[test]
@@ -185,7 +187,7 @@ mod tests {
         let evidence = Evidence::resolve(Collection::default(), false, false, false, &[stored, presentation]);
         assert_eq!(evidence.skipped, 2);
         assert!(evidence.invocation_lower_bound);
-        assert!(evidence.is_lower_bound("codex", Inferred));
+        assert!(is_lower_bound(&evidence, "codex", Inferred));
     }
 
     #[test]
@@ -197,8 +199,8 @@ mod tests {
             };
             let evidence = Evidence::resolve(Collection::default(), false, cut, false, &[losses]);
             assert!(evidence.lower_bound);
-            assert!(evidence.is_lower_bound("claude", Exposed));
-            assert!(!evidence.is_lower_bound("claude", Declared));
+            assert!(is_lower_bound(&evidence, "claude", Exposed));
+            assert!(!is_lower_bound(&evidence, "claude", Declared));
             assert!(!evidence.provisional(false));
         }
     }
@@ -212,11 +214,11 @@ mod tests {
         };
         let mut evidence = Evidence::resolve(collection, false, false, false, &[]);
         evidence.lose_counts(["opencode", "opencode"], false);
-        assert!(evidence.is_lower_bound("codex", Inferred));
-        assert!(evidence.is_lower_bound("codex", Exposed));
-        assert!(evidence.is_lower_bound("opencode", Exposed));
-        assert!(!evidence.is_lower_bound("opencode", Inferred));
-        assert!(!evidence.is_lower_bound("claude", Declared));
+        assert!(is_lower_bound(&evidence, "codex", Inferred));
+        assert!(is_lower_bound(&evidence, "codex", Exposed));
+        assert!(is_lower_bound(&evidence, "opencode", Exposed));
+        assert!(!is_lower_bound(&evidence, "opencode", Inferred));
+        assert!(!is_lower_bound(&evidence, "claude", Declared));
         assert_eq!(evidence.harness_incompleteness.exposure, ["opencode"]);
     }
 
@@ -227,7 +229,7 @@ mod tests {
         evidence.limit_keys(1);
         assert_eq!(evidence.harness_incompleteness.invocation, ["🖥"]);
         assert!(evidence.harness_incompleteness.exposure_unattributed);
-        assert!(evidence.is_lower_bound("other", Declared));
+        assert!(is_lower_bound(&evidence, "other", Declared));
     }
 
     #[test]

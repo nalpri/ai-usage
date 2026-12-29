@@ -30,9 +30,33 @@ struct Answer {
     joined: String,
 }
 
+/// Whether TypeScript came to each verdict, with nothing in doubt: also to the two that offer to remove a Skill.
+fn reach_every_verdict(examples: &[Example]) {
+    let answers = examples.iter().flat_map(|example| &example.answers);
+    let skills: Vec<Value> = answers
+        .flat_map(|answer| {
+            let joined: Value = serde_json::from_str(&answer.joined).unwrap();
+            joined["skills"].as_array().unwrap().clone()
+        })
+        .collect();
+    for (verdict, is_candidate) in [
+        ("invoked", false),
+        ("invoked-unmanaged", false),
+        ("offered-only", true),
+        ("never-observed", true),
+    ] {
+        let is_it = |skill: &Value| {
+            skill["verdict"] == verdict
+                && skill["deletionCandidate"] == is_candidate
+                && skill["verdictProvisional"] == false
+        };
+        assert!(skills.iter().any(is_it), "nothing is {verdict} for certain");
+    }
+}
+
 fn compare(text: &[u8]) {
     let examples: Vec<Example> = serde_json::from_slice(text).unwrap();
-    assert!(!examples.is_empty());
+    reach_every_verdict(&examples);
     let order = TextOrder::new().unwrap();
     for (index, example) in examples.into_iter().enumerate() {
         let home = TempDir::new().unwrap();
@@ -68,7 +92,8 @@ fn the_page_dataset_and_join_match_typescript_byte_for_byte() {
 #[ignore = "needs Bun and the TypeScript dependencies"]
 fn other_stores_and_inventories_match_typescript() {
     let seed = std::env::var("SEED").unwrap_or_else(|_| std::process::id().to_string());
-    let homes = std::env::var("HOMES").unwrap_or_else(|_| "40".to_owned());
+    let homes = std::env::var("HOMES").unwrap_or_else(|_| "100".to_owned());
+    eprintln!("SEED={seed} HOMES={homes}");
     let generator = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/make-skills.js");
     let home = TempDir::new().unwrap();
     let made = Command::new("bun")
