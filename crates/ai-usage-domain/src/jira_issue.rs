@@ -42,11 +42,6 @@ impl IssueKey {
         is_key.then(|| Self(text.to_owned()))
     }
 
-    /// Reads a key that somebody may have written with blanks around it or in small letters.
-    pub fn written(text: &str) -> Option<Self> {
-        Self::new(&trimmed(text).to_uppercase())
-    }
-
     /// From the key of a link of a task. Only the site that `acli` is signed in to can be asked.
     pub fn of_link(link: &str) -> Option<Self> {
         let link = JiraIssueKey::parse(link).filter(JiraIssueKey::is_of_default_site)?;
@@ -91,6 +86,13 @@ impl fmt::Display for IssueKey {
     }
 }
 
+/// The key in a text that somebody may have written with blanks around it or in small letters. It may be longer than an
+/// [`IssueKey`] can be: a look that has such a key is not stored, and one without any is.
+pub fn written_key(text: &str) -> Option<String> {
+    let key = trimmed(text).to_uppercase();
+    names_an_issue(&key).then_some(key)
+}
+
 /// One issue at one time.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IssueLook {
@@ -103,10 +105,14 @@ pub struct IssueLook {
 }
 
 impl IssueLook {
-    /// Whether a reader of the store takes it: one with a comment whose name is too long, or says nothing, has none.
+    /// Whether a reader of the store takes it. None takes one with too long a key of its parent, or with a comment whose
+    /// name is too long or says nothing.
     pub fn is_storable(&self) -> bool {
         let found = self.found.as_ref().ok();
-        found.is_none_or(|found| found.comments.iter().all(Comment::has_a_name))
+        found.is_none_or(|found| {
+            let parent_has_room = found.parent.as_deref().is_none_or(|key| !is_longer(key, MAX_SHORT));
+            parent_has_room && found.comments.iter().all(Comment::has_a_name)
+        })
     }
 
     pub const fn outcome(&self) -> &'static str {
@@ -129,7 +135,8 @@ pub struct Issue {
     pub comment_count: Option<u64>,
     /// Whether the status is one that the configuration names as handed over to somebody else.
     pub is_handed_off: bool,
-    pub parent: Option<IssueKey>,
+    /// The key of the issue that it is a part of, as [`written_key`] reads it.
+    pub parent: Option<String>,
     pub sprint: Option<String>,
     pub status: Option<Status>,
     pub summary: Option<String>,
@@ -214,8 +221,44 @@ mod tests {
         let long = |units: usize| format!("{}-1", "K".repeat(units - 2));
         assert!(IssueKey::new(&long(MAX_SHORT)).is_some());
         assert_eq!(IssueKey::new(&long(MAX_SHORT + 1)), None);
-        assert_eq!(IssueKey::written("\u{feff} key-1\n"), IssueKey::new("KEY-1"));
-        assert_eq!(IssueKey::written("ß-1"), IssueKey::new("SS-1"));
+    }
+
+    #[test]
+    fn a_key_that_somebody_wrote_is_read_however_long_it_is() {
+        for (text, key) in [
+            ("\u{feff} key-1\n", Some("KEY-1")),
+            ("ß-1", Some("SS-1")),
+            ("KEY-0", None),
+            ("KEY", None),
+        ] {
+            assert_eq!(written_key(text).as_deref(), key, "{text}");
+        }
+        let long = format!("{}-1", "K".repeat(MAX_SHORT));
+        assert_eq!(written_key(&long), Some(long));
+    }
+
+    #[test]
+    fn a_look_with_too_long_a_name_is_not_stored() {
+        let look = |parent: usize, comment: usize| IssueLook {
+            machine_id: "desk".to_owned(),
+            key: IssueKey::new("KEY-1").unwrap(),
+            looked_at: Instant::parse("2026-07-15T10:00:00.000Z").unwrap(),
+            found: Ok(Issue {
+                parent: Some(format!("{}-1", "K".repeat(parent - 2))),
+                comments: vec![Comment {
+                    author: CutText::new("Ann", MAX_PERSON),
+                    created_at: Instant::parse("2026-07-15T10:00:00.000Z").unwrap(),
+                    excerpt: CutText::new("", MAX_EXCERPT),
+                    id: "x".repeat(comment),
+                }],
+                ..Issue::default()
+            }),
+            message: None,
+        };
+        assert!(look(MAX_SHORT, MAX_COMMENT_ID).is_storable());
+        assert!(!look(MAX_SHORT + 1, MAX_COMMENT_ID).is_storable());
+        assert!(!look(MAX_SHORT, MAX_COMMENT_ID + 1).is_storable());
+        assert!(!look(MAX_SHORT, 0).is_storable());
     }
 
     #[test]

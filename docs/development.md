@@ -277,12 +277,15 @@ bun crates/ai-usage-store-writer/tests/typescript/pull-request-tasks.js golden
 cargo test --package ai-usage-store-writer --test pull_request_tasks -- --include-ignored
 ```
 
-And after a change to `jira-sync.ts`, `work-fact-store.ts`, `work-thread-waits.ts` or `work-thread-jira-intake.ts`, which say
-which tickets a run looks at, what is left for the next one, and which tasks go on:
+And after a change to `jira-issue-source.ts` or `jira-sync.ts` of `usage-engine-runtime`, or to `work-fact-store.ts`,
+`work-thread-waits.ts` or `work-thread-jira-intake.ts`, which say which tickets a run looks at, what is left for the next
+one, and which tasks go on. The cases are what the TypeScript source does, and both the store and the source of the Rust
+engine are held against them:
 
 ```sh
 bun crates/ai-usage-store-writer/tests/typescript/jira-issues.js golden
 cargo test --package ai-usage-store-writer --test jira_issues -- --include-ignored
+cargo test --package ai-usage-engine --bin ai-usage-engine jira_issues -- --include-ignored
 ```
 
 After a change to `session-launch-edge-store.ts` there:

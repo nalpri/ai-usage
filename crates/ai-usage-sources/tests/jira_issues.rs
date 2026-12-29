@@ -170,6 +170,13 @@ async fn what_is_wrong_with_one_issue_stops_no_other() {
         ),
         (1, r#" {"error":{"code":"500"}} "#, "network", "Jira returned HTTP 500"),
         (1, r#"{"status":400}"#, "network", "Jira returned HTTP 400"),
+        // The first number counts, also when it is no status. The issue is not gone.
+        (
+            1,
+            r#"{"status":500.5,"code":404}"#,
+            "network",
+            "Jira returned HTTP 500.5",
+        ),
     ] {
         let machine = having([2, 3, 4, 5]);
         machine.answers("KEY-1", code, text);
@@ -368,6 +375,12 @@ async fn a_search_that_finds_nothing_out_says_why() {
             "acli discovery unauthenticated (exit 2)",
         ),
         (1, r#"{"status":404}"#, NotFound, "acli discovery not-found (exit 1)"),
+        (
+            1,
+            r#"{"status":500.5,"code":404}"#,
+            Network,
+            "acli discovery network (exit 1)",
+        ),
         (0, "", Invalid, "acli returned an unexpected issue search shape"),
         (
             0,

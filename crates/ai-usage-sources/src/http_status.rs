@@ -1,10 +1,17 @@
 //! The HTTP status in what a program of a provider prints when it was refused.
 
 use ai_usage_domain::usage_row::exact_count;
-use serde_json::Value;
+use serde_json::{Number, Value};
 
-/// The status that a body holds under one of its usual names: itself, or the part of it that tells of the error.
+/// The status that a body holds under one of its usual names: itself, or the part of it that tells of the error. There is
+/// none when the number there is a fraction.
 pub(crate) fn http_status(body: &Value) -> Option<u16> {
+    exact_count(&stated_status(body)?).and_then(|status| u16::try_from(status).ok())
+}
+
+/// The number that stands for the status. The first one in the range of a status is it, also a fraction such as `500.5`:
+/// what comes after it is not asked, so that a body that cannot be trusted never says that something is not there.
+pub(crate) fn stated_status(body: &Value) -> Option<Number> {
     [Some(body), body.get("error"), body.get("response")]
         .into_iter()
         .flatten()
@@ -14,13 +21,16 @@ pub(crate) fn http_status(body: &Value) -> Option<u16> {
 }
 
 /// A number, or a text of three digits.
-fn status_of(value: &Value) -> Option<u16> {
+fn status_of(value: &Value) -> Option<Number> {
     let status = match value {
-        Value::String(text) if text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_digit()) => text.parse().ok(),
-        Value::Number(number) => exact_count(number).and_then(|status| u16::try_from(status).ok()),
-        Value::String(_) | Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
+        Value::String(text) if text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_digit()) => {
+            text.parse::<u16>().ok()?.into()
+        }
+        Value::Number(number) => number.clone(),
+        Value::String(_) | Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => return None,
     };
-    status.filter(|status| (100..=599).contains(status))
+    let is_in_range = status.as_f64().is_some_and(|status| (100.0..=599.0).contains(&status));
+    is_in_range.then_some(status)
 }
 
 #[cfg(test)]
@@ -41,6 +51,9 @@ mod tests {
             (json!({ "response": { "httpStatus": "599" } }), Some(599)),
             (json!({ "status": 401.0 }), Some(401)),
             (json!({ "status": 4.04e2 }), Some(404)),
+            // Whatever comes after a fraction is not asked.
+            (json!({ "status": 500.5, "code": 404 }), None),
+            (json!({ "status": 599.5, "code": 404 }), Some(404)),
             (json!({ "status": 99 }), None),
             (json!({ "status": 600 }), None),
             (json!({ "status": "0404" }), None),

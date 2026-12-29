@@ -7,9 +7,10 @@
     clippy::unwrap_used,
     reason = "the helpers of these tests fail with the test, and say what they met"
 )]
-#![allow(unreachable_pub, reason = "it is a part of each test program")]
+#![allow(dead_code, unreachable_pub, reason = "each test program uses a part of it")]
 
 use std::collections::BTreeMap;
+use std::fmt::{self, Display, Formatter};
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -24,7 +25,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::older_stores::{Rows, contents_of};
+use super::older_stores::{Rows, contents_of};
 
 /// The tables that a case fills or that the reconciliation writes, in the order that their rows need each other.
 const TABLES: [&str; 16] = [
@@ -70,6 +71,23 @@ struct Store {
     writer: StoreWriter,
 }
 
+/// Where a test is, which is told when an act fails.
+struct Place(String);
+
+impl Display for Place {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("in {self}");
+        }
+    }
+}
+
 impl Store {
     fn new() -> Self {
         let directory = TempDir::new().unwrap();
@@ -101,7 +119,7 @@ impl Store {
     /// Does each step of a case, and holds the answers and every table of the store against those of the reference.
     fn agrees_on<Facts: DeserializeOwned>(&mut self, case: &Case, act: Act<Facts>) {
         for (at, step) in case.steps.iter().enumerate() {
-            let place = format!("step {at} of \"{}\"", case.name);
+            let place = Place(format!("step {at} of \"{}\"", case.name));
             self.hold(&step.before);
             let mut expected = contents_of(&self.path).rows;
             for (table, rows) in &step.changed {
@@ -195,6 +213,15 @@ pub fn failure_of(error: &StoreError) -> Value {
 /// Holds an act against what the program of this name says of the cases and of stores at random. `SEED` makes the stores
 /// of an earlier run again, and `STORES` says how many.
 pub fn agree_at_random<Facts: DeserializeOwned>(program: &str, act: Act<Facts>) {
+    agree_at_random_on(program, Some, act);
+}
+
+/// The same on what is made of each case, if anything is.
+pub fn agree_at_random_on<Facts: DeserializeOwned>(
+    program: &str,
+    make: impl FnMut(String) -> Option<String>,
+    act: Act<Facts>,
+) {
     let seed = std::env::var("SEED").unwrap_or_else(|_| std::process::id().to_string());
     let stores = std::env::var("STORES").unwrap_or_else(|_| "40".to_owned());
     eprintln!("SEED={seed} STORES={stores}");
@@ -202,7 +229,7 @@ pub fn agree_at_random<Facts: DeserializeOwned>(program: &str, act: Act<Facts>) 
     let mut typescript = Command::new("bun")
         .arg(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/typescript")
+                .join("../ai-usage-store-writer/tests/typescript")
                 .join(program),
         )
         .args(["compare", &seed, &stores])
@@ -212,7 +239,7 @@ pub fn agree_at_random<Facts: DeserializeOwned>(program: &str, act: Act<Facts>) 
         .spawn()
         .unwrap();
     let lines = BufReader::new(typescript.stdout.take().unwrap()).lines();
-    let met = agree(lines.map(Result::unwrap), act);
+    let met = agree(lines.map(Result::unwrap).filter_map(make), act);
     assert!(typescript.wait().unwrap().success());
     println!("{met:#?}");
 }

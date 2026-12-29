@@ -7,7 +7,7 @@
 mod checkpoint;
 mod known;
 
-use ai_usage_domain::jira_issue::{IssueKey, IssueLook, comments_json};
+use ai_usage_domain::jira_issue::{IssueLook, comments_json};
 use ai_usage_store::{StoreError, StoreFailure};
 use rusqlite::{Connection, params};
 
@@ -19,8 +19,8 @@ const IMPORT: &str = "importJiraIssueObservations";
 /// Looks that stay of one issue.
 const RETAINED: u32 = 5;
 
-/// Stores looks at issues, no two at the same one, in one transaction. One with a comment whose name has no room, or that
-/// has none, leaves everything as it is.
+/// Stores looks at issues, no two at the same one, in one transaction. One that no reader would take, since the name of a
+/// comment or the key of the parent has no room, leaves everything as it is.
 pub fn import_looks(writer: &mut StoreWriter, looks: &[IssueLook]) -> Result<(), StoreError> {
     let looks: Vec<_> = looks.iter().filter(|look| look.is_storable()).collect();
     writer.transaction(IMPORT, |store| {
@@ -61,7 +61,7 @@ fn insert(store: &Connection, look: &IssueLook) -> Result<(), StoreFailure> {
             found.and_then(|found| found.updated_at).map(|at| at.to_string()),
             found.and_then(|found| found.assignee.as_ref()),
             found.and_then(|found| found.sprint.as_ref()),
-            found.and_then(|found| found.parent.as_ref()).map(IssueKey::as_str),
+            found.and_then(|found| found.parent.as_ref()),
             found.and_then(|found| found.comment_count),
             comments,
             found.and_then(|found| found.address.as_ref()),

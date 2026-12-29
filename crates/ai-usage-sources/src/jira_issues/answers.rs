@@ -3,7 +3,7 @@
 //! spoils the answer.
 
 use ai_usage_domain::jira_issue::{
-    Comment, Issue, IssueKey, MAX_COMMENTS, MAX_EXCERPT, MAX_PERSON, MAX_SHORT, Status, StatusCategory,
+    Comment, Issue, IssueKey, MAX_COMMENTS, MAX_EXCERPT, MAX_PERSON, MAX_SHORT, Status, StatusCategory, written_key,
 };
 use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::stringify;
@@ -62,10 +62,10 @@ impl View {
             is_handed_off: false,
             parent: match of("parent") {
                 None => None,
-                Some(Value::String(parent)) => IssueKey::written(parent),
+                Some(Value::String(parent)) => written_key(parent),
                 Some(Value::Object(parent)) => match parent.get("key") {
                     None | Some(Value::Null) => None,
-                    Some(parent) => IssueKey::written(parent.as_str()?),
+                    Some(parent) => written_key(parent.as_str()?),
                 },
                 Some(_) => return None,
             },
@@ -261,25 +261,31 @@ impl<'a> Document<'a> {
     }
 }
 
-/// The site that `acli jira auth status` says the login is for: a line with nothing but `Site:` and a host of Atlassian.
+/// The site that `acli jira auth status` says the login is for: a line with nothing but `Site:` and a host of Atlassian,
+/// which may also stand on a later line when nothing is in between.
+///
+/// Each part of the text is gone over at most a few times, however often it says `Site:`.
 pub(super) fn site_of(status: &str) -> Option<String> {
-    status.match_indices("Site:").find_map(|(at, label)| {
-        let (before, rest) = (status.get(..at)?, status.get(at + label.len()..)?);
-        let is_at_start = |text: &str| {
-            text.rsplit(is_line_end)
-                .next()
-                .is_some_and(|line| trimmed(line).is_empty())
-        };
-        let rest = rest.trim_start_matches(is_blank);
-        let is_of_host = |character: char| character.is_ascii_alphanumeric() || matches!(character, '.' | '-');
-        let (host, after) = rest.split_at(rest.find(|character| !is_of_host(character)).unwrap_or(rest.len()));
-        let is_alone = after
-            .split(is_line_end)
-            .next()
-            .is_some_and(|line| trimmed(line).is_empty());
-        let is_site = host.strip_suffix(SITES).is_some_and(|name| !name.is_empty());
-        (is_at_start(before) && is_alone && is_site).then(|| format!("https://{}", host.to_ascii_lowercase()))
-    })
+    let mut rest = status;
+    loop {
+        // The end of a line is a blank as well.
+        let line = rest.trim_start_matches(is_blank);
+        if let Some(host) = line.strip_prefix("Site:").and_then(host_alone) {
+            return Some(format!("https://{}", host.to_ascii_lowercase()));
+        }
+        rest = line.get(line.find(is_line_end)?..)?;
+    }
+}
+
+/// The host of Atlassian that this text begins with, after blanks. `None` when something else is on its line.
+fn host_alone(text: &str) -> Option<&str> {
+    let text = text.trim_start_matches(is_blank);
+    let is_of_host = |character: char| character.is_ascii_alphanumeric() || matches!(character, '.' | '-');
+    let (host, after) = text.split_at(text.find(|character| !is_of_host(character)).unwrap_or(text.len()));
+    let after = after.trim_start_matches(|character| is_blank(character) && !is_line_end(character));
+    let is_alone = after.is_empty() || after.starts_with(is_line_end);
+    let is_site = host.strip_suffix(SITES).is_some_and(|name| !name.is_empty());
+    (is_alone && is_site).then_some(host)
 }
 
 const fn is_line_end(character: char) -> bool {
@@ -289,20 +295,39 @@ const fn is_line_end(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
-    use ai_usage_domain::jira_issue::comments_json;
+    use ai_usage_domain::jira_issue::{IssueLook, comments_json};
     use serde::Deserialize;
     use serde_json::json;
 
-    use super::super::search::found_in;
+    use super::super::look::why_unseen;
+    use super::super::search::{Found, found_in, why_none};
     use super::*;
+    use crate::http_status::stated_status;
+
+    /// The keys that a search finds, and whether there may be more.
+    type Keys = (Vec<String>, bool);
 
     /// Answers of `acli`, each with what the TypeScript reader makes of it.
     #[derive(Deserialize)]
     struct Answers {
-        searches: Vec<(String, Value)>,
+        refusals: Vec<(String, Refused)>,
+        searches: Vec<(String, Option<Keys>)>,
         sites: Vec<(String, Option<String>)>,
         views: Vec<(String, Value)>,
+    }
+
+    /// How a look and a search end that are refused with an answer: what each one comes to, and what it says.
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(rename_all = "camelCase")]
+    struct Refused {
+        /// Whether the next looks are not taken any more.
+        is_for_all: bool,
+        look: (String, String),
+        search: (String, String),
+        /// The number that both take for the status of HTTP.
+        status: Option<String>,
     }
 
     fn read(view: &str) -> Option<Value> {
@@ -310,47 +335,87 @@ mod tests {
         let View { issue, needs_site } = View::of_answer(view, &key)?;
         let mut told = json!({
             "assigneeLabel": issue.assignee, "commentCount": issue.comment_count,
-            "comments": comments_json(&issue.comments).unwrap(), "parentKey": issue.parent.as_ref().map(IssueKey::as_str),
-            "sprint": issue.sprint, "status": issue.status.as_ref().map(|status| &*status.name),
-            "statusCategory": issue.status.map(|status| status.category.as_str()), "summary": issue.summary,
+            "comments": comments_json(&issue.comments).unwrap(), "parentKey": issue.parent, "sprint": issue.sprint,
+            "status": issue.status.as_ref().map(|status| &*status.name),
+            "statusCategory": issue.status.as_ref().map(|status| status.category.as_str()), "summary": issue.summary,
             "updatedAt": issue.updated_at,
         });
         // One of these that says nothing is left out, and is no `null`.
-        if let Some(address) = issue.address {
-            told["url"] = address.into();
+        if let Some(address) = &issue.address {
+            told["url"] = address.as_str().into();
         }
         if needs_site {
             told["browserSiteRequired"] = true.into();
         }
+        let look = IssueLook {
+            machine_id: "desk".to_owned(),
+            key,
+            looked_at: ai_usage_domain::instant::Instant::parse("2026-07-15T10:00:00.000Z").unwrap(),
+            found: Ok(issue),
+            message: None,
+        };
+        if !look.is_storable() {
+            told["isTaken"] = false.into();
+        }
         Some(told)
     }
 
+    fn refused(answer: &str) -> Refused {
+        let look = why_unseen(1, answer);
+        let search = why_none(1, answer);
+        let body = json_input::from_str::<Value>(answer).unwrap_or_default();
+        Refused {
+            is_for_all: look.is_for_all,
+            look: (look.unseen.as_str().to_owned(), look.message),
+            search: (search.outcome.as_str().to_owned(), search.message),
+            status: stated_status(&body).map(|status| stringify(&status.into())),
+        }
+    }
+
     fn compare(answers: &str) {
-        let Answers { searches, sites, views } = json_input::from_str(answers).unwrap();
-        for (view, expected) in views {
+        let answers: Answers = json_input::from_str(answers).unwrap();
+        for (view, expected) in answers.views {
             assert_eq!(read(&view).unwrap_or_default(), expected, "{view}");
         }
-        for (search, expected) in searches {
-            let found = found_in(&search).map(|found| found.keys);
-            let keys = expected.get("keys").and_then(Value::as_array).map(|keys| {
-                let mut each: Vec<IssueKey> = Vec::new();
-                for key in keys.iter().filter_map(|key| IssueKey::new(key.as_str()?)) {
-                    if !each.contains(&key) {
-                        each.push(key);
-                    }
-                }
-                each
+        for (search, expected) in answers.searches {
+            let expected = expected.map(|(keys, is_truncated)| Found {
+                keys: keys.iter().map(|key| IssueKey::new(key).unwrap()).collect(),
+                is_truncated,
             });
-            assert_eq!(found, keys, "{search}");
+            assert_eq!(found_in(&search), expected, "{search}");
         }
-        for (status, expected) in sites {
+        for (status, expected) in answers.sites {
             assert_eq!(site_of(&status), expected, "{status:?}");
+        }
+        for (answer, expected) in answers.refusals {
+            assert_eq!(refused(&answer), expected, "{answer}");
         }
     }
 
     #[test]
     fn an_answer_of_acli_is_read_as_the_typescript_reader_reads_it() {
         compare(include_str!("../../tests/golden/jira-issue-answers.json"));
+    }
+
+    /// As much as `acli` may print. The engine does nothing else meanwhile.
+    #[test]
+    fn a_site_is_looked_for_in_no_time_whatever_the_status_says() {
+        for part in [
+            "Site:",
+            "Site:\n",
+            "Site: ",
+            "\n",
+            " ",
+            "Site:a.atlassian.net x\n",
+            "a",
+            "Site:\n\n\n\n\n\n\n\n",
+        ] {
+            let status = part.repeat(512 * 1024 / part.len());
+            let started = Instant::now();
+            assert_eq!(site_of(&status), None, "{part:?}");
+            // It takes a few milliseconds, and minutes when each `Site:` has the whole text read again.
+            assert!(started.elapsed() < Duration::from_secs(5), "{part:?}");
+        }
     }
 
     #[test]
