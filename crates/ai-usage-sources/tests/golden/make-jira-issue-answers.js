@@ -198,6 +198,13 @@ const VIEW_TEXTS = [
   '{"key":"KEY-7","fields":{"comment":[{"created":"2026-07-14T10:00:00Z","author":1e400,"body":1e400}]}}',
   '{"key":"KEY-7","self":1e400,"fields":{"status":"Done"}}',
 ];
+const SEARCH_TEXTS = [
+  ...[127, 128, 5000].flatMap((depth) => [
+    `[{"key":"KEY-7","fields":{"description":${deep(depth)}}}]`,
+    `{"issues":[{"key":"KEY-7","fields":{"description":${deep(depth)}}}],"total":1,"names":${deep(depth)}}`,
+  ]),
+  ...['[{"key":1e400}]', '{"issues":1e400}', '{"issues":[{"key":"KEY-7"}],"total":1e400}', '1e400'],
+];
 const ROW = { fields: { summary: 'Water the pond' }, key: 'KEY-7' };
 const rows = (count) => Array.from({ length: count }, (_, index) => ({ key: `KEY-${index + 1}` }));
 const SEARCHES = [
@@ -233,7 +240,14 @@ const REFUSED_TEXTS = [
   ...['99', '99.9', '100', '100.5', '401.25', '599', '599.0000000000001', '600', '-404', '-0', '1e21', '1e400'],
   ...['404.0', '4.04e2', '40400e-2', '500.50', '404.000000000000001', '"0404"', '"+40"', '"404 "', '"40"', '"4e2"'],
   ...['"\u0664\u0660\u0664"', '""', 'true', '[404]', '{"status":404}'],
-].flatMap((status) => [`{"status":${status}}`, `{"status":${status},"code":401}`]);
+]
+  .flatMap((status) => [`{"status":${status}}`, `{"status":${status},"code":401}`])
+  .concat(
+    [127, 128, 5000].flatMap((depth) => [
+      `{"status":404,"details":${deep(depth)}}`,
+      `{"error":{"code":"401","details":${deep(depth)}}}`,
+    ]),
+  );
 const SITES = [
   'Site: garden.atlassian.net',
   '✓ Authenticated\n  Site: Garden-1.Atlassian.net\n  Site:\tgarden-1.x.atlassian.net \r\n  Email: ann@example.com\n',
@@ -336,7 +350,7 @@ const refused = async (stdout) => {
 };
 const answers = answersOf({
   refusals: await linesOf([...textsOf(refusals), ...(seed === undefined ? REFUSED_TEXTS : [])], refused),
-  searches: await linesOf(textsOf(searches), found),
+  searches: await linesOf([...textsOf(searches), ...(seed === undefined ? SEARCH_TEXTS : [])], found),
   sites: await linesOf([...new Set(sites)], parseJiraAuthSite),
   views: await linesOf([...textsOf(views), ...(seed === undefined ? VIEW_TEXTS : [])], told),
 });

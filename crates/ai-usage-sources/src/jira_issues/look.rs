@@ -1,7 +1,6 @@
 //! The looks at issues, a few at once.
 
 use ai_usage_domain::jira_issue::{Issue, IssueKey, IssueLook, MAX_LOOKS, MAX_MESSAGE};
-use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::text::{cut, trimmed};
 use ai_usage_domain::unseen::Unseen;
@@ -9,14 +8,13 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::ProcessError;
 use ai_usage_platform::process::environment::Environment;
 use futures_util::{StreamExt as _, stream};
-use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 use tokio_util::sync::CancellationToken;
 
 use super::answers::{View, site_of};
 use super::{Acli, NOT_INSTALLED};
 use crate::client_answers::Failure;
-use crate::http_status::{http_status, stated_status};
+use crate::http_status::{body_of, http_status, stated_status};
 
 /// The looks that are taken at once.
 const AT_ONCE: usize = 3;
@@ -108,7 +106,7 @@ pub(super) fn why_unseen(exit_code: i32, answer: &str) -> Failure {
         let message = format!("acli exited {exit_code} without output (network failure or not signed in)");
         return Failure::of_all(Unseen::Network, message);
     }
-    let Ok(body) = json_input::from_str::<Value>(answer) else {
+    let Some(body) = body_of(answer) else {
         let message = format!("acli exited {exit_code} with an unreadable body");
         return Failure::of_one(Unseen::Invalid, message);
     };
