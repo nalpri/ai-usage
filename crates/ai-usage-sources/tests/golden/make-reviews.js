@@ -94,7 +94,7 @@ const revisions = {
 const pin =
   codexAccountFingerprint({ type: 'chatgpt', email: 'client@example.invalid' }, { accountId: 'synthetic' }) ?? '';
 
-/** The tools of the stand-ins are where the own path of this machine leads. The answers name another one. */
+/** The tools of the stand-ins are where the own path of this machine leads. The answers only say `$PATH`. */
 const tools = process.env.PATH.split(':').filter(isAbsolute).join(':');
 
 /** Gives `use` a home with the checkout, the stand-in for both clients and what it is to do. */
@@ -298,7 +298,7 @@ const reviewOf = (client) =>
     const read = (name) =>
       readFileSync(join(place.home, name), 'utf8')
         .replaceAll(place.home, '$HOME')
-        .replaceAll(`PATH=${tools}`, 'PATH=/usr/bin:/bin');
+        .replaceAll(`PATH=${tools}`, 'PATH=$PATH');
     const lines = (name) => read(name).trimEnd().split('\n');
     const isCodex = client === 'codex';
     return {

@@ -625,7 +625,7 @@
       "HOME=$HOME",
       "LANG=C",
       "LC_ALL=C",
-      "PATH=/usr/bin:/bin",
+      "PATH=$PATH",
       "TZ=UTC",
       "XDG_CONFIG_HOME=$HOME/xdg"
     ],
@@ -718,7 +718,7 @@
       "HOME=$HOME",
       "LANG=C",
       "LC_ALL=C",
-      "PATH=/usr/bin:/bin",
+      "PATH=$PATH",
       "TZ=UTC",
       "XDG_CONFIG_HOME=$HOME/xdg"
     ],

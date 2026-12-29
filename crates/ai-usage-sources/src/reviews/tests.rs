@@ -10,7 +10,7 @@ use std::{
     pin::pin,
     sync::{
         Arc, LazyLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 use tempfile::TempDir;
@@ -45,6 +45,7 @@ struct Observer {
     block_turn: bool,
     block_heartbeat: bool,
     refuses_beats: Arc<AtomicBool>,
+    beats: Arc<AtomicUsize>,
 }
 impl Events for Observer {
     async fn record(&self, event: Event) -> bool {
@@ -64,6 +65,7 @@ impl Events for Observer {
                 !self.reject_turn
             }
             Event::Heartbeat => {
+                self.beats.fetch_add(1, Ordering::Relaxed);
                 self.heartbeat.notify_one();
                 if self.block_heartbeat {
                     std::future::pending::<()>().await;
@@ -117,7 +119,7 @@ async fn dead(pid: u32) {
     let pid = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     within(async {
-        while matches!(waitid(WaitId::Pid(pid), options), Ok(None)) {
+        while matches!(waitid(WaitId::Pid(pid), options), Ok(None) | Err(Errno::INTR)) {
             sleep(Duration::from_millis(5)).await;
         }
     })
@@ -147,7 +149,7 @@ fn script(program: &Path, text: &str) {
     }
 }
 
-/// Where the own path of the tests leads: some systems have nothing in `/usr/bin`. The recorded answers name another path.
+/// Where the own path of the tests leads: some systems have nothing in `/usr/bin`. The recorded answers only say `$PATH`.
 fn tools() -> String {
     let path = std::env::var_os("PATH").unwrap();
     let absolute = std::env::split_paths(&path).filter(|directory| directory.is_absolute());
@@ -325,7 +327,7 @@ async fn compare(codex: bool) {
         fs::read_to_string(fixture.home.join(name))
             .unwrap()
             .replace(fixture.home.to_str().unwrap(), "$HOME")
-            .replace(&format!("PATH={}", tools()), "PATH=/usr/bin:/bin")
+            .replace(&format!("PATH={}", tools()), "PATH=$PATH")
     };
     for name in ["args", "environment"] {
         assert!(
@@ -452,10 +454,7 @@ async fn codex_lost_contact_cannot_confirm_interruption() {
         let outcome = f.run(true).await;
         assert_eq!(outcome.kind, Kind::Lost);
         match mode {
-            "hang" => assert_eq!(
-                outcome.failure_reason.as_deref(),
-                Some("Codex stop requested without a confirmed interrupted turn; reservation retained")
-            ),
+            "hang" => assert_eq!(outcome.failure_reason.as_deref(), Some(UNCONFIRMED)),
             _ => compare_end(true, mode, &outcome),
         }
         assert!(!outcome.codex.unwrap().stop_confirmed);
@@ -463,8 +462,8 @@ async fn codex_lost_contact_cannot_confirm_interruption() {
     }
 }
 
-/// The end of its output and the refusal of what it is sent are both there to be noticed. Which one is looked at first
-/// must not be chance, so several clients are asked.
+/// The client is dead by then, so the end of its output and the refusal of what it is sent are both there to be noticed.
+/// Which one is looked at first must not be chance, so several clients are asked.
 #[tokio::test]
 async fn a_codex_that_ended_before_the_turn_starts_is_a_lost_contact() {
     for _ in 0..8 {
@@ -533,9 +532,12 @@ async fn repeated_termination_before_and_after_the_ack_sends_one_interrupt() {
                     while f.asked("turn/interrupt") == 0 {
                         sleep(Duration::from_millis(5)).await;
                     }
-                    // The beats go on while a stop waits. The first two may be from before it.
-                    for _ in 0..3 {
-                        f.observer.heartbeat.notified().await;
+                    // The beats go on while a stop waits, also when they are refused. The first two may be from before it.
+                    for is_refused in [false, true] {
+                        f.observer.refuses_beats.store(is_refused, Ordering::Relaxed);
+                        for _ in 0..3 {
+                            f.observer.heartbeat.notified().await;
+                        }
                     }
                 })
                 .await;
@@ -548,10 +550,7 @@ async fn repeated_termination_before_and_after_the_ack_sends_one_interrupt() {
         assert!(outcome.result_excerpt.as_deref() == Some("partial"), "{mode}");
         match mode {
             "stop-lost" => compare_end(true, mode, &outcome),
-            "unconfirmed" => assert_eq!(
-                outcome.failure_reason.as_deref(),
-                Some("Codex stop requested without a confirmed interrupted turn; reservation retained")
-            ),
+            "unconfirmed" => assert_eq!(outcome.failure_reason.as_deref(), Some(UNCONFIRMED)),
             _ => assert_eq!(outcome.failure_reason.as_deref(), Some(INTERRUPTED)),
         }
         let confirmed = matches!(mode, "early" | "wait");
@@ -615,6 +614,39 @@ async fn a_silent_turn_goes_on_beating_until_a_beat_is_refused() {
     let outcome = finish(launch).await;
     assert_eq!(outcome.failure_reason.as_deref(), Some(INTERRUPTED));
     assert!(outcome.codex.unwrap().stop_confirmed);
+}
+
+/// A machine that was busy for long says once that the review lives, as a timer of JavaScript does.
+#[tokio::test]
+async fn beats_that_were_missed_are_not_made_up_for() {
+    let mut f = Fixture::new("wait");
+    f.spec.limits.heartbeat = LONG / 10;
+    let launch = f.start(true).await.unwrap();
+    within(f.observer.turn.notified()).await;
+    pass(LONG / 2).await;
+    within(f.observer.heartbeat.notified()).await;
+    settle().await;
+    assert_eq!(f.observer.beats.load(Ordering::Relaxed), 1);
+    launch.terminate();
+    assert!(finish(launch).await.codex.unwrap().stop_confirmed);
+}
+
+#[tokio::test]
+async fn a_beat_that_never_returns_does_not_hold_a_stop() {
+    let mut f = Fixture::new("unconfirmed");
+    f.observer.block_heartbeat = true;
+    let launch = f.start(true).await.unwrap();
+    within(f.observer.heartbeat.notified()).await;
+    launch.terminate();
+    within(async {
+        while f.asked("turn/interrupt") == 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    settle().await;
+    pass(LONG).await;
+    assert_eq!(finish(launch).await.failure_reason.as_deref(), Some(UNCONFIRMED));
 }
 
 #[tokio::test]
