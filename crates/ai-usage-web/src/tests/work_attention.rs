@@ -70,9 +70,9 @@ async fn there_is_room_beside_three_reads(server: &Server) {
             assert_eq!(status, StatusCode::OK, "{body}");
         }
     });
-    let endless = futures_util::future::join_all((0..3).map(|_| server.post(ATTENTION, "{}").send()));
+    let endless = (0..3).map(|_| Box::pin(server.post(ATTENTION, "{}").send()));
     tokio::select! {
         () = &mut others => {}
-        answers = endless => panic!("{answers:?}"),
+        (answer, ..) = futures_util::future::select_all(endless) => panic!("{answer:?}"),
     }
 }

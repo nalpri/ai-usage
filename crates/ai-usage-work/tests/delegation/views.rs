@@ -1,5 +1,6 @@
 //! The bounded view, proposed judgments and strict qualification reader against the TypeScript application.
 
+use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::json_output::{sha256_hex, stringify, to_string};
 use ai_usage_domain::review::EvaluationAuthor;
 use ai_usage_domain::vocabulary::Vocabulary as _;
@@ -9,7 +10,7 @@ use ai_usage_work::delegation::stored::{self, StoredQualification};
 use ai_usage_work::delegation::view::{project, summarize, summary_json};
 use serde_json::{Value, json};
 
-use super::{Decision, JobRefusal, Refusal, Selection, decision_value, from_str, instant, qualify, sound, vectors};
+use super::{Decision, JobRefusal, Refusal, Selection, decision_value, instant, qualify, sound, vectors};
 
 const VECTORS: &str = include_str!("../golden/delegation-views.json");
 const STEPS: &[&str] = &[

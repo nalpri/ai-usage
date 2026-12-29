@@ -47,39 +47,6 @@ impl Issues {
     }
 }
 
-pub(crate) const LOST_NAME: &str = "holds U+FFFD or half of a character, so that two of its names may be read as one";
-
-/// What is said of a document that is refused because one of its entries [has a lost name](has_lost_name).
-pub(crate) fn lost_name(path: &str) -> Vec<Issue> {
-    let mut issues = Issues::default();
-    issues.add(path, LOST_NAME);
-    issues.into_vec()
-}
-
-/// Whether a name in an entry has U+FFFD, which is also what half of a character reads as
-/// ([`json_input`](ai_usage_domain::json_input)). The TypeScript application still tells two such names apart, and would
-/// refuse the account that one of them names where the other is allowed. An entry like that cannot be left out alone,
-/// since it may be what forbids an account.
-///
-/// Asked of an entry that is read, and of no other: one that is left out anyway names nothing. `shown` are its members
-/// that are no names.
-pub(crate) fn has_lost_name(entry: &Value, shown: &[&str]) -> bool {
-    let is_lost = |(name, member): (&String, &Value)| !shown.contains(&name.as_str()) && has_lost_text(member);
-    entry.as_object().is_some_and(|members| members.iter().any(is_lost))
-}
-
-pub(crate) fn has_lost_text(value: &Value) -> bool {
-    let is_lost = |text: &str| text.contains(char::REPLACEMENT_CHARACTER);
-    match value {
-        Value::String(text) => is_lost(text),
-        Value::Array(items) => items.iter().any(has_lost_text),
-        Value::Object(members) => members
-            .iter()
-            .any(|(name, member)| is_lost(name) || has_lost_text(member)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => false,
-    }
-}
-
 /// The members of an object.
 pub(crate) fn record(value: &Value) -> Option<&Map<String, Value>> {
     value.as_object().filter(|_| !is_out_of_range(value))
