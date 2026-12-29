@@ -351,7 +351,9 @@ fn a_directory_that_took_the_place_of_another_is_left_alone() {
 /// The terminal tells this program alone to stop, for Codex is no part of its group.
 #[test]
 fn codex_ends_with_the_registration_that_is_stopped() {
-    for (signal, exit_code) in [(Signal::INT, 130), (Signal::TERM, 143)] {
+    // While it is asked what it has, and while it is told what to add.
+    let lists = "if [ $1 = list ]; then echo '[]'; exit; fi\n";
+    for (does, signal, exit_code) in [("", Signal::INT, 130), (lists, Signal::TERM, 143)] {
         let home = Home::new();
         for name in OWN {
             fs::create_dir(home.at(name)).unwrap();
@@ -360,7 +362,7 @@ fn codex_ends_with_the_registration_that_is_stopped() {
         fs::create_dir(home.at(".codex")).unwrap();
         symlink("/bin/sh", home.at("programs/codex")).unwrap();
         // It says who it is, and nothing more until somebody ends it.
-        fs::write(home.at("work/mcp"), "echo $$ > asked\nkill -STOP $$\n").unwrap();
+        fs::write(home.at("work/mcp"), format!("{does}echo $$ > asked\nkill -STOP $$\n")).unwrap();
         let mut registration = register(&home);
         registration.arg("codex").stdout(Stdio::piped()).stderr(Stdio::piped());
         let registration = registration.spawn().unwrap();

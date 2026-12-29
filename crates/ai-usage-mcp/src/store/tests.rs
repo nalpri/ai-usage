@@ -9,7 +9,7 @@ use std::time::Duration;
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_store_writer::StoreWriter;
 use jiff::Timestamp;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, duplex, split};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, duplex, split};
 use tokio::time::timeout;
 
 use super::*;
@@ -115,38 +115,6 @@ fn a_store_tells_what_it_told_in_typescript() {
     runtime
         .block_on(async { timeout(Duration::from_secs(60), conversation).await })
         .unwrap();
-}
-
-/// More than may wait for the client: whatever comes at once is answered before anything is read again.
-#[test]
-fn a_client_that_reads_gets_all_that_it_asked_for_at_once() {
-    let Recorded {
-        now,
-        zone,
-        jobs,
-        mut places,
-        ..
-    } = recorded();
-    let home = tempfile::tempdir().unwrap();
-    let clock = Clock::frozen(now);
-    let server = server(home.path(), clock, TimeZone::get(&zone).unwrap());
-    let index = places
-        .iter()
-        .position(|case| case.about == "as much as an answer may hold");
-    let Case { there, mut asked, .. } = places.swap_remove(index.unwrap());
-    put(&server.store.path, there, &jobs, &clock);
-    let (call, answer) = asked.remove(0);
-    let Answer::Long { length, .. } = answer else {
-        panic!("the answer is short");
-    };
-    let often = 34 * 1024 * 1024 / length;
-    let (mut client, output) = duplex(64 * 1024);
-    let asked = format!("{call}\n").repeat(often);
-    let mut told = Vec::new();
-    let conversation = async { tokio::join!(server.serve(asked.as_bytes(), output), client.read_to_end(&mut told)) };
-    let runtime = crate::runtime().unwrap();
-    let ended = runtime.block_on(async { timeout(Duration::from_secs(60), conversation).await });
-    assert_eq!(ended.unwrap().1.unwrap(), often * (length + 1));
 }
 
 /// Puts it in the place of the store, and gives the writer that goes on.

@@ -6,7 +6,6 @@
 //! waits for it, and what a client asked for before it left is still told. A command for the engine runs beside the
 //! conversation, until it ends or is cancelled. A request that was cancelled is not answered.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use ai_usage_control::bounds;
@@ -16,7 +15,6 @@ use ai_usage_domain::json_output::stringify;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{self, JoinError, JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -43,10 +41,6 @@ const DELEGATIONS: &str = "Delegation (AI Usage): when a task contains a self-co
 const CHUNK: usize = 64 * 1024;
 /// With the end of its line. A longer message ends the conversation, since nobody can tell where the next one begins.
 const LONGEST_MESSAGE: usize = 10 * 1024 * 1024;
-/// So many bytes of answers may wait for the client to read them. The next one waits until there is room for it.
-const MOST_UNREAD: u32 = 32 * 1024 * 1024;
-/// A client that makes no room for an answer in that time does not read them.
-const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// For the last answers, once the client sends nothing more.
 const LAST_ANSWERS: Duration = Duration::from_secs(1);
 /// For the engine to stop what the client asked for. The client of the engine gives it one second.
@@ -61,13 +55,14 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    /// Answers a client until it has nothing more to say, or does not read what it is told.
+    /// Answers a client until it has nothing more to say, or does not listen any more.
     pub(crate) async fn serve(
         &self,
         mut input: impl AsyncRead + Unpin,
         output: impl AsyncWrite + Unpin + Send + 'static,
     ) {
-        let (answers, writing) = Answers::to(output);
+        let (answers, lines) = unbounded_channel();
+        let writing = tokio::spawn(write(output, lines));
         let mut conversation = Conversation {
             answers,
             client: None,
@@ -78,8 +73,7 @@ impl Server {
         let mut chunk = vec![0; CHUNK];
         // What came of a line so far.
         let mut line = Vec::new();
-        let mut is_heard = true;
-        while is_heard {
+        loop {
             tokio::select! {
                 read = input.read(&mut chunk) => {
                     let Ok(length @ 1..) = read else { break };
@@ -93,13 +87,12 @@ impl Server {
                     };
                     let (lines, rest) = received.split_at(end);
                     line.extend_from_slice(lines);
-                    let messages = line.split(|byte| *byte == b'\n').filter_map(Message::read);
-                    is_heard = conversation.hear(messages).await;
+                    conversation.hear(line.split(|byte| *byte == b'\n').filter_map(Message::read));
                     line = rest.strip_prefix(b"\n").unwrap_or(rest).to_vec();
                 }
-                Some(ended) = conversation.commands.join_next_with_id() => is_heard = conversation.tell(ended).await,
+                Some(ended) = conversation.commands.join_next_with_id() => conversation.tell(ended),
                 // The client does not listen any more.
-                () = conversation.answers.lines.closed() => break,
+                () = conversation.answers.closed() => break,
             }
         }
         conversation.end(writing).await;
@@ -107,7 +100,9 @@ impl Server {
 }
 
 struct Conversation<'a> {
-    answers: Answers,
+    /// The lines that the client did not read yet. A task of its own writes them, so a client that is slow to read them is
+    /// heard all the same, above all when it cancels something. It is told everything that it asked for, however much that is.
+    answers: UnboundedSender<Vec<u8>>,
     /// What the client called itself when it introduced itself, as [`name_of`] keeps it.
     client: Option<String>,
     /// Each gives the result of a call.
@@ -151,9 +146,8 @@ struct Request {
 }
 
 impl Conversation<'_> {
-    /// Takes the messages that came in together. A cancellation among them is for any of the requests. Gives `false` when the
-    /// client does not listen any more, as everything here that answers.
-    async fn hear(&mut self, messages: impl Iterator<Item = Message>) -> bool {
+    /// Takes the messages that came in together. A cancellation among them is for any of the requests.
+    fn hear(&mut self, messages: impl Iterator<Item = Message>) {
         let (mut requests, mut cancelled) = (Vec::new(), Vec::new());
         for Message { id, method, params } in messages {
             match (id, Method::named(&method)) {
@@ -165,9 +159,7 @@ impl Conversation<'_> {
                 }),
                 (Some(id), None) => {
                     let failure = Failure::new(ErrorCode::MethodNotFound, "Method not found");
-                    if !self.answers.send(answer(&id, Err(failure))).await {
-                        return false;
-                    }
+                    self.say(answer(&id, Err(failure)));
                 }
                 (None, _) if method == "notifications/cancelled" => {
                     cancelled.extend(params.as_ref().and_then(cancelled_request));
@@ -184,14 +176,11 @@ impl Conversation<'_> {
             }
         }
         for request in requests.into_iter().filter(|request| !request.is_cancelled) {
-            if !self.take(request).await {
-                return false;
-            }
+            self.take(request);
         }
-        true
     }
 
-    async fn take(&mut self, Request { id, method, params, .. }: Request) -> bool {
+    fn take(&mut self, Request { id, method, params, .. }: Request) {
         let params = params.as_ref();
         let outcome = match method {
             Method::Initialize => self.initialize(params),
@@ -199,14 +188,11 @@ impl Conversation<'_> {
             Method::ListTools => self.list_tools(params),
             Method::CallTool => match self.call_tool(params) {
                 Ok(Step::Done(result)) => Ok(result),
-                Ok(Step::Ask(operation, command)) => {
-                    self.ask(id, operation, command);
-                    return true;
-                }
+                Ok(Step::Ask(operation, command)) => return self.ask(id, operation, command),
                 Err(failure) => Err(failure),
             },
         };
-        self.answers.send(answer(&id, outcome)).await
+        self.say(answer(&id, outcome));
     }
 
     fn initialize(&mut self, params: Option<&Value>) -> Result<String, Failure> {
@@ -278,17 +264,24 @@ impl Conversation<'_> {
         self.running.push(Running { id, cancelled, task });
     }
 
-    async fn tell(&mut self, ended: Result<(task::Id, String), JoinError>) -> bool {
+    fn tell(&mut self, ended: Result<(task::Id, String), JoinError>) {
         let (task, outcome) = match ended {
             Ok((task, result)) => (task, Ok(result)),
             // A defect of this program. Whoever waits for the answer is told all the same.
             Err(error) => (error.id(), Err(Failure::new(ErrorCode::Internal, "Internal error"))),
         };
         let Some(index) = self.running.iter().position(|running| running.task == task) else {
-            return true;
+            return;
         };
         let Running { id, cancelled, .. } = self.running.remove(index);
-        cancelled.is_cancelled() || self.answers.send(answer(&id, outcome)).await
+        if !cancelled.is_cancelled() {
+            self.say(answer(&id, outcome));
+        }
+    }
+
+    fn say(&self, line: Vec<u8>) {
+        // The end of the writer ends the conversation.
+        drop(self.answers.send(line));
     }
 
     /// The client is gone, or said its last word: nobody waits for the engine any more.
@@ -318,41 +311,9 @@ fn cancelled_request(params: &Value) -> Option<RequestId> {
     RequestId::read(&params["requestId"]).filter(|_| is_valid)
 }
 
-/// The answers that wait for the client. A task of its own writes them, so a client that is slow to read them holds
-/// nothing up while there is room.
-struct Answers {
-    lines: UnboundedSender<Line>,
-    /// One permit for each byte that may still wait.
-    room: Arc<Semaphore>,
-}
-
-struct Line {
-    text: Vec<u8>,
-    /// What it takes until it is written.
-    _room: OwnedSemaphorePermit,
-}
-
-impl Answers {
-    fn to(output: impl AsyncWrite + Unpin + Send + 'static) -> (Self, JoinHandle<()>) {
-        let (lines, received) = unbounded_channel();
-        let room = Arc::new(Semaphore::new(MOST_UNREAD as usize));
-        (Self { lines, room }, tokio::spawn(write(output, received)))
-    }
-
-    /// Gives `false` when the client closed the output, or reads nothing. The end of the writer gives all the room back.
-    async fn send(&self, text: Vec<u8>) -> bool {
-        let length = u32::try_from(text.len()).map_or(MOST_UNREAD, |length| length.min(MOST_UNREAD));
-        let room = Arc::clone(&self.room).acquire_many_owned(length);
-        match timeout(LONGEST_PAUSE, room).await {
-            Ok(Ok(room)) => self.lines.send(Line { text, _room: room }).is_ok(),
-            Ok(Err(_)) | Err(_) => false,
-        }
-    }
-}
-
-async fn write(mut output: impl AsyncWrite + Unpin, mut lines: UnboundedReceiver<Line>) {
+async fn write(mut output: impl AsyncWrite + Unpin, mut lines: UnboundedReceiver<Vec<u8>>) {
     while let Some(line) = lines.recv().await {
-        if output.write_all(&line.text).await.is_err() || output.flush().await.is_err() {
+        if output.write_all(&line).await.is_err() || output.flush().await.is_err() {
             return;
         }
     }
@@ -365,8 +326,7 @@ pub(crate) mod tests {
     use ai_usage_config::paths::{Environment, RuntimePaths};
     use ai_usage_platform::clock::Clock;
     use jiff::tz::TimeZone;
-    use tokio::io::{duplex, split};
-    use tokio::time::Instant;
+    use tokio::io::{AsyncBufReadExt as _, BufReader, duplex, split};
 
     use super::*;
     use crate::tools;
@@ -397,17 +357,20 @@ pub(crate) mod tests {
         server(Path::new("/nowhere"), Clock::from_environment().unwrap(), TimeZone::UTC)
     }
 
-    /// A question that is so long, with its end.
-    fn ping(length: usize) -> String {
+    /// A question that is so long with the end of its line, and its answer.
+    fn ping(id: usize, length: usize) -> (String, String) {
         let [head, tail] = [r#"{"jsonrpc":"2.0","method":"ping","id":""#, "\"}\n"];
-        format!("{head}{}{tail}", "x".repeat(length - head.len() - tail.len()))
+        let mut id = id.to_string();
+        id.push_str(&"x".repeat(length - head.len() - id.len() - tail.len()));
+        let answer = format!(r#"{{"result":{{}},"jsonrpc":"2.0","id":"{id}"}}"#);
+        (format!("{head}{id}{tail}"), answer)
     }
 
     #[tokio::test]
     async fn what_comes_with_the_end_of_a_line_counts_as_a_part_of_it() {
         let server = server_without_a_home();
         // The library of the TypeScript server looks at how much it holds before it cuts the lines off, too.
-        let (longest, next) = (ping(LONGEST_MESSAGE), ping(100));
+        let [longest, next] = [(1, LONGEST_MESSAGE), (2, 100)].map(|(id, length)| ping(id, length).0);
         let (beginning, end) = longest.split_at(LONGEST_MESSAGE - 1);
         for (parts, answers) in [
             ([beginning, end, &next], 2),
@@ -423,47 +386,31 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_client_that_reads_nothing_is_left_after_a_while() {
-        let (mut client, connection) = duplex(CHUNK);
-        let (input, output) = split(connection);
+    #[tokio::test]
+    async fn a_client_that_reads_late_is_heard_and_told_everything() {
+        // More than anybody would call slow.
+        const OFTEN: usize = 40;
         let server = server_without_a_home();
-        let asked = ping(MEBIBYTE);
-        // It goes on asking, and never says that this was all.
-        let asking = async { while client.write_all(asked.as_bytes()).await.is_ok() {} };
-        let conversation = async {
-            tokio::select! {
-                () = server.serve(input, output) => {}
-                () = asking => panic!("the server stopped reading before it left"),
+        let (client, connection) = duplex(CHUNK);
+        let (input, output) = split(connection);
+        let (told, mut asked) = split(client);
+        let mut told = BufReader::new(told).lines();
+        let asking = async {
+            let pings = Vec::from_iter((0..OFTEN).map(|id| ping(id, MEBIBYTE)));
+            for (question, _) in &pings {
+                asked.write_all(question.as_bytes()).await.unwrap();
             }
+            for (_, answer) in &pings {
+                assert!(told.next_line().await.unwrap().as_ref() == Some(answer));
+            }
+            // And the conversation goes on.
+            let (question, answer) = ping(OFTEN, 100);
+            asked.write_all(question.as_bytes()).await.unwrap();
+            assert_eq!(told.next_line().await.unwrap(), Some(answer));
+            asked.shutdown().await.unwrap();
         };
-        let begun = Instant::now();
-        timeout(10 * LONGEST_PAUSE, conversation).await.unwrap();
-        assert_eq!(begun.elapsed(), LONGEST_PAUSE + LAST_ANSWERS);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_answer_waits_for_its_room() {
-        let (mut client, output) = duplex(CHUNK);
-        let (answers, _writing) = Answers::to(output);
-        let line = || vec![b'x'; MEBIBYTE];
-        for _ in 0..MOST_UNREAD as usize / MEBIBYTE {
-            assert!(answers.send(line()).await);
-        }
-        // One more, for which the client makes room at the last moment.
-        let mut read = vec![0; MEBIBYTE];
-        let reading = async {
-            tokio::time::sleep(LONGEST_PAUSE - Duration::from_millis(1)).await;
-            client.read_exact(&mut read).await.unwrap();
-        };
-        let (is_heard, ()) = tokio::join!(answers.send(line()), reading);
-        assert!(is_heard);
-        // And another one, whose client closes the output.
-        let begun = Instant::now();
-        let closing = async { drop(client) };
-        let (is_heard, ()) = tokio::join!(answers.send(line()), closing);
-        assert!(!is_heard);
-        assert_eq!(begun.elapsed(), Duration::ZERO);
+        let conversation = async { tokio::join!(server.serve(input, output), asking) };
+        timeout(Duration::from_secs(60), conversation).await.unwrap();
     }
 
     #[test]
