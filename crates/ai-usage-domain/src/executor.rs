@@ -126,7 +126,7 @@ fn is_printable(text: &str, maximum: usize) -> bool {
     !text.chars().all(is_blank) && !is_longer(text, maximum) && !text.chars().any(char::is_control)
 }
 
-fn is_fingerprint(text: &str) -> bool {
+pub fn is_fingerprint(text: &str) -> bool {
     text.len() == FINGERPRINT_DIGITS && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
