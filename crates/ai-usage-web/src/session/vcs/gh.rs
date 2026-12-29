@@ -160,3 +160,41 @@ fn canonical(mut url: Url) -> String {
     url.set_fragment(None);
     url.into()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+
+    fn head() -> Head {
+        Head {
+            branch: "main".to_owned(),
+            owner_path: "fixture/project".to_owned(),
+            web_url: "https://github.com/fixture/project".to_owned(),
+        }
+    }
+
+    async fn is_waiting<F: Future>(mut lookup: std::pin::Pin<&mut F>) -> bool {
+        poll_fn(|context| Poll::Ready(lookup.as_mut().poll(context).is_pending())).await
+    }
+
+    /// Without a gh on the `PATH`, a lookup ends as soon as it has its turn.
+    #[tokio::test]
+    async fn a_fifth_lookup_waits_and_one_that_leaves_gives_its_turn_to_the_next() {
+        let pull_requests = PullRequests::new(&Environment::default(), Duration::from_secs(5));
+        let stopping = CancellationToken::new();
+        let mut places: Vec<_> = (0..4).map(|_| pull_requests.turns.try_acquire().unwrap()).collect();
+        let mut fifth = Box::pin(pull_requests.resolve(head(), &stopping));
+        let mut sixth = pin!(pull_requests.resolve(head(), &stopping));
+        assert!(is_waiting(fifth.as_mut()).await);
+        assert!(is_waiting(sixth.as_mut()).await);
+        drop(fifth);
+        assert!(is_waiting(sixth.as_mut()).await);
+        drop(places.pop());
+        let ended = poll_fn(|context| Poll::Ready(sixth.as_mut().poll(context))).await;
+        assert!(matches!(ended, Poll::Ready(Err(Reason::ResolverUnavailable))));
+    }
+}

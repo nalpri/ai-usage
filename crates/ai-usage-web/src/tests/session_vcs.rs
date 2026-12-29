@@ -108,8 +108,10 @@ impl Fixture {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
+    /// No answer waits for a program to end by itself.
     async fn unavailable(&self, reason: &str) {
-        let (status, body) = self.answer(&self.question).await;
+        let answer = timeout(PATIENCE, self.answer(&self.question)).await;
+        let (status, body) = answer.unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, json!({"status":"unavailable","reason":reason}));
     }
@@ -304,7 +306,7 @@ impl axum::serve::Listener for OnePage {
 }
 
 #[tokio::test]
-async fn leaving_the_page_stops_the_group_and_gives_its_turn_to_a_page_that_still_waits() {
+async fn leaving_the_page_stops_the_group_and_gives_its_place_to_a_page_that_waits() {
     let fixture = Fixture::new(FAMILY);
     let mut pages = Vec::new();
     for _ in 0..4 {
@@ -326,19 +328,11 @@ async fn leaving_the_page_stops_the_group_and_gives_its_turn_to_a_page_that_stil
     fs::write(&next, r#"echo called >> "$HOME/called"; echo '[]'"#).unwrap();
     fs::rename(&next, fixture.home.path().join("behaviour")).unwrap();
     let called = fixture.home.path().join("called");
-    let mut waiting = [(); 2].map(|()| Box::pin(fixture.unavailable("not-found")));
-    // This clock leaps once nothing is being done any more: both read the store, and wait for their turn.
-    tokio::time::pause();
-    for page in &mut waiting {
-        assert!(timeout(Duration::from_millis(100), page).await.is_err());
-    }
-    tokio::time::resume();
+    let mut fifth = Box::pin(fixture.unavailable("not-found"));
+    assert!(timeout(Duration::from_millis(100), &mut fifth).await.is_err());
     assert!(!called.exists());
-    // The first of the two that wait leaves as well. One place becomes free, so it can only be the other one's.
-    let [fifth, sixth] = waiting;
-    drop(fifth);
     drop(pages.pop());
-    timeout(PATIENCE, sixth).await.unwrap();
+    fifth.await;
     assert_eq!(fs::read_to_string(called).unwrap(), "called\n");
     drop(pages);
     gone(&descendants).await;
