@@ -2,20 +2,27 @@
 //! `tests/golden/skills.js` says what the TypeScript application answers about such files, and what it makes of them.
 
 use std::collections::BTreeSet;
-use std::fs::{self, Permissions};
+use std::error::Error as _;
+use std::fs::{self, File, Permissions};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
 
 use ai_usage_config::files::ConfigFiles;
-use ai_usage_domain::instant::Instant as Moment;
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::clock::Clock;
+use ai_usage_store::StoreSnapshot;
+use ai_usage_store::local_projects::local_projects;
+use ai_usage_store::served::ServedRevision;
+use ai_usage_store::text_order::TextOrder;
 use axum::http::StatusCode;
 use reqwest::RequestBuilder;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
 use super::{Parts, Server, Store, answer_of, code_of, places};
@@ -23,8 +30,6 @@ use crate::services::Places;
 
 /// Longer than a test ever waits for something that comes.
 const LONGEST: Duration = Duration::from_secs(60);
-/// A writer waits this long for another program. A test that holds up a writer proves nothing once it took as long itself.
-const PATIENCE: Duration = Duration::from_secs(9);
 
 fn golden() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/skills.json")).unwrap()
@@ -130,6 +135,36 @@ impl Place {
             text = text.replace(full, name);
         }
         serde_json::from_str(&text).unwrap()
+    }
+
+    /// The settings of the library with these directories.
+    fn settings(&self, targets: &[&str]) -> Value {
+        let target = |path: &&str| {
+            let target = json!({ "enabled": true, "kind": "native", "path": self.at(path), "scope": "system" });
+            (path.replace("home/", ""), target)
+        };
+        let targets: Map<String, Value> = targets.iter().map(target).collect();
+        json!({ "sourceRepoPath": self.at("library"), "targets": targets })
+    }
+
+    fn saved_settings(&self) -> Value {
+        let text = fs::read_to_string(self.at(SETTINGS)).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()["skills"].clone()
+    }
+
+    fn links(&self) -> [PathBuf; 2] {
+        [FIRST, SECOND].map(|target| self.at(target).join("write-notes"))
+    }
+
+    /// Of the switches, of the one `SKILL.md` and of both directories.
+    fn locks(&self) -> [PathBuf; 4] {
+        let of_target = |target| {
+            let name = sha256_hex(self.at(target).to_str().unwrap());
+            self.at(&format!("{LOCKS}/{name}.lock"))
+        };
+        let switches = self.at("library/.skill-tracker/state.json.ai-usage.lock");
+        let markdown = self.at(&format!("{NOTES}.ai-usage.lock"));
+        [switches, markdown, of_target(FIRST), of_target(SECOND)]
     }
 
     /// The server of the person whose home is there.
@@ -249,59 +284,48 @@ async fn the_skills_are_shown_and_changed_as_by_the_typescript_application() {
 const FIRST: &str = "home/first";
 const SECOND: &str = "home/second";
 const NOTES: &str = "library/skills/write-notes/SKILL.md";
+const SETTINGS: &str = "home/.config/ai-usage/config.json";
+const LOCKS: &str = "home/.config/ai-usage/skills-projection-locks";
 const OLD: &str = "---\nname: write-notes\ndescription: To write notes\n---\n";
 
 /// A library with one Skill, and two directories that it belongs into.
 fn small() -> Place {
     let place = Place::new();
-    let target = |path: &str| {
-        let path = place.at(path);
-        json!({ "enabled": true, "kind": "native", "path": path, "scope": "system" })
-    };
-    let targets = json!({ "first": target(FIRST), "second": target(SECOND) });
-    let skills = json!({ "sourceRepoPath": place.at("library"), "targets": targets });
-    let settings = json!({ "skills": skills }).to_string();
+    let settings = json!({ "skills": place.settings(&[FIRST, SECOND]) }).to_string();
     place.plant(&json!([
         { "path": FIRST },
         { "path": SECOND },
+        { "path": "library/.skill-tracker", "mode": 0o700 },
         { "path": "library/skills/write-notes" },
         { "path": NOTES, "text": OLD },
         { "path": "home/.config/ai-usage", "mode": 0o700 },
-        { "path": "home/.config/ai-usage/config.json", "text": settings },
+        { "path": LOCKS, "mode": 0o700 },
+        { "path": SETTINGS, "text": settings },
     ]));
     place
 }
 
-/// The lock that a program of another host has for the second directory.
-struct Taken {
-    lock: PathBuf,
-    since: Instant,
-}
+/// A lock that another program has, with a named pipe in its place. Whoever wants the lock opens it to see whose it is, and
+/// only then can it be opened to write. So a test learns that somebody waits, however long that takes.
+struct Taken(PathBuf);
 
 impl Taken {
-    fn by_another_program(place: &Place) -> Self {
-        let locks = place.at("home/.config/ai-usage/skills-projection-locks");
-        fs::create_dir_all(&locks).unwrap();
-        fs::set_permissions(&locks, Permissions::from_mode(0o700)).unwrap();
-        let now = Moment::from(Clock::from_environment().unwrap().now());
-        let owner = json!({
-            "createdAt": now,
-            "heartbeatAt": now,
-            "hostname": "another-host",
-            "ownerId": "10000000-0000-4000-8000-000000000001",
-            "pid": 1,
-            "version": 1,
-        });
-        let lock = locks.join(format!("{}.lock", sha256_hex(place.at(SECOND).to_str().unwrap())));
-        let since = Instant::now();
-        fs::write(&lock, format!("{owner}\n")).unwrap();
-        Self { lock, since }
+    fn new(lock: &Path) -> Self {
+        assert!(Command::new("mkfifo").arg(lock).status().unwrap().success());
+        Self(lock.to_owned())
     }
 
-    /// Whether whoever waits for it still did so until now.
-    fn give_back(self) -> bool {
-        fs::remove_file(&self.lock).unwrap();
-        self.since.elapsed() < PATIENCE
+    /// Comes back once somebody looks at it.
+    async fn is_wanted(&self) {
+        let (says_so, is_wanted) = oneshot::channel();
+        let lock = self.0.clone();
+        // Not a thread of the runtime, which would wait for it when nobody ever comes.
+        thread::spawn(move || says_so.send(File::options().write(true).open(lock).map(drop)));
+        timeout(LONGEST, is_wanted).await.unwrap().unwrap().unwrap();
+    }
+
+    fn give_back(self) {
+        fs::remove_file(self.0).unwrap();
     }
 }
 
@@ -309,9 +333,9 @@ fn is_there(place: &Path) -> bool {
     place.symlink_metadata().is_ok()
 }
 
-async fn appears(place: &Path) {
+async fn comes_true(is_so: impl Fn() -> bool) {
     let coming = async {
-        while !is_there(place) {
+        while !is_so() {
             sleep(Duration::from_millis(10)).await;
         }
     };
@@ -352,35 +376,72 @@ async fn nothing_is_changed_for_who_does_not_say_that_it_is_a_page_of_this_serve
 
 #[tokio::test]
 async fn a_change_whose_page_left_comes_to_its_end_and_holds_up_no_other_request() {
-    for _ in 0..5 {
-        let place = small();
-        let [first, second] = [FIRST, SECOND].map(|target| place.at(target).join("write-notes"));
-        let taken = Taken::by_another_program(&place);
-        let server = place.server(place.at("no-store.sqlite")).await;
-        let page = tokio::spawn(sending(&server, "reconcileAll", "{}").send());
-        appears(&first).await;
-        page.abort();
-        let (status, _, labels) = answer_of(server.post("/api/v1/campaign/labelOverrides", "{}")).await;
-        let is_half_done = !is_there(&second);
-        if !taken.give_back() {
-            continue;
+    let place = small();
+    let ([first, second], locks) = (place.links(), place.locks());
+    let taken = Taken::new(&locks[3]);
+    let server = place.server(place.at("no-store.sqlite")).await;
+    let page = tokio::spawn(sending(&server, "reconcileAll", "{}").send());
+    taken.is_wanted().await;
+    assert!(is_there(&first));
+    page.abort();
+    let left = async {
+        loop {
+            if let Some(event) = server.told.take().first() {
+                return event["outcome"].clone();
+            }
+            sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(status, StatusCode::OK, "{labels}");
-        assert!(is_half_done);
-        appears(&second).await;
-        let (_, _, seen) = answer_of(sending(&server, "snapshot", "{}")).await;
-        assert_eq!(seen["summary"]["healthyProjectionCount"], 2, "{seen:#}");
+    };
+    assert_eq!(timeout(LONGEST, left).await.unwrap(), "interrupted");
+    let (status, _, labels) = answer_of(server.post("/api/v1/campaign/labelOverrides", "{}")).await;
+    assert_eq!(status, StatusCode::OK, "{labels}");
+    taken.is_wanted().await;
+    assert!(!is_there(&second));
+    taken.give_back();
+    comes_true(|| is_there(&second) && !locks.iter().any(|lock| is_there(lock))).await;
+    let (_, _, seen) = answer_of(sending(&server, "snapshot", "{}")).await;
+    assert_eq!(seen["summary"]["healthyProjectionCount"], 2, "{seen:#}");
+    let (status, _, done) = answer_of(sending(&server, "reconcileAll", "{}")).await;
+    assert_eq!((status, &done["actions"]), (StatusCode::OK, &json!([])));
+}
+
+/// Somebody saves other settings while a change waits for its turn.
+#[tokio::test]
+async fn a_change_that_had_to_wait_ends_by_the_settings_of_then() {
+    let save = json!({ "baseSha256": sha256_hex(OLD), "content": "Other.\n", "skillName": "write-notes" });
+    for (procedure, body, lock, config) in [
+        (
+            "toggleProjection",
+            json!({ "enabled": false, "skillName": "write-notes" }),
+            0,
+            "/snapshot/config",
+        ),
+        ("saveManagedMarkdown", save, 1, "/snapshot/config"),
+        ("createTargetDirectory", json!({ "targetId": "first" }), 2, "/config"),
+    ] {
+        let place = small();
+        let server = place.server(place.at("no-store.sqlite")).await;
         let (status, _, done) = answer_of(sending(&server, "reconcileAll", "{}")).await;
-        assert_eq!((status, &done["actions"]), (StatusCode::OK, &json!([])));
-        let locks: Vec<_> = place
-            .listing()
-            .into_iter()
-            .filter(|line| line.contains(".lock"))
-            .collect();
-        assert_eq!(locks, Vec::<String>::new());
-        return;
+        assert_eq!(status, StatusCode::OK, "{done:#}");
+        let taken = Taken::new(&place.locks()[lock]);
+        let change = tokio::spawn(answer_of(sending(&server, procedure, body.to_string())));
+        taken.is_wanted().await;
+        let settings = place.settings(&[SECOND]);
+        let saving = tokio::spawn(answer_of(sending(&server, "saveConfig", settings.to_string())));
+        // The answer shows the library, so it may have to wait for the same lock. The settings are there before.
+        comes_true(|| place.saved_settings() == settings).await;
+        taken.give_back();
+        let (status, _, saved) = saving.await.unwrap();
+        assert_eq!((status, &saved["config"]), (StatusCode::OK, &settings), "{procedure}");
+        let (status, _, answer) = change.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{procedure}: {answer:#}");
+        assert_eq!(answer.pointer(config), Some(&settings), "{procedure}");
+        // The first directory is none of the library any more, so nothing in it goes.
+        let links = place.links().map(|link| is_there(&link));
+        assert_eq!(links, [true, procedure != "toggleProjection"], "{procedure}");
+        assert_eq!(place.saved_settings(), settings, "{procedure}");
+        assert!(!place.locks().iter().any(|lock| is_there(lock)), "{procedure}");
     }
-    panic!("this machine is slower than a writer is patient");
 }
 
 #[tokio::test]
@@ -394,16 +455,48 @@ async fn of_two_saves_over_the_same_text_one_passes_and_the_other_is_told_of_the
             let save = json!({ "baseSha256": sha256_hex(&before), "content": text, "skillName": "write-notes" });
             answer_of(sending(&server, "saveManagedMarkdown", save.to_string()))
         });
-        let ((_, _, one), (_, _, other)) = tokio::join!(one, other);
-        let conflict = json!({ "reason": "conflict" });
-        let winner = match (&one, &other) {
-            (_, lost) if *lost == conflict => 0,
-            (lost, _) if *lost == conflict => 1,
-            _ => panic!("{one:#}\n{other:#}"),
-        };
-        let [won, _] = if winner == 0 { [&one, &other] } else { [&other, &one] };
-        assert_eq!(won["document"]["content"], texts[winner], "{won:#}");
+        let ((of_one, _, one), (of_other, _, other)) = tokio::join!(one, other);
+        assert_eq!([of_one, of_other], [StatusCode::OK; 2], "{one:#}\n{other:#}");
+        let answers = [one, other];
+        let lost = answers
+            .each_ref()
+            .map(|answer| *answer == json!({ "reason": "conflict" }));
+        assert_eq!(lost.iter().filter(|lost| **lost).count(), 1, "{answers:#?}");
+        let winner = usize::from(lost[0]);
+        let document = json!({
+            "content": texts[winner],
+            "path": place.at(NOTES),
+            "sha256": sha256_hex(&texts[winner]),
+            "skillName": "write-notes",
+        });
+        assert_eq!(answers[winner]["document"], document);
+        assert!(answers[winner].get("reason").is_none());
         assert_eq!(fs::read_to_string(place.at(NOTES)).unwrap(), texts[winner]);
+        // Neither a lock nor anything else of the edits is left beside it.
+        assert_eq!(fs::read_dir(place.at(NOTES).parent().unwrap()).unwrap().count(), 1);
         before.clone_from(&texts[winner]);
+    }
+}
+
+#[test]
+fn as_many_sessions_and_projects_are_read_as_by_the_typescript_application() {
+    let golden = golden();
+    let bounds = golden["bounds"].as_array().unwrap();
+    assert_eq!(bounds.len(), 6);
+    for bound in bounds {
+        let change = bound["change"].as_str().unwrap();
+        let store = Store::new(&golden, "sessions").change(change);
+        let snapshot = StoreSnapshot::open(&store.path()).unwrap();
+        let read = ServedRevision::read(&snapshot, None, 0, |revision| {
+            local_projects(revision, &TextOrder::new()?)
+        });
+        let answer = match read {
+            Ok(projects) => json!({ "sessions": projects.iter().map(|project| project.sessions).sum::<u64>() }),
+            Err(error) => {
+                let message = error.source().unwrap().to_string();
+                json!({ "message": message, "reason": error.reason().as_str() })
+            }
+        };
+        assert_eq!(answer, bound["answer"], "{change}");
     }
 }

@@ -141,10 +141,19 @@ describe('the client of the static pages', () => {
       expect<unknown>(await save()).toEqual(result);
     }
     expect(requests[0]).toEqual({ body: request, owner: null, path: '/api/v1/skills/saveManagedMarkdown' });
-    for (const half of [{}, { document }, { snapshot }]) {
-      answer = () => Promise.resolve(Response.json(half));
+    const reason = 'conflict';
+    const unclear = [
+      {},
+      { document },
+      { snapshot },
+      { document, reason },
+      { reason, snapshot },
+      { document, reason, snapshot },
+    ];
+    for (const result of unclear) {
+      answer = () => Promise.resolve(Response.json(result));
       const unread: unknown = await save().catch((error: unknown) => error);
-      expect(unread).toBeInstanceOf(UnreadableAnswerError);
+      expect(unread, Object.keys(result).join()).toBeInstanceOf(UnreadableAnswerError);
     }
   });
 

@@ -85,7 +85,13 @@ impl NewSkillsConfig {
 
 impl PartialSchema for NewSkillsConfig {
     fn schema() -> RefOr<Schema> {
-        Ref::from_schema_name(SkillsConfig::name()).into()
+        // The generated clients only know closed objects, so words have to say that this one is open.
+        Ref::builder()
+            .ref_location_from_schema_name(SkillsConfig::name())
+            .description(Some(
+                "The settings to save. A member that is not described is left out, at any depth, and is no reason to refuse them.",
+            ))
+            .into()
     }
 }
 

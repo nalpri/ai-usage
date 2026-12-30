@@ -12,6 +12,7 @@ mod known_projects;
 mod wire;
 
 use std::convert::Infallible;
+use std::io;
 use std::path::PathBuf;
 
 use ai_usage_config::files::ConfigFiles;
@@ -175,10 +176,16 @@ struct Files {
 }
 
 impl Files {
-    /// The library that the settings name now: somebody may have changed them since the last request.
+    /// The library that the settings name now: somebody may have changed them since the last request, and may do so again
+    /// while a change waits for its turn.
     fn library(&self) -> Option<Library> {
-        let settings = self.configuration.read_effective().ok()?.skills.unwrap_or_default();
-        Library::new(Settings::new(settings).ok()?, self.home.to_str()?, self.clock).ok()
+        let configuration = self.configuration.clone();
+        let settings = move || {
+            let read = configuration.read_effective().map_err(io::Error::other)?;
+            Settings::new(read.skills.unwrap_or_default()).map_err(io::Error::other)
+        };
+        let library = Library::new(settings().ok()?, self.home.to_str()?, self.clock).ok()?;
+        Some(library.reading_again(settings))
     }
 
     fn save(&self, settings: contract::SkillsConfig) -> Option<()> {

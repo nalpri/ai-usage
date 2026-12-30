@@ -90,20 +90,23 @@ type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]
   ? (input: Asked<Input>, options: CallOptions) => Promise<Called<Told<Answer>>>
   : { readonly [Name in keyof Procedure]?: Served<Procedure[Name]> };
 
-/** The API describes what came of a save as one object. It has the reason why nothing was saved, or both other members. */
+/**
+ * What came of a save has the reason why nothing was saved, or both other members. Nothing tags the two, so the API can
+ * only describe them as one object, and the generated client takes one that has some of each.
+ */
 const saveSkill = async (...asked: Parameters<typeof saveManagedMarkdown>) => {
   const called = await saveManagedMarkdown(...asked);
   if (!called.ok) {
     return called;
   }
   const { document, reason, snapshot: saved } = called.value;
-  if (reason !== undefined) {
+  if (reason !== undefined && document === undefined && saved === undefined) {
     return { ok: true, value: { reason } } as const;
   }
-  if (document !== undefined && saved !== undefined) {
+  if (reason === undefined && document !== undefined && saved !== undefined) {
     return { ok: true, value: { document, snapshot: saved } } as const;
   }
-  const error = { code: 'IncompatibleAnswer', data: null, message: 'The server told nothing of what it saved.' };
+  const error = { code: 'IncompatibleAnswer', data: null, message: 'The server does not say whether it saved.' };
   return { error, ok: false, status: 200 } as const;
 };
 

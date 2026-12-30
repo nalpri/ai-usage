@@ -18,6 +18,9 @@
 //! - A client that closes its half of the connection after a request gets no answer: this is how a page that leaves looks,
 //!   and its read of the store is given up.
 //! - A read of the store fails after 45 seconds.
+//! - A change of the files of the Skills that has begun has ten more seconds once the server has to stop. The other server
+//!   ends two seconds after it was told to, in the middle of one. A lock that stays keeps nobody waiting, as whoever wants
+//!   it sees that its program is gone.
 //! - The issues of a refused request stand in the order of its members. The other server puts names that are numbers first.
 //! - A date in an answer of the public page is one of ISO 8601 or of RFC 2822. The other server also reads the older form
 //!   of HTTP, `Wednesday, 15-Jul-26 13:00:00 GMT`, and refuses the names of zones that RFC 2822 does not know, which count
