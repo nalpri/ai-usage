@@ -131,7 +131,7 @@ async fn a_review_whose_process_is_gone_gives_its_place_back_at_the_start() {
             "engine restarted while running; no process carries its launch marker, so the reservation is released"
         );
         // Nobody starts it again, and somebody can ask for another one.
-        assert_eq!(fixture.reviewers(), Vec::<u32>::new());
+        assert_eq!(clients(&engine), 0);
         fixture.does(&format!("{INIT}{RESULT}"));
         let next = begun(&engine, ExecutorHarness::ClaudeCode).await;
         ended(&fixture, &engine, &next).await;

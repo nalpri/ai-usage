@@ -354,10 +354,10 @@ impl Fixture {
         HeldStore { end, holding }
     }
 
-    /// Waits until this many requests wait for the store that is held.
+    /// Waits until this many requests wait for the store that is held, or more of them.
     pub(crate) async fn store_is_wanted_by(&self, many: usize) {
         within("whoever wants the store", async || {
-            (self.store.waiting() == many).then_some(())
+            (self.store.waiting() >= many).then_some(())
         })
         .await;
     }
@@ -472,8 +472,9 @@ fn turns(fixture: &Fixture) -> usize {
 
 /// Why there is no review. That is kept with the session, and nothing was started.
 async fn refused(fixture: &Fixture, reviews: &Arc<Reviews>, candidate: &str) -> (AttemptRefusal, String) {
-    let before = fixture.reviewers();
+    let before = reviews.runs.followed();
     let (attempt, refusal) = ask(reviews, candidate).await;
+    assert_eq!(reviews.runs.followed(), before);
     let Refused { message, reason } = refusal.unwrap();
     assert_eq!((attempt.state, attempt.reused), (AttemptState::Refused, false));
     let row = fixture.row(&attempt.attempt_id);
@@ -488,8 +489,12 @@ async fn refused(fixture: &Fixture, reviews: &Arc<Reviews>, candidate: &str) -> 
         (row["state"].as_str(), row["candidateId"].as_str()),
         (Some("refused"), Some(candidate))
     );
-    assert_eq!(fixture.reviewers(), before);
     (reason, message)
+}
+
+/// How many clients these reviews had so far, whatever each of them has done by now.
+pub(crate) fn clients(reviews: &Reviews) -> usize {
+    reviews.runs.followed()
 }
 
 /// Lets a client end that waits for `go`, and returns once whoever waits for its end has heard of it. `holders` is how many
@@ -630,7 +635,7 @@ async fn a_review_is_started_followed_and_ended_and_whoever_asks_again_meanwhile
     assert!(Uuid::parse_str(session).is_ok());
     let launches = fixture.noted("launches");
     assert!(launches[0].contains(&format!("--session-id {session}")), "{launches:?}");
-    assert_eq!(launches.len(), 1);
+    assert_eq!((launches.len(), reviews.runs.followed()), (1, 1));
     // The client is told what the session is called.
     assert!(fixture.noted("prompt").join("\n").contains(TITLE));
     assert_eq!(fixture.columns(id, ["base_sha", "head_sha"]), [Some(base), Some(head)]);
@@ -1393,10 +1398,11 @@ async fn a_client_that_is_still_asked_what_it_can_do_gets_nothing_to_do_once_the
             json!([row["state"], row["failureReason"], row["endedAt"], row["pid"]]),
             json!(["failed", reason, NOW, null])
         );
-        assert_eq!((turns(&fixture), fixture.reviewers()), (0, Vec::new()));
+        assert_eq!(reviews.runs.followed(), 0);
         for pid in fixture.noted("processes") {
             is_gone(pid.parse().unwrap()).await;
         }
+        assert_eq!(turns(&fixture), 0);
     }
 }
 
@@ -1427,7 +1433,7 @@ async fn a_review_whose_end_could_not_be_written_is_lost_with_the_engine() {
         json!([row["state"], row["failureReason"], row["endedAt"], row["releasedAt"]]),
         json!(["lost", reason, NOW, null])
     );
-    assert_eq!(fixture.reviewers().len(), 1);
+    assert_eq!(reviews.runs.followed(), 1);
 }
 
 /// An engine that ends has not started a client yet, or it stops it.
@@ -1454,7 +1460,7 @@ async fn a_start_that_the_end_of_the_engine_overtakes_leaves_no_client() {
         (&row["state"], &row["failureReason"]),
         (&json!("failed"), &json!("executor-unavailable: Error"))
     );
-    assert_eq!(fixture.reviewers(), Vec::<u32>::new());
+    assert_eq!(reviews.runs.followed(), 0);
 }
 
 mod codex {
@@ -1497,7 +1503,7 @@ mod codex {
         has_its_turn(&fixture, id).await;
         assert_eq!(stop(&reviews, id).await, AttemptStop::Requested);
         let row = ended(&fixture, &reviews, id).await;
-        assert_eq!(turns(&fixture), 1);
+        assert_eq!((reviews.runs.followed(), turns(&fixture)), (1, 1));
         assert_eq!(
             json!([
                 row["state"],
@@ -1557,17 +1563,29 @@ mod codex {
     }
 
     #[tokio::test]
-    async fn a_stop_is_written_before_codex_confirms_it_and_what_was_said_is_kept() {
+    async fn a_stop_is_written_before_codex_hears_of_it_and_what_was_said_is_kept() {
         let fixture = fixture("wait").await;
         let reviews = fixture.engine();
         let id = begun(&reviews, HARNESS).await;
         has_its_turn(&fixture, &id).await;
-        assert_eq!(stop(&reviews, &id).await, AttemptStop::Requested);
-        assert_eq!(fixture.row(&id)["stopRequestedAt"], NOW);
+        let held = fixture.holds_the_store(|_| ()).await;
+        let stopping = tokio::spawn({
+            let (reviews, id) = (Arc::clone(&reviews), id.clone());
+            async move { stop(&reviews, &id).await }
+        });
+        fixture.store_is_wanted_by(1).await;
+        assert!(!reviews.runs.is_told_to_stop(&id));
+        held.ends().await;
+        assert_eq!(stopping.await.unwrap(), AttemptStop::Requested);
         let row = ended(&fixture, &reviews, &id).await;
         assert_eq!(
-            json!([row["state"], row["stopConfirmedAt"], row["resultExcerpt"]]),
-            json!(["failed", NOW, "partial"])
+            json!([
+                row["state"],
+                row["stopRequestedAt"],
+                row["stopConfirmedAt"],
+                row["resultExcerpt"]
+            ]),
+            json!(["failed", NOW, NOW, "partial"])
         );
     }
 

@@ -16,8 +16,8 @@ use super::*;
 use crate::delegations::worker::Telling;
 use crate::reviews::tests::reviewed::{INIT, answers_late, claude, git, until};
 use crate::reviews::tests::{
-    CLIENTS, Fixture, NOW, PATIENCE, ends, has_variable, is_gone, is_patient, is_there, looks_at_the_clock, route,
-    start, time_goes_on, within,
+    CLIENTS, Fixture, NOW, PATIENCE, clients, ends, has_variable, is_gone, is_patient, is_there, looks_at_the_clock,
+    route, start, time_goes_on, within,
 };
 
 const CLAUDE: ExecutorHarness = ExecutorHarness::ClaudeCode;
@@ -175,11 +175,6 @@ async fn ended(fixture: &Fixture, engine: &Delegations, id: &str) -> Map<String,
     row(fixture, id)
 }
 
-/// How often a client got something to do.
-fn launches(fixture: &Fixture) -> usize {
-    fixture.noted("launches").len()
-}
-
 /// Lets both wait for the store, so that neither hears of the other before it is asked. It has its turn for `one` first.
 async fn at_once<One, Other>(
     fixture: &Fixture,
@@ -214,10 +209,10 @@ async fn of_two_jobs_that_want_one_place_at_once_one_starts_and_the_other_is_tol
         assert_eq!(reason, taken);
         assert!(message.contains(id), "{message}");
         assert_eq!(other.0.unwrap().state, JobState::Refused);
+        assert_eq!(engine.host.jobs.followed(), 1);
 
         fixture.lets("go");
         assert_eq!(ended(&fixture, &engine, id).await["state"], "finished");
-        assert_eq!(launches(&fixture), 1);
     }
 }
 
@@ -240,14 +235,11 @@ async fn of_a_review_and_a_job_that_want_one_target_at_once_one_starts_and_the_o
         };
         assert_eq!(reason, AttemptRefusal::TargetReserved.as_str());
         assert!(message.contains(holder), "{message}");
-        within("the start of the client", async || {
-            (launches(&fixture) == 1).then_some(())
-        })
-        .await;
+        let followed = (engine.host.jobs.followed(), clients(&reviews));
+        assert_eq!(followed, if is_job_first { (1, 0) } else { (0, 1) });
         fixture.lets("go");
         shut_down(&engine).await;
         reviews.shut_down().await.unwrap();
-        assert_eq!(launches(&fixture), 1);
     }
 }
 
@@ -261,10 +253,10 @@ async fn one_request_that_comes_twice_at_once_is_one_job() {
     let [one, other] = [one.0, other.0].map(Option::unwrap);
     assert_eq!(one.job_id, other.job_id);
     assert_eq!((one.reused, other.reused), (false, true));
+    assert_eq!(engine.host.jobs.followed(), 1);
     fixture.lets("go");
     ended(&fixture, &engine, &one.job_id).await;
     only(&fixture).await;
-    assert_eq!(launches(&fixture), 1);
 }
 
 /// There is nothing to stop yet, and whoever asks is told so. The job goes on.
@@ -330,7 +322,7 @@ async fn a_start_that_the_end_of_the_engine_overtakes_leaves_no_client() {
         json!([row["state"], row["failure_reason"], row["pid"]]),
         json!(["failed", reason, null])
     );
-    assert_eq!(launches(&fixture), 0);
+    assert_eq!(engine.host.jobs.followed(), 0);
 }
 
 /// The store had no room for the end of the job, and has some again.
@@ -370,7 +362,7 @@ async fn a_job_whose_end_could_not_be_written_keeps_its_place_and_is_lost_with_t
         fixture.said(),
         ["usage-engine delegation=lost count=1 stopped=0 phase=shutdown"]
     );
-    assert_eq!(launches(&fixture), 1);
+    assert_eq!(engine.host.jobs.followed(), 1);
 }
 
 /// They are two things for the store, as in the TypeScript engine.
@@ -427,6 +419,30 @@ async fn a_client_that_cannot_be_written_down_can_still_be_stopped() {
     assert_eq!(cancel(&engine, id).await.0, JobCancellation::Cancelling);
     assert_eq!(ended(&fixture, &engine, id).await["state"], "cancelled");
     is_gone(pid).await;
+}
+
+/// Whoever reads the row of a job that was cancelled finds who wanted it, whatever became of the engine since.
+#[tokio::test]
+async fn a_cancellation_is_written_before_the_client_hears_of_it() {
+    let fixture = machine(CLAUDE, &format!("{INIT}stay")).await;
+    let (engine, work) = ready(&fixture, CLAUDE).await;
+    let id = begun(&engine, &work).await;
+    is(&fixture, &id, "running").await;
+    let held = fixture.holds_the_store(|_| ()).await;
+    let cancelling = tokio::spawn({
+        let (engine, id) = (Arc::clone(&engine), id.clone());
+        async move { cancel(&engine, &id).await }
+    });
+    fixture.store_is_wanted_by(1).await;
+    assert!(!engine.host.jobs.is_told_to_stop(&id));
+    held.ends().await;
+    let told = (JobCancellation::Cancelling, Some(JobState::Running));
+    assert_eq!(cancelling.await.unwrap(), told);
+    let row = ended(&fixture, &engine, &id).await;
+    assert_eq!(
+        json!([row["state"], row["cancel_requested_at"]]),
+        json!(["cancelled", NOW])
+    );
 }
 
 /// It can be faster than the store.

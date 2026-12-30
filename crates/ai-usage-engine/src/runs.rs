@@ -23,6 +23,9 @@ struct State {
     starts: usize,
     /// How many clients had their end written after the engine was told to end.
     stopped: usize,
+    /// How many clients there were so far. Whoever asked for one is told of it after it counts.
+    #[cfg(test)]
+    followed: usize,
 }
 
 struct Run {
@@ -57,8 +60,13 @@ impl Runs {
 
     /// `stopping` is the token that stops the client.
     pub(crate) fn follow(&self, id: &str, pid: u32, stopping: CancellationToken) -> Followed {
-        self.state
-            .send_modify(|state| drop(state.runs.insert(id.to_owned(), Run { pid, stopping })));
+        self.state.send_modify(|state| {
+            #[cfg(test)]
+            {
+                state.followed += 1;
+            }
+            state.runs.insert(id.to_owned(), Run { pid, stopping });
+        });
         Followed {
             id: id.to_owned(),
             runs: self.clone(),
@@ -71,6 +79,17 @@ impl Runs {
 
     pub(crate) fn pid_of(&self, id: &str) -> Option<u32> {
         self.state.borrow().runs.get(id).map(|run| run.pid)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn followed(&self) -> usize {
+        self.state.borrow().followed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_told_to_stop(&self, id: &str) -> bool {
+        let state = self.state.borrow();
+        state.runs.get(id).is_some_and(|run| run.stopping.is_cancelled())
     }
 
     #[cfg(test)]

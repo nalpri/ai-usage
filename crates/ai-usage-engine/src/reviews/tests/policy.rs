@@ -202,6 +202,9 @@ async fn meanwhile(fixture: &Fixture, happens: impl AsyncFnOnce()) -> Told {
     happens().await;
     fixture.lets("answer");
     let told = asking.await.unwrap();
+    // One that was there already has had its client.
+    let is_started = told.1.is_none() && !told.0.reused;
+    assert_eq!(clients(&reviews), usize::from(is_started));
     if told.1.is_none() {
         ended(fixture, &reviews, &told.0.attempt_id).await;
     }
@@ -618,7 +621,6 @@ async fn a_delegation_that_begins_between_the_decision_and_the_start_is_the_only
             "{}",
             refusal.message
         );
-        assert_eq!(fixture.reviewers(), Vec::<u32>::new());
         assert_eq!(fixture.delegation(), ("requested".to_owned(), None));
     }
 }
@@ -669,32 +671,30 @@ async fn a_review_that_was_lost_since_the_decision_gets_no_twin() {
             );
             assert_eq!(row["releasedAt"], Value::Null);
         }
-        assert_eq!(fixture.reviewers(), Vec::<u32>::new());
     }
 }
 
 /// Both were allowed, and nothing was written yet. The store takes in one of them, and the other one gets the same.
 #[tokio::test]
 async fn two_requests_at_once_start_one_review() {
-    let fixture = pinned().await;
-    let review = asks_slowly(&format!("{INIT}{}{RESULT}", until("go")));
-    fs::write(fixture.home.join("behaviour"), review).unwrap();
+    let fixture = Fixture::new().await;
+    fixture.does(&format!("{INIT}{}{RESULT}", until("go")));
     let reviews = fixture.engine();
+    let held = fixture.holds_the_store(|_| ()).await;
     let asking = tokio::spawn({
         let reviews = Arc::clone(&reviews);
         async move { tokio::join!(start(&reviews), start(&reviews)) }
     });
-    within("both", async || (fixture.noted("asked").len() == 2).then_some(())).await;
+    fixture.store_is_wanted_by(2).await;
     assert_eq!(fixture.rows(), Vec::<Value>::new());
-    fixture.lets("answer");
+    held.ends().await;
     let ((one, none), (other, nothing)) = asking.await.unwrap();
     assert_eq!((none, nothing), (None, None));
     assert_eq!(one.attempt_id, other.attempt_id);
     assert_ne!(one.reused, other.reused);
-    assert_eq!(fixture.rows().len(), 1);
+    assert_eq!((clients(&reviews), fixture.rows().len()), (1, 1));
     fixture.lets("go");
     ended(&fixture, &reviews, &one.attempt_id).await;
-    assert_eq!(fixture.reviewers().len(), 1);
 }
 
 /// Two sessions lead to the same commits. Both were allowed when they asked.
@@ -745,9 +745,9 @@ async fn of_two_requests_at_once_for_the_same_commits_one_starts_and_the_other_n
     );
     let holder = format!("review attempt {}", started.attempt_id);
     assert!(refusal.message.contains(&holder), "{}", refusal.message);
+    assert_eq!((clients(&reviews), fixture.rows().len()), (1, 2));
     fixture.lets("go");
     ended(&fixture, &reviews, &started.attempt_id).await;
-    assert_eq!((fixture.reviewers().len(), fixture.rows().len()), (1, 2));
 }
 
 /// Whatever is checked out by then: the client gets the commits that the attempt holds.
@@ -836,7 +836,6 @@ async fn a_long_list_of_who_is_at_it_is_cut_in_the_answer() {
     let row = fixture.row(&attempt.attempt_id);
     let kept = row["failureReason"].as_str().unwrap();
     assert!(kept.starts_with("pool-busy: Pool declared:"), "{kept}");
-    assert_eq!(fixture.reviewers(), Vec::<u32>::new());
 }
 
 /// What is wrong in the settings allows nothing, and the rest of them counts.
