@@ -149,10 +149,9 @@ pub(crate) fn publication_panicked() {
     line("usage-engine publicationFailure=panicked");
 }
 
-/// The command belongs to a part that this engine does not have yet, or a defect of this engine ended it. `reason` is a
-/// closed word. Why any other one failed is in its event.
-pub(crate) fn command_failed(command: CommandName, reason: &str) {
-    line(format_args!("usage-engine commandFailure={command} reason={reason}"));
+/// A defect of this engine ended a command. Why any other one failed is in its event.
+pub(crate) fn command_panicked(command: CommandName) {
+    line(format_args!("usage-engine commandFailure={command} reason=panicked"));
 }
 
 #[cfg(test)]

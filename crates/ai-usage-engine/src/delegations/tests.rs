@@ -1,10 +1,16 @@
 //! Commands against the same home and jobs as the TypeScript service.
 
+#[path = "../../tests/delegated/mod.rs"]
+mod delegated;
+mod jobs;
+mod reference;
+
 use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ai_usage_config::files::ConfigFiles;
+use ai_usage_control::command::Command;
 use ai_usage_control::completion::Completion;
 use ai_usage_control::document::Document;
 use ai_usage_control::envelope::{Cancellation, CommandRequest};
@@ -28,6 +34,7 @@ use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
 use crate::publication::demand::Publications;
 use crate::reviews::Reviews;
+use crate::runs::Runs;
 use crate::schedule::state::State;
 use crate::schedule::{Collecting, Schedule, Setup};
 
@@ -63,15 +70,38 @@ impl Home {
     }
 
     async fn send(&self, command: &Command, log: &mut Vec<String>) -> Outcome {
-        run(
-            command,
-            &self.store,
-            &self.writer,
-            "engine-machine".to_owned(),
-            clock(),
-            |line| log.push(line),
-        )
-        .await
+        let report = |line| log.push(line);
+        if let Command::RecordDelegationEvaluation {
+            author,
+            author_label,
+            evaluation,
+            job_id,
+        } = command
+        {
+            let judgment = Judgment {
+                author: *author,
+                author_label: author_label.as_deref(),
+                evaluation,
+                job_id,
+            };
+            return evaluate(judgment, &self.store, clock(), report).await;
+        }
+        let Command::UpdateDelegationConfig {
+            delegation,
+            executors,
+            expected_revision,
+            review_targets,
+        } = command.clone()
+        else {
+            panic!("the reference sends no other command");
+        };
+        let change = Change {
+            delegation: delegation.map(Value::Object),
+            executors,
+            expected_revision,
+            review_targets,
+        };
+        change_rules(change, &self.store, &self.writer, "engine-machine".to_owned(), report).await
     }
 
     fn update(&self) -> Command {
@@ -376,17 +406,20 @@ async fn executor(home: &Home, commands: &Commands) -> Executor {
     let files = no_files();
     let store = home.store.clone();
     // Neither command starts a client, and there is none to find.
-    let reviews = Reviews::new(
+    let host = Arc::new(Host {
         clock,
-        Environment::default(),
-        home.files.clone(),
-        machine.clone(),
-        store.clone(),
-    );
+        environment: Environment::default(),
+        files: home.files.clone(),
+        jobs: Runs::default(),
+        machine: machine.clone(),
+        report: Box::new(|_| ()),
+        store: store.clone(),
+    });
     Executor {
         board: board(),
         clock,
         configuration: ConfigurationWriter::new(clock, home.files.clone()),
+        delegations: Arc::new(Delegations::new(Arc::clone(&host), home.files.installation())),
         exports: KeptExports::of(home.files.installation()),
         merges: Merges {
             clock,
@@ -399,7 +432,7 @@ async fn executor(home: &Home, commands: &Commands) -> Executor {
         machine,
         store,
         log: EventLog::none(),
-        reviews: Arc::new(reviews),
+        reviews: Arc::new(Reviews::new(host)),
         schedule,
         halting,
     }

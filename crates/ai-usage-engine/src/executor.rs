@@ -1,4 +1,4 @@
-//! What each command does. Those of parts that this engine does not have yet fail, and say so.
+//! What each command does.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -17,14 +17,13 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::{Cause, EventLog, Execution, Note};
 use ai_usage_store_writer::work;
 use futures_util::FutureExt as _;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
-use crate::delegations;
-use crate::events;
+use crate::delegations::{self, Change, Delegations, Judgment};
 use crate::handed_files::HandedFiles;
 use crate::kept_exports::{Kept, KeptExports};
 use crate::merges::Merges;
@@ -32,11 +31,13 @@ use crate::own_machine::OwnMachine;
 use crate::reviews::Reviews;
 use crate::schedule::{Demand, Ended, Schedule, Unanswered};
 use crate::store::{Store, WriteError};
+use crate::{events, report};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
     pub(crate) clock: Clock,
     pub(crate) configuration: ConfigurationWriter,
+    pub(crate) delegations: Arc<Delegations>,
     pub(crate) exports: KeptExports,
     pub(crate) files: Arc<HandedFiles>,
     pub(crate) machine: OwnMachine,
@@ -205,22 +206,60 @@ impl Executor {
             } => self.reviews.start(candidate_id, target).await,
             Command::StopReviewAttempt { attempt_id } => self.reviews.stop(attempt_id).await,
             Command::ReleaseReviewReservation { attempt_id } => self.reviews.release(attempt_id).await,
-            Command::RecordDelegationEvaluation { .. } | Command::UpdateDelegationConfig { .. } => {
-                delegations::run(
-                    command,
-                    &self.store,
-                    &self.configuration,
-                    self.machine.current().id,
-                    self.clock,
-                    crate::report::line,
-                )
-                .await
+            Command::QualifyReviewRouting { target } => {
+                let since = Instant::from(self.clock.now());
+                let source = self.look_at_the_clients().await?;
+                self.delegations.recommend(target, source.as_ref(), since).await
             }
-            Command::CancelDelegation { .. }
-            | Command::QualifyDelegation { .. }
-            | Command::QualifyReviewRouting { .. }
-            | Command::StartDelegation { .. } => Err(CommandFailure::NotPorted),
+            Command::QualifyDelegation { purpose, request } => {
+                let source = self.look_at_the_clients().await?;
+                self.delegations.qualify(*purpose, request, source.as_ref()).await
+            }
+            Command::StartDelegation {
+                idempotency_key,
+                request,
+                selection,
+            } => self.delegations.start(idempotency_key, request, selection).await,
+            Command::CancelDelegation { job_id } => self.delegations.cancel(job_id).await,
+            Command::RecordDelegationEvaluation {
+                author,
+                author_label,
+                evaluation,
+                job_id,
+            } => {
+                let judgment = Judgment {
+                    author: *author,
+                    author_label: author_label.as_deref(),
+                    evaluation,
+                    job_id,
+                };
+                delegations::evaluate(judgment, &self.store, self.clock, report::line).await
+            }
+            Command::UpdateDelegationConfig {
+                delegation,
+                executors,
+                expected_revision,
+                review_targets,
+            } => {
+                let change = Change {
+                    delegation: delegation.clone().map(Value::Object),
+                    executors: executors.clone(),
+                    expected_revision: expected_revision.clone(),
+                    review_targets: review_targets.clone(),
+                };
+                let machine = self.machine.current().id;
+                delegations::change_rules(change, &self.store, &self.configuration, machine, report::line).await
+            }
         }
+    }
+
+    /// Asks the clients that could take work how they are, so that a qualification rests on what is true now. How that
+    /// ended is part of the answer: one that failed does not keep the qualification from being made.
+    async fn look_at_the_clients(&self) -> Result<Option<SourceEntry>, CommandFailure> {
+        let ended = self.collect(vec![SourceId::ExecutorsCapabilities]).await?;
+        Ok(ended
+            .into_iter()
+            .find(|source| source.id == SourceId::ExecutorsCapabilities))
     }
 
     /// Tells readers which Sessions belong together by now. The configuration keeps that, also when there is no new report.

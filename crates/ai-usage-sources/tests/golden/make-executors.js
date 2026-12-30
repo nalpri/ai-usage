@@ -1,7 +1,7 @@
 /**
  * What the TypeScript application observes of clients that behave in every way, for `../executors.rs`, and what it finds
- * out when it only asks who is signed in to Claude Code. The clients are the stand-in of `../clients`, which does what a
- * case says. `docs/development.md` has the command.
+ * out when it only asks who is signed in to Claude Code, how somebody is signed in to Codex, or which account that is. The
+ * clients are the stand-in of `../clients`, which does what a case says. `docs/development.md` has the command.
  *
  * Each case runs in processes of its own, whose variables lead to nothing else: no installed client can be started.
  */
@@ -16,6 +16,25 @@ if (process.argv[2] === 'account') {
     path.join(root, 'packages/local-collectors/src/executor-observations.ts')
   );
   console.log(JSON.stringify(await probeClaudeAccount({})));
+  process.exit(0);
+}
+if (process.argv[2] === 'codex-sign-in') {
+  const { probeCodexAuth } = await import(path.join(root, 'packages/local-collectors/src/executor-observations.ts'));
+  const { authMethod, authState, evidence } = await probeCodexAuth({});
+  console.log(JSON.stringify({ authMethod, authState, evidence }));
+  process.exit(0);
+}
+if (process.argv[2] === 'codex-account') {
+  const { probeCodexAccount } = await import(
+    path.join(root, 'packages/local-collectors/src/codex-app-server-client.ts')
+  );
+  try {
+    const { accountFingerprint, authMethod, authState, evidence } = await probeCodexAccount({});
+    console.log(JSON.stringify({ accountFingerprint, authMethod, authState, evidence }));
+  } catch {
+    // A start only learns that the account is not known.
+    console.log('null');
+  }
   process.exit(0);
 }
 if (process.argv[2] === 'observe') {
@@ -149,6 +168,27 @@ const CASES = [
     },
   },
   { name: 'an app server that ends', does: { 'codex app-server --stdio': 'ask; exit 1' } },
+  {
+    name: 'Codex signed in with a key',
+    does: { 'codex login status': `say 'Logged in using an API key - sk-secret' >&2` },
+  },
+  {
+    name: 'Codex signed in with tokens, as its output says',
+    does: { 'codex login status': `say 'LOGGED IN with a Personal Access Token'; say 'ChatGPT, or an api key' >&2` },
+  },
+  {
+    name: 'Codex signed in with another token',
+    does: { 'codex login status': `say 'Using an access token of ChatGPT'` },
+  },
+  {
+    name: 'Codex signed in for a machine',
+    does: { 'codex login status': `say 'Logged in'; say 'Workload identity, person@example.test' >&2` },
+  },
+  { name: 'Codex signed in at a cloud', does: { 'codex login status': `say 'aws ACCESS keys'` } },
+  {
+    name: 'Codex signed in in words of its own',
+    does: { 'codex login status': `say 'Logged in as person@example.test'` },
+  },
   { name: 'an app server that hangs', does: { 'codex app-server --stdio': `${account(PERSON)}; ${HANGS}` } },
   { name: 'no client', clients: [] },
   { name: 'Codex alone', clients: ['codex'] },
@@ -284,12 +324,16 @@ const cases = CASES.map(({ clients = BOTH, does = {}, files: broken, name, varia
 // One question after the other: a machine that is too busy would make a client miss its time.
 const observed = await Promise.all(cases.map((given) => foundOut('observe', given)));
 const asked = await Promise.all(cases.map((given) => foundOut('account', given)));
+const codexSignIns = await Promise.all(cases.map((given) => foundOut('codex-sign-in', given)));
+const codexAccounts = await Promise.all(cases.map((given) => foundOut('codex-account', given)));
 const lines = cases.map((given, index) =>
   JSON.stringify({
     ...given,
     calls: observed[index].calls,
     observations: observed[index].found,
     account: { ...asked[index].found, calls: asked[index].calls },
+    codexSignIn: codexSignIns[index],
+    codexAccount: codexAccounts[index],
   }),
 );
 await Bun.write(path.join(import.meta.dir, 'executors.json'), `[\n${lines.join(',\n')}\n]\n`);

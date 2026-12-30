@@ -3,21 +3,19 @@
 //! One command does all of it. It reads what is known of the session and of the clients, lets go of what lost reviews of
 //! the session hold for nothing, decides ([`decision`]), asks the policy that delegations have too ([`policy`]), writes
 //! the attempt down with the commits that it holds, and starts a client on exactly those. The client then works behind
-//! the engine ([`runs`]), and what it tells and how it ends goes to the same row.
+//! the engine ([`Runs`]), and what it tells and how it ends goes to the same row.
 //!
 //! Nothing is started twice, and nothing is started again by itself. No process is stopped or taken over that this engine
 //! did not start.
 
 mod decision;
 mod policy;
-mod runs;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::bounds;
 use ai_usage_control::command::ReviewTarget;
 use ai_usage_control::identity;
@@ -28,14 +26,11 @@ use ai_usage_domain::executor::{ExecutorHarness, ExecutorObservation};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::quota::status::ProviderStatus;
 use ai_usage_domain::review::{AttemptResultKind, AttemptState};
-use ai_usage_platform::clock::Clock;
-use ai_usage_platform::process::environment::Environment;
 use ai_usage_platform::time_zone;
 use ai_usage_sources::executors::{ClaudeAccount, claude_account};
 use ai_usage_sources::reviews::{
     self as clients, Event, Events, Harness, Kind, Launch, Limits, ProcessScan, ResultKind, Spec, find_processes,
 };
-use ai_usage_store::quota_read::{QuotaFilter, latest_observations};
 use ai_usage_store::reviews::{Attempts, Query, Session, query_review_attempts, query_review_target_resolution};
 use ai_usage_store::{StoreError, StoreSnapshot, executors, reviews as stored};
 use ai_usage_store_writer::StoreWriter;
@@ -46,37 +41,33 @@ use ai_usage_store_writer::reviews::{
 use ai_usage_work::routing::candidates::{Known, candidates};
 use ai_usage_work::routing::declarations::Declaration;
 use ai_usage_work::routing::{Target, TargetKind};
-use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::commands::CommandFailure;
-use crate::events;
-use crate::own_machine::OwnMachine;
+use crate::delegations::policy::{Host, Rules, is_machine_id, quotas, told};
 use crate::report;
-use crate::store::{Store, WriteError};
-use decision::{Chosen, NamedCheckout, Question, Refusal, Unresolved, decide, idempotency_key, named, refusal};
-use policy::{Admission, Rules};
-use runs::{Followed, Runs};
+use crate::runs::{Followed, Runs};
+use crate::store::WriteError;
+use decision::{Chosen, NamedCheckout, Question, Refusal, Unresolved, decide, idempotency_key, refusal};
+use policy::Admission;
 
 /// The states of a review that may have a process.
 const LIVE: [AttemptState; 3] = [AttemptState::Requested, AttemptState::Starting, AttemptState::Running];
 const WITHOUT_PROCESS: &str =
     "engine stopped before this attempt had a tracked process; verify in the harness (the target stays reserved)";
+const WITHOUT_MARKER: &str =
+    "no independently verifiable process marker is available for this harness; the target stays reserved";
 const STOPPED_HERE: &str = "stopped at engine shutdown: the engine terminated its process and saw it exit";
 
 type Answer = Result<Output, CommandFailure>;
 
 pub(crate) struct Reviews {
-    clock: Clock,
-    environment: Environment,
-    files: ConfigFiles,
+    host: Arc<Host>,
     limits: Limits,
-    machine: OwnMachine,
     runs: Runs,
-    store: Store,
 }
 
 /// Why a review does not begin.
@@ -168,19 +159,6 @@ impl Facts {
     }
 }
 
-/// The limits of the accounts of this machine, as they were last read.
-fn quotas(store: &StoreSnapshot, machine_id: &str, zone: &TimeZone) -> Result<Vec<ProviderStatus>, StoreError> {
-    let filter = QuotaFilter {
-        machine_id: Some(machine_id),
-        provider_key: None,
-    };
-    let readings = latest_observations(store, filter, zone)?.observations;
-    let shown = readings
-        .into_iter()
-        .map(|reading| ProviderStatus::of_latest(reading.observation, &reading.last_observed_at, zone));
-    Ok(shown.collect())
-}
-
 /// One request for a review, with what each of its rows says.
 struct Asked {
     at: Instant,
@@ -226,21 +204,11 @@ impl Asked {
 }
 
 impl Reviews {
-    pub(crate) fn new(
-        clock: Clock,
-        environment: Environment,
-        files: ConfigFiles,
-        machine: OwnMachine,
-        store: Store,
-    ) -> Self {
+    pub(crate) fn new(host: Arc<Host>) -> Self {
         Self {
-            clock,
-            environment,
-            files,
+            host,
             limits: Limits::default(),
-            machine,
             runs: Runs::default(),
-            store,
         }
     }
 
@@ -260,14 +228,14 @@ impl Reviews {
     }
 
     async fn begin(self: &Arc<Self>, candidate_id: String, session: ReviewTarget) -> Answer {
-        let machine_id = self.machine.current().id;
-        if !decision::is_machine_id(&machine_id) {
+        let machine_id = self.host.machine.current().id;
+        if !is_machine_id(&machine_id) {
             return Err(CommandFailure::NotAnswered);
         }
-        let at = self.now();
-        let rules = self.rules().await?;
+        let at = self.host.now();
+        let rules = self.host.rules().await?;
         let (here, wanted) = (machine_id.clone(), session.clone());
-        let facts = self.look(move |store| Facts::read(store, &here, &wanted)).await?;
+        let facts = self.host.look(move |store| Facts::read(store, &here, &wanted)).await?;
         let checkout = NamedCheckout::of(&facts.session);
         let idempotency_key = idempotency_key(&machine_id, &session, checkout.as_ref());
         let is_same = |attempt: &&Value| attempt["idempotencyKey"] == idempotency_key.as_str();
@@ -357,6 +325,7 @@ impl Reviews {
         };
         // The store looks once more, and nobody else writes in between.
         let requested = self
+            .host
             .store
             .write(move |writer| request_review_attempt(writer, &row))
             .await?;
@@ -402,6 +371,7 @@ impl Reviews {
             ..asked.row(State::Refused)
         };
         let refused = self
+            .host
             .store
             .write(move |writer| request_review_attempt(writer, &row))
             .await?;
@@ -432,7 +402,7 @@ impl Reviews {
         let Some(pin) = pin.filter(|_| declaration.harness == ExecutorHarness::ClaudeCode) else {
             return Ok(());
         };
-        let ClaudeAccount { evidence, fingerprint } = claude_account(&self.environment).await;
+        let ClaudeAccount { evidence, fingerprint } = claude_account(&self.host.environment).await;
         let message = match fingerprint {
             Some(account) if account == pin => return Ok(()),
             Some(account) => format!(
@@ -475,8 +445,8 @@ impl Reviews {
         let (identified, is_identified) = oneshot::channel();
         tokio::spawn(Arc::clone(self).follow(followed, launch, is_identified));
 
-        let (attempt, at) = (id.to_owned(), self.now().to_string());
-        let written = self.store.write(move |writer| {
+        let (attempt, at) = (id.to_owned(), self.host.now().to_string());
+        let written = self.host.store.write(move |writer| {
             let what_it_is = |state| Transition {
                 at: at.clone(),
                 from_states: None,
@@ -535,7 +505,7 @@ impl Reviews {
             },
             (ExecutorHarness::Codex, Some(account_fingerprint)) => Harness::Codex {
                 account_fingerprint,
-                clock: &self.clock,
+                clock: &self.host.clock,
             },
             (ExecutorHarness::Codex, None) => {
                 return Err("identity-changed: Codex requires a pinned account".to_owned());
@@ -545,7 +515,7 @@ impl Reviews {
             attempt_id: id.to_owned(),
             reviews: Arc::clone(self),
         };
-        let launched = clients::launch(spec, harness, &self.environment, telling, stopping);
+        let launched = clients::launch(spec, harness, &self.host.environment, telling, stopping);
         Box::pin(launched).await.map_err(|error| error.failure_reason())
     }
 
@@ -555,13 +525,13 @@ impl Reviews {
         // What ends later than the engine is told to was stopped by it, and what ended before keeps its own end.
         let is_stopping = self.runs.is_stopping();
         drop(identified.await);
-        self.write_end(followed.attempt_id(), ended.ok(), is_stopping).await;
+        self.write_end(followed.id(), ended.ok(), is_stopping).await;
         drop(followed);
     }
 
     /// `None` when the engine lost sight of the client by a defect of its own.
     async fn write_end(&self, id: &str, ended: Option<clients::Outcome>, is_stopping: bool) {
-        let (attempt, at) = (id.to_owned(), self.now().to_string());
+        let (attempt, at) = (id.to_owned(), self.host.now().to_string());
         let is_stopped_here = is_stopping && ended.as_ref().is_some_and(|ended| ended.kind == Kind::Failed);
         let word = match &ended {
             _ if is_stopped_here => "stopped",
@@ -581,7 +551,7 @@ impl Reviews {
                 .and_then(|ended| ended.num_turns)
                 .map(|turns| turns.to_string()),
         );
-        let written = self.store.write(move |writer| {
+        let written = self.host.store.write(move |writer| {
             let mut patch = Patch {
                 state: Field::Set(
                     ended
@@ -653,8 +623,9 @@ impl Reviews {
             Some(ProcessScan::Unavailable { .. }) | None => return still(None),
             Some(ProcessScan::Absent) => {}
         }
-        let (id, at) = (lost.id.clone(), self.now().to_string());
+        let (id, at) = (lost.id.clone(), self.host.now().to_string());
         let release = self
+            .host
             .store
             .write(move |writer| release_review_attempt_reservation(writer, &id, &at, Evidence::ProcessAbsent, None));
         release.await?;
@@ -668,7 +639,7 @@ impl Reviews {
     /// `None` when nothing would tell its process from any other.
     async fn look_for(&self, held: &Held) -> Option<ProcessScan> {
         let marker = held.marker.as_deref()?;
-        Some(find_processes(ExecutorHarness::ClaudeCode, marker, &self.environment).await)
+        Some(find_processes(ExecutorHarness::ClaudeCode, marker, &self.host.environment).await)
     }
 
     /// Asks the client of a review to end. It gets a moment for that, and what it said until then is kept.
@@ -739,8 +710,9 @@ impl Reviews {
                 (Evidence::OperatorDeclaredEnded, ReleaseEvidence::OperatorDeclaredEnded)
             }
         };
-        let at = self.now().to_string();
+        let at = self.host.now().to_string();
         let release = self
+            .host
             .store
             .write(move |writer| release_review_attempt_reservation(writer, &lost.id, &at, evidence, None));
         let released = release.await?;
@@ -768,16 +740,17 @@ impl Reviews {
     /// Takes the reviews that an engine before this one did not end for lost. Each one keeps its place, unless no process
     /// carries its mark. Before the first command, and once: it means every review that is not over.
     pub(crate) async fn recover(&self) -> Result<(), WriteError> {
-        let (machine_id, at) = (self.machine.current().id, self.now().to_string());
+        let (machine_id, at) = (self.host.machine.current().id, self.host.now().to_string());
         let mut scans = HashMap::new();
         for live in Held::all(&self.attempts(live()).await?) {
             if let Some(scan) = self.look_for(&live).await {
                 scans.insert(live.id, scan);
             }
         }
-        let recovery = self.store.write(move |writer| {
+        let recovery = self.host.store.write(move |writer| {
             let lost = mark_review_attempts_lost(writer, &machine_id, &at, |row| {
-                format!("engine restarted while {}; {}", row.state, told(scans.get(&row.id)))
+                let found = scans.get(&row.id).map_or_else(|| WITHOUT_MARKER.to_owned(), told);
+                format!("engine restarted while {}; {found}", row.state)
             })?;
             let lost: Vec<String> = lost["lost"].as_array().into_iter().flatten().filter_map(text).collect();
             let is_gone = |id: &&String| scans.get(*id) == Some(&ProcessScan::Absent);
@@ -808,8 +781,9 @@ impl Reviews {
             }
             return Ok(());
         }
-        let (machine_id, at) = (self.machine.current().id, self.now().to_string());
+        let (machine_id, at) = (self.host.machine.current().id, self.host.now().to_string());
         let lose = self
+            .host
             .store
             .write(move |writer| mark_review_attempts_lost(writer, &machine_id, &at, |_| WITHOUT_PROCESS.to_owned()));
         lose.await?;
@@ -819,37 +793,13 @@ impl Reviews {
         Ok(())
     }
 
-    fn now(&self) -> Instant {
-        let now = self.clock.now();
-        #[cfg(test)]
-        let now = now + tests::gone_by();
-        Instant::from(now)
-    }
-
-    async fn rules(&self) -> Result<Rules, CommandFailure> {
-        let files = self.files.clone();
-        let reading = tokio::task::spawn_blocking(move || Rules::read(&files));
-        let rules = reading.await.map_err(|_| CommandFailure::Panicked)?;
-        rules.map_err(|error| CommandFailure::ConfigurationRefused(events::of_configuration(&error)))
-    }
-
-    /// Reads the store as it is now.
-    async fn look<T: Send + 'static>(
-        &self,
-        read: impl FnOnce(&StoreSnapshot) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, WriteError> {
-        let store = self.store.clone();
-        let reading = tokio::task::spawn_blocking(move || read(&StoreSnapshot::open(store.database())?));
-        Ok(reading.await.map_err(|_| WriteError::Closed)??)
-    }
-
     /// The reviews of this machine.
     async fn attempts(&self, query: Query) -> Result<Attempts, WriteError> {
         let query = Query {
-            machine_id: Some(self.machine.current().id),
+            machine_id: Some(self.host.machine.current().id),
             ..query
         };
-        self.look(move |store| query_review_attempts(store, &query)).await
+        self.host.look(move |store| query_review_attempts(store, &query)).await
     }
 
     async fn state_of(&self, id: &str) -> Result<AttemptState, CommandFailure> {
@@ -859,20 +809,23 @@ impl Reviews {
                 stored::read_attempt(connection, &id)
             })
         };
-        let attempt = self.look(read).await?.as_ref().and_then(Held::of);
+        let attempt = self.host.look(read).await?.as_ref().and_then(Held::of);
         attempt.map(|attempt| attempt.state).ok_or(CommandFailure::NotAnswered)
     }
 
     /// Changes a review that is not over. `false` when it is. The patch gets the time of the change, which is read once: no
     /// date in it is another one.
     async fn change(&self, id: &str, patch: impl FnOnce(&str) -> Patch) -> Result<bool, WriteError> {
-        let (id, at) = (id.to_owned(), self.now().to_string());
+        let (id, at) = (id.to_owned(), self.host.now().to_string());
         let transition = Transition {
             patch: patch(&at),
             at,
             from_states: None,
         };
-        self.store.write(move |writer| change(writer, &id, &transition)).await
+        self.host
+            .store
+            .write(move |writer| change(writer, &id, &transition))
+            .await
     }
 }
 
@@ -937,23 +890,6 @@ fn outcome_of(ended: &clients::Outcome, at: &str) -> Outcome {
         // It ran no check, and says so.
         validations: Field::Set(Vec::new()),
         ..Outcome::default()
-    }
-}
-
-/// What looking for the process of a review gave, for whoever reads why it is lost.
-fn told(scan: Option<&ProcessScan>) -> String {
-    match scan {
-        Some(ProcessScan::Found { pids }) => format!(
-            "a process carrying its launch marker still runs (pid {}); it is not adopted or stopped, and the target stays \
-             reserved",
-            named(pids)
-        ),
-        Some(ProcessScan::Unavailable { reason }) => {
-            format!("the process table is not readable ({reason}); the target stays reserved")
-        }
-        Some(ProcessScan::Absent) => "no process carries its launch marker, so the reservation is released".to_owned(),
-        None => "no independently verifiable process marker is available for this harness; the target stays reserved"
-            .to_owned(),
     }
 }
 
