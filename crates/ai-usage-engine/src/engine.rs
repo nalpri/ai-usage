@@ -19,6 +19,7 @@ use ai_usage_platform::event_log::EventLog;
 use ai_usage_platform::event_log::settings::DIRECTORY as LOG_DIRECTORY;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
+use ai_usage_sources::reviews::LONGEST_END;
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use ai_usage_store_writer::quota::retain_observations;
 use ai_usage_store_writer::skills::retain_exposures;
@@ -56,6 +57,8 @@ const QUOTA_HELPERS: &str = "quota-helpers";
 /// Once it serves, there are five at most: the rendezvous file, the commands with the sources, what runs without them, the
 /// store and the lease. With the open requests they take less than the 90 seconds after which systemd kills a service.
 const GIVING_UP: Duration = Duration::from_secs(15);
+/// The same for what runs without the commands. A review takes longer to end than a source, and its end is written then.
+const LAST_ENDS: Duration = LONGEST_END.saturating_add(Duration::from_secs(5));
 
 /// What an engine is started with.
 pub(crate) struct Settings {
@@ -510,7 +513,7 @@ impl Runtime {
             drop(tokio::time::timeout(GIVING_UP, self.commands.settled()).await);
             self.halting.cancel();
             self.ending.cancel();
-            let over_by = Instant::now() + GIVING_UP;
+            let over_by = Instant::now() + LAST_ENDS;
             drop(tokio::time::timeout_at(over_by, self.commands.settled()).await);
             over_by
         };
@@ -675,8 +678,34 @@ mod tests {
         assert!(!runtime.halting.is_cancelled() && !runtime.ending.is_cancelled());
         let over_by = settling.await;
         assert!(runtime.halting.is_cancelled() && runtime.ending.is_cancelled());
-        assert_eq!(told.elapsed(), 2 * GIVING_UP);
+        assert_eq!(told.elapsed(), GIVING_UP + LAST_ENDS);
         assert_eq!((runtime.settle().await, over_by), (over_by, Instant::now()));
+    }
+
+    /// Its client ignores that it has to end, and whoever that left behind goes on writing. The end is written after that.
+    #[tokio::test(start_paused = true)]
+    async fn a_review_is_waited_for_as_long_as_its_client_may_take_to_end() {
+        let board = board();
+        let commands = Arc::new(Commands::new(Arc::clone(&board), clock(), no_files()));
+        let ending = CancellationToken::new();
+        let told = ending.clone();
+        let done = || tokio::spawn(std::future::ready(()));
+        let runtime = Runtime {
+            board,
+            commands,
+            ending,
+            executing: [done(), done()],
+            halting: CancellationToken::new(),
+            reviewing: tokio::spawn(async move {
+                told.cancelled().await;
+                tokio::time::sleep(LONGEST_END + Duration::from_secs(1)).await;
+                true
+            }),
+            scheduling: done(),
+            settled: OnceCell::new(),
+        };
+        let over_by = runtime.settle().await;
+        assert_eq!(tokio::time::timeout_at(over_by, runtime.stop()).await, Ok(true));
     }
 
     #[test]
