@@ -148,6 +148,9 @@ Linux x64 and nobody here waits for it.
 | C1 | A Codex Session called whole when a part is missing, a defect of main | Reviewed, draft #393 |
 | C4 | The page of the Skills, through the web server | In progress |
 | C3 | What the pages of Work, routing and delegation read, through the web server, on top of #381, #386 and #389 to #392 | Reviewed, draft #400 |
+| C3 | Judging a delegated job and saving the rules of delegation, on top of #400 | Reviewed, draft #401 |
+| C3 | Having the engine do something from the pages of Work and delegation, on top of #400 | In progress |
+| C3 | The engine starts, follows and stops the delegated jobs, on top of #399, #401 and the engine of the reviews | In progress |
 | C4 | Which Skills the Sessions of this machine used | Reviewed, draft #397 |
 
 ### December 14 report maintenance

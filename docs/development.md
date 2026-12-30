@@ -552,6 +552,7 @@ What the engine answers, keeps and says when somebody judges a delegated job or 
 ```sh
 bun crates/ai-usage-engine/tests/golden/make-delegation-settings.js
 cargo test -p ai-usage-engine --bin ai-usage-engine delegations
+cargo test -p ai-usage-engine --test delegations
 ```
 
 Build the candidate into a directory of its own, always in release mode:
