@@ -1,0 +1,2951 @@
+{
+  "jobs": [
+    "running",
+    "failed",
+    "cancelled",
+    "finished"
+  ],
+  "machine": {
+    "id": "engine-machine",
+    "label": "Desk"
+  },
+  "rows": [
+    {
+      "evaluation_id": 1,
+      "job_id": "cancelled",
+      "kind": "acceptance",
+      "verdict": "taken-over",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 2,
+      "job_id": "failed",
+      "kind": "acceptance",
+      "verdict": "rejected",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 3,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": "Checked.",
+      "checks_json": "[\"one\",\"two\"]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 4,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 5,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 6,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 7,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 8,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 9,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 10,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 11,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 12,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 13,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 14,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 15,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 16,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 17,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 18,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 19,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 20,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 21,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "calling-model",
+      "author_label": "code reviewer",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 22,
+      "job_id": "finished",
+      "kind": "acceptance",
+      "verdict": "accepted",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    },
+    {
+      "evaluation_id": 23,
+      "job_id": "finished",
+      "kind": "verification",
+      "verdict": "confirmed",
+      "author": "operator",
+      "author_label": "web",
+      "note": null,
+      "checks_json": "[]",
+      "recorded_at": "2026-07-15T10:00:00.000Z"
+    }
+  ],
+  "seed": "INSERT INTO delegation_jobs\n  (job_id,machine_id,idempotency_key,request_digest,request_json,action,task_category,attempt_number,\n   state,requested_at,updated_at,trace_version)\n  VALUES (?1,'engine-machine',?1,'digest','{}','read-only-review','correctness',1,?1,'2026-07-15T10:00:00.000Z','2026-07-15T10:00:00.000Z',1)",
+  "steps": [
+    {
+      "after": "{\"unknown\":{\"before\":1,\"after\":2},\"github\":{\"accounts\":[{\"ghUser\":\"octocat\",\"host\":\"github.com\",\"owner\":\"acme\"}]},\"routing\":{\"reviewTargets\":[{\"checkoutPath\":\"/work/repo\",\"label\":\"Été\"}],\"executors\":[]},\"delegation\":{\"defaults\":{\"reservePercent\":40},\"routes\":[{\"accountScope\":\"team\",\"context\":\"professional\",\"harness\":\"codex\",\"maxConcurrent\":2}],\"rules\":[{\"effect\":\"forbid\",\"id\":\"avoid\",\"match\":{\"githubOwner\":\"acme\"},\"routes\":{\"harnesses\":[\"codex\"]}}]},\"other\":[\"untouched\"]}",
+      "before": "{\"unknown\":{\"before\":1,\"after\":2},\"github\":{\"accounts\":[{\"ghUser\":\"octocat\",\"host\":\"github.com\",\"owner\":\"acme\"}]},\"routing\":{\"reviewTargets\":[{\"checkoutPath\":\"/work/repo\",\"label\":\"Été\"}],\"executors\":[]},\"delegation\":{\"defaults\":{\"reservePercent\":40},\"routes\":[{\"accountScope\":\"team\",\"context\":\"professional\",\"harness\":\"codex\",\"maxConcurrent\":2}],\"rules\":[{\"effect\":\"forbid\",\"id\":\"avoid\",\"match\":{\"githubOwner\":\"acme\"},\"routes\":{\"harnesses\":[\"codex\"]}}]},\"other\":[\"untouched\"]}",
+      "command": {
+        "command": "update-delegation-config",
+        "delegation": {
+          "rules": [
+            {
+              "effect": "forbid",
+              "id": "Bad Id",
+              "match": {}
+            }
+          ]
+        },
+        "executors": [
+          {
+            "harness": "codex",
+            "authorization": "maybe"
+          }
+        ],
+        "expectedRevision": "fa9a3feb66a942b0",
+        "reviewTargets": [
+          {
+            "checkoutPath": "relative"
+          }
+        ]
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-0",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [
+            {
+              "path": "routing.executors[0].accountScope",
+              "reason": "must be a non-empty string of at most 256 characters"
+            },
+            {
+              "path": "routing.executors[0].authorization",
+              "reason": "must be 'allowed' or 'forbidden'"
+            },
+            {
+              "path": "routing.executors[0].targets",
+              "reason": "must be a non-empty array of targets"
+            },
+            {
+              "path": "routing.executors[0].subscription",
+              "reason": "must be 'verified' or 'api'"
+            },
+            {
+              "path": "routing.executors[0].capabilities",
+              "reason": "must be an array of capabilities ('read-only-review')"
+            },
+            {
+              "path": "routing.executors[0].quality",
+              "reason": "must be 'review-capable'"
+            },
+            {
+              "path": "routing.executors[0].declaredAt",
+              "reason": "is required and must be an RFC 3339 date-time"
+            },
+            {
+              "path": "routing.reviewTargets[0].checkoutPath",
+              "reason": "must be an absolute path of at most 4096 characters without . or .. segments"
+            },
+            {
+              "path": "delegation.rules[0].id",
+              "reason": "must match ^[a-z0-9][a-z0-9-]{0,63}$"
+            }
+          ],
+          "kind": "delegation-config",
+          "result": "invalid",
+          "revision": "fa9a3feb66a942b0"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=invalid issues=9"
+      ]
+    },
+    {
+      "after": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 40\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "before": "{\"unknown\":{\"before\":1,\"after\":2},\"github\":{\"accounts\":[{\"ghUser\":\"octocat\",\"host\":\"github.com\",\"owner\":\"acme\"}]},\"routing\":{\"reviewTargets\":[{\"checkoutPath\":\"/work/repo\",\"label\":\"Été\"}],\"executors\":[]},\"delegation\":{\"defaults\":{\"reservePercent\":40},\"routes\":[{\"accountScope\":\"team\",\"context\":\"professional\",\"harness\":\"codex\",\"maxConcurrent\":2}],\"rules\":[{\"effect\":\"forbid\",\"id\":\"avoid\",\"match\":{\"githubOwner\":\"acme\"},\"routes\":{\"harnesses\":[\"codex\"]}}]},\"other\":[\"untouched\"]}",
+      "command": {
+        "command": "update-delegation-config",
+        "executors": [
+          {
+            "accountScope": "personal",
+            "authorization": "allowed",
+            "capabilities": [
+              "read-only-review"
+            ],
+            "declaredAt": "2026-07-15T10:00:00.000Z",
+            "harness": "claude-code",
+            "quality": "review-capable",
+            "subscription": "verified",
+            "targets": [
+              {
+                "kind": "any-local-session"
+              }
+            ]
+          }
+        ],
+        "expectedRevision": "fa9a3feb66a942b0"
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-1",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [],
+          "kind": "delegation-config",
+          "result": "written",
+          "revision": "0abce397e87231f3"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=written revision=0abce397e87231f3"
+      ]
+    },
+    {
+      "after": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 40\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "before": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 40\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "command": {
+        "command": "update-delegation-config",
+        "delegation": {
+          "rules": [
+            {
+              "effect": "forbid",
+              "id": "Bad Id",
+              "match": {}
+            }
+          ]
+        },
+        "executors": [
+          {
+            "harness": "codex",
+            "authorization": "maybe"
+          }
+        ],
+        "expectedRevision": "fa9a3feb66a942b0",
+        "reviewTargets": [
+          {
+            "checkoutPath": "relative"
+          }
+        ]
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-2",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [],
+          "kind": "delegation-config",
+          "result": "revision-conflict",
+          "revision": "0abce397e87231f3"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=revision-conflict issues=0"
+      ]
+    },
+    {
+      "after": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 40\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "before": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 40\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "command": {
+        "command": "update-delegation-config",
+        "delegation": {},
+        "expectedRevision": "fa9a3feb66a942b0"
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-3",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [],
+          "kind": "delegation-config",
+          "result": "revision-conflict",
+          "revision": "0abce397e87231f3"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=revision-conflict issues=0"
+      ]
+    },
+    {
+      "after": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 25\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "before": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 40\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "command": {
+        "command": "update-delegation-config",
+        "delegation": {
+          "defaults": {
+            "reservePercent": 25
+          },
+          "routes": [
+            {
+              "accountScope": "team",
+              "context": "professional",
+              "harness": "codex",
+              "maxConcurrent": 2
+            }
+          ],
+          "rules": [
+            {
+              "effect": "forbid",
+              "id": "avoid",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              }
+            }
+          ]
+        },
+        "expectedRevision": "0abce397e87231f3"
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-4",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [],
+          "kind": "delegation-config",
+          "result": "written",
+          "revision": "4065580d1d0c7909"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=written revision=4065580d1d0c7909"
+      ]
+    },
+    {
+      "after": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 25\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "before": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 25\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "command": {
+        "command": "update-delegation-config",
+        "expectedRevision": "4065580d1d0c7909",
+        "reviewTargets": []
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-5",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [],
+          "kind": "delegation-config",
+          "result": "written",
+          "revision": "c8183cae43cae0bc"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=written revision=c8183cae43cae0bc"
+      ]
+    },
+    {
+      "after": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 25\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "before": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 25\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "command": {
+        "command": "update-delegation-config",
+        "executors": [
+          {
+            "accountScope": "personal",
+            "authorization": "allowed",
+            "capabilities": [
+              "read-only-review"
+            ],
+            "declaredAt": "2026-07-15T10:00:00.000Z",
+            "harness": "claude-code",
+            "quality": "review-capable",
+            "subscription": "verified",
+            "targets": [
+              {
+                "kind": "any-local-session"
+              }
+            ]
+          },
+          {
+            "accountScope": "personal",
+            "authorization": "allowed",
+            "capabilities": [
+              "read-only-review"
+            ],
+            "declaredAt": "2026-07-15T10:00:00.000Z",
+            "harness": "claude-code",
+            "quality": "review-capable",
+            "subscription": "verified",
+            "targets": [
+              {
+                "kind": "any-local-session"
+              }
+            ],
+            "machineId": "engine-machine"
+          }
+        ],
+        "expectedRevision": "c8183cae43cae0bc"
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-6",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [
+            {
+              "path": "routing.executors[1]",
+              "reason": "duplicates executors[0] (same machineId, harness and accountScope); ignored"
+            }
+          ],
+          "kind": "delegation-config",
+          "result": "invalid",
+          "revision": "c8183cae43cae0bc"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=invalid issues=1"
+      ]
+    },
+    {
+      "after": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 25\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "before": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 25\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "command": {
+        "command": "update-delegation-config",
+        "expectedRevision": "c8183cae43cae0bc",
+        "reviewTargets": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-7",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [
+            {
+              "path": "routing.reviewTargets[0]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[1]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[2]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[3]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[4]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[5]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[6]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[7]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[8]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[9]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[10]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[11]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[12]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[13]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[14]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[15]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[16]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[17]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[18]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[19]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[20]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[21]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[22]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[23]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[24]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[25]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[26]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[27]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[28]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[29]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[30]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[31]",
+              "reason": "must be an object with a checkoutPath"
+            },
+            {
+              "path": "routing.reviewTargets[32]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[33]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[34]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[35]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[36]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[37]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[38]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[39]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[40]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[41]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[42]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[43]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[44]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[45]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[46]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[47]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[48]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[49]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[50]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[51]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[52]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[53]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[54]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[55]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[56]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[57]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[58]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[59]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[60]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[61]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "routing.reviewTargets[62]",
+              "reason": "exceeds the 32-entry bound; ignored"
+            },
+            {
+              "path": "delegation",
+              "reason": "12 more issue(s) not listed to keep the answer bounded; correct the ones above and save again to see them."
+            }
+          ],
+          "kind": "delegation-config",
+          "result": "invalid",
+          "revision": "c8183cae43cae0bc"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=invalid issues=64"
+      ]
+    },
+    {
+      "after": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 25\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "before": "{\n  \"unknown\": {\n    \"before\": 1,\n    \"after\": 2\n  },\n  \"github\": {\n    \"accounts\": [\n      {\n        \"ghUser\": \"octocat\",\n        \"host\": \"github.com\",\n        \"owner\": \"acme\"\n      }\n    ]\n  },\n  \"routing\": {\n    \"reviewTargets\": [],\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 25\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  },\n  \"other\": [\n    \"untouched\"\n  ]\n}\n",
+      "command": {
+        "command": "update-delegation-config",
+        "delegation": {
+          "rules": [
+            {
+              "effect": "forbid",
+              "id": "rule-0",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-1",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-2",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-3",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-4",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-5",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-6",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-7",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-8",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-9",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-10",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-11",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-12",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-13",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-14",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-15",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-16",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-17",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-18",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-19",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-20",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-21",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-22",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-23",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-24",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-25",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-26",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-27",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-28",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-29",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-30",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-31",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-32",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-33",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-34",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-35",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-36",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-37",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-38",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-39",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-40",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-41",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-42",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-43",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-44",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-45",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-46",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            },
+            {
+              "effect": "forbid",
+              "id": "rule-47",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              },
+              "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+            }
+          ]
+        },
+        "expectedRevision": "c8183cae43cae0bc"
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-8",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [
+            {
+              "path": "delegation.rules[0]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[1]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[2]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[3]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[4]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[5]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[6]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[7]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[8]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[9]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[10]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[11]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[12]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[13]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[14]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[15]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[16]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[17]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[18]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[19]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[20]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[21]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[22]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[23]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[24]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[25]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[26]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[27]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[28]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation.rules[29]",
+              "reason": "unknown field(s): 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…"
+            },
+            {
+              "path": "delegation",
+              "reason": "18 more issue(s) not listed to keep the answer bounded; correct the ones above and save again to see them."
+            }
+          ],
+          "kind": "delegation-config",
+          "result": "invalid",
+          "revision": "c8183cae43cae0bc"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=invalid issues=31"
+      ]
+    },
+    {
+      "after": "{\n  \"routing\": {\n    \"executors\": [],\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ]\n  }\n}\n",
+      "before": "{}",
+      "command": {
+        "command": "update-delegation-config",
+        "expectedRevision": "fd3b0bca02bb0b9f",
+        "reviewTargets": [
+          {
+            "checkoutPath": "/work/repo",
+            "label": "Été"
+          }
+        ]
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-9",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [],
+          "kind": "delegation-config",
+          "result": "written",
+          "revision": "aaaaa278dda0f0b7"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=written revision=aaaaa278dda0f0b7"
+      ]
+    },
+    {
+      "after": "{\n  \"routing\": {\n    \"executors\": [\n      {\n        \"accountScope\": \"personal\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ],\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ]\n  },\n  \"delegation\": {\n    \"defaults\": {\n      \"reservePercent\": 40\n    },\n    \"routes\": [\n      {\n        \"accountScope\": \"team\",\n        \"context\": \"professional\",\n        \"harness\": \"codex\",\n        \"maxConcurrent\": 2\n      }\n    ],\n    \"rules\": [\n      {\n        \"effect\": \"forbid\",\n        \"id\": \"avoid\",\n        \"match\": {\n          \"githubOwner\": \"acme\"\n        },\n        \"routes\": {\n          \"harnesses\": [\n            \"codex\"\n          ]\n        }\n      }\n    ]\n  }\n}\n",
+      "before": "{}",
+      "command": {
+        "command": "update-delegation-config",
+        "delegation": {
+          "defaults": {
+            "reservePercent": 40
+          },
+          "routes": [
+            {
+              "accountScope": "team",
+              "context": "professional",
+              "harness": "codex",
+              "maxConcurrent": 2
+            }
+          ],
+          "rules": [
+            {
+              "effect": "forbid",
+              "id": "avoid",
+              "match": {
+                "githubOwner": "acme"
+              },
+              "routes": {
+                "harnesses": [
+                  "codex"
+                ]
+              }
+            }
+          ]
+        },
+        "executors": [
+          {
+            "accountScope": "personal",
+            "authorization": "allowed",
+            "capabilities": [
+              "read-only-review"
+            ],
+            "declaredAt": "2026-07-15T10:00:00.000Z",
+            "harness": "claude-code",
+            "quality": "review-capable",
+            "subscription": "verified",
+            "targets": [
+              {
+                "kind": "any-local-session"
+              }
+            ]
+          }
+        ],
+        "expectedRevision": "fd3b0bca02bb0b9f",
+        "reviewTargets": [
+          {
+            "checkoutPath": "/work/repo",
+            "label": "Été"
+          }
+        ]
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-10",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [],
+          "kind": "delegation-config",
+          "result": "written",
+          "revision": "7f8ebea22a0ec89c"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=written revision=7f8ebea22a0ec89c"
+      ]
+    },
+    {
+      "after": "{\"routing\":{\"reviewTargets\":[{\"checkoutPath\":\"/work/repo\",\"label\":\"Été\"}]}}",
+      "before": "{\"routing\":{\"reviewTargets\":[{\"checkoutPath\":\"/work/repo\",\"label\":\"Été\"}]}}",
+      "command": {
+        "command": "update-delegation-config",
+        "executors": [],
+        "expectedRevision": "fa9a3feb66a942b0"
+      },
+      "completion": null,
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{\n  \"routing\": {\n    \"executors\": [\n      {\n        \"accountScope\": \"\\ud83d\",\n        \"authorization\": \"allowed\",\n        \"capabilities\": [\n          \"read-only-review\"\n        ],\n        \"declaredAt\": \"2026-07-15T10:00:00.000Z\",\n        \"harness\": \"claude-code\",\n        \"quality\": \"review-capable\",\n        \"subscription\": \"verified\",\n        \"targets\": [\n          {\n            \"kind\": \"any-local-session\"\n          }\n        ]\n      }\n    ],\n    \"reviewTargets\": [\n      {\n        \"checkoutPath\": \"/work/repo\",\n        \"label\": \"Été\"\n      }\n    ]\n  }\n}\n",
+      "before": "{\"routing\":{\"executors\":[{\"accountScope\":\"\\ud83d\",\"authorization\":\"allowed\",\"capabilities\":[\"read-only-review\"],\"declaredAt\":\"2026-07-15T10:00:00.000Z\",\"harness\":\"claude-code\",\"quality\":\"review-capable\",\"subscription\":\"verified\",\"targets\":[{\"kind\":\"any-local-session\"}]}]}}",
+      "command": {
+        "command": "update-delegation-config",
+        "expectedRevision": "30a036d096d982ac",
+        "reviewTargets": [
+          {
+            "checkoutPath": "/work/repo",
+            "label": "Été"
+          }
+        ]
+      },
+      "completion": {
+        "command": "update-delegation-config",
+        "commandId": "command-12",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "issues": [],
+          "kind": "delegation-config",
+          "result": "written",
+          "revision": "3ce872673533fda1"
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": [
+        "usage-engine delegation=config result=written revision=3ce872673533fda1"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "unknown"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-13",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "No delegation job unknown is known on this machine.",
+            "reason": "not-found"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "running"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-14",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "Job running is running; an acceptance needs an ended job.",
+            "reason": "not-ended"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "running"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-15",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "Job running is running; a verification needs a finished job.",
+            "reason": "not-ended"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "failed"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-16",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "Job failed is failed; a verification needs a finished job.",
+            "reason": "not-ended"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "cancelled"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-17",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "Job cancelled is cancelled; a verification needs a finished job.",
+            "reason": "not-ended"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-18",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "An acceptance is recorded by the operator only; a model records a verification.",
+            "reason": "invalid"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed",
+          "author": "operator",
+          "authorLabel": "web"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-19",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "The evaluation is invalid: author is set by the recording edge, not by the payload; authorLabel is set by the recording edge, not by the payload.",
+            "reason": "invalid"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted",
+          "authorLabel": "someone"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-20",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "The evaluation is invalid: authorLabel is set by the recording edge, not by the payload.",
+            "reason": "invalid"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "accepted",
+          "checks": [
+            0
+          ]
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-21",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "The evaluation is invalid: verdict must be one of confirmed, partially-confirmed, refuted, inconclusive for a verification; checks must be at most 12 lines of at most 300 characters.",
+            "reason": "invalid"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵": true
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-22",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "The evaluation is invalid: unknown field: 鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵鍵…",
+            "reason": "invalid"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 0,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "taken-over"
+        },
+        "jobId": "cancelled"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-23",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 1,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 1,
+      "log": [
+        "usage-engine delegation=evaluated job=cancelled kind=acceptance verdict=taken-over author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "rejected"
+        },
+        "jobId": "failed"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-24",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 2,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 2,
+      "log": [
+        "usage-engine delegation=evaluated job=failed kind=acceptance verdict=rejected author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed",
+          "checks": [
+            "one",
+            "two"
+          ],
+          "note": "Checked."
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-25",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 3,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 3,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-26",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 4,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 4,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-27",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 5,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 5,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-28",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 6,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 6,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-29",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 7,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 7,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-30",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 8,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 8,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-31",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 9,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 9,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-32",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 10,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 10,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-33",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 11,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 11,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-34",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 12,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 12,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-35",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 13,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 13,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-36",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 14,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 14,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-37",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 15,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 15,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-38",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 16,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 16,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-39",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 17,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 17,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-40",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 18,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 18,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-41",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 19,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 19,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-42",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 20,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 20,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-43",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 21,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 21,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=calling-model"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-44",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 22,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 22,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=acceptance verdict=accepted author=operator"
+      ]
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-45",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "Job finished already holds 10 verification(s) by the calling model, the most the store keeps per job; this verification was not recorded.",
+            "reason": "invalid"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 22,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "acceptance",
+          "verdict": "accepted"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-46",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "Job finished already holds 10 acceptance(s) by the operator, the most the store keeps per job; this acceptance was not recorded.",
+            "reason": "invalid"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 22,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "calling-model",
+        "authorLabel": "  code   reviewer  ",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-47",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": null,
+          "kind": "delegation-evaluation",
+          "refusal": {
+            "message": "Job finished already holds 10 verification(s) by the calling model, the most the store keeps per job; this verification was not recorded.",
+            "reason": "invalid"
+          }
+        },
+        "state": "succeeded"
+      },
+      "count": 22,
+      "log": []
+    },
+    {
+      "after": "{}",
+      "before": "{}",
+      "command": {
+        "author": "operator",
+        "authorLabel": "web",
+        "command": "record-delegation-evaluation",
+        "evaluation": {
+          "kind": "verification",
+          "verdict": "confirmed"
+        },
+        "jobId": "finished"
+      },
+      "completion": {
+        "command": "record-delegation-evaluation",
+        "commandId": "command-48",
+        "completedAt": "2026-07-15T10:00:00.000Z",
+        "output": {
+          "evaluationId": 23,
+          "kind": "delegation-evaluation",
+          "refusal": null
+        },
+        "state": "succeeded"
+      },
+      "count": 23,
+      "log": [
+        "usage-engine delegation=evaluated job=finished kind=verification verdict=confirmed author=operator"
+      ]
+    }
+  ]
+}

@@ -46,7 +46,7 @@ pub(crate) struct Executor {
     pub(crate) halting: CancellationToken,
 }
 
-type Outcome = Result<Output, CommandFailure>;
+pub(crate) type Outcome = Result<Output, CommandFailure>;
 
 impl Executor {
     /// Runs the commands of a queue one after the other, until the engine takes no more.
@@ -195,15 +195,24 @@ impl Executor {
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
             Command::WorkThread { input } => self.change_task(input).await,
+            Command::RecordDelegationEvaluation { .. } | Command::UpdateDelegationConfig { .. } => {
+                delegations::run(
+                    command,
+                    &self.store,
+                    &self.configuration,
+                    self.machine.current().id,
+                    self.clock,
+                    crate::report::line,
+                )
+                .await
+            }
             Command::CancelDelegation { .. }
             | Command::QualifyDelegation { .. }
             | Command::QualifyReviewRouting { .. }
-            | Command::RecordDelegationEvaluation { .. }
             | Command::ReleaseReviewReservation { .. }
             | Command::StartDelegation { .. }
             | Command::StartReviewAttempt { .. }
-            | Command::StopReviewAttempt { .. }
-            | Command::UpdateDelegationConfig { .. } => Err(CommandFailure::NotPorted),
+            | Command::StopReviewAttempt { .. } => Err(CommandFailure::NotPorted),
         }
     }
 

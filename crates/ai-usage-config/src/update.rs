@@ -25,7 +25,7 @@ pub enum UpdateError<Refusal> {
     Config(#[from] ConfigError),
 }
 
-/// A section that is only replaced as a whole.
+/// A section that can be replaced as a whole.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Section {
     Delegation,
@@ -85,6 +85,26 @@ impl HomeDraft {
         };
         let value = self.exact.adopted(value);
         self.document.insert(section.name().to_owned(), value);
+    }
+
+    /// Keep the other list from the file. The names in `current` only serve to compare accounts.
+    pub fn set_routing(&mut self, executors: Option<Vec<Value>>, review_targets: Option<Vec<Value>>) {
+        if executors.is_none() && review_targets.is_none() {
+            return;
+        }
+        let Value::Object(routing) = self
+            .document
+            .entry(Section::Routing.name())
+            .or_insert_with(|| json!({ "executors": [] }))
+        else {
+            // A whole section replaced earlier in this draft will fail the file check.
+            return;
+        };
+        for (name, entries) in [("executors", executors), ("reviewTargets", review_targets)] {
+            if let Some(entries) = entries {
+                routing.insert(name.to_owned(), self.exact.adopted(Value::Array(entries)));
+            }
+        }
     }
 
     /// Names a campaign, or takes its name back with `None`. A name keeps its place in the list. Each entry of the list is
