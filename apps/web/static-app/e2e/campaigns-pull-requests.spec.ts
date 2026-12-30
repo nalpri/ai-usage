@@ -7,6 +7,7 @@ const PARSER = 'machine-one:claude-code:parser';
 const RELEASE = 'machine-two:claude-code:release';
 const OLDER = { number: 7, url: 'https://github.com/example/atlas/pull/7' };
 const NEWER = { number: 42, url: 'https://github.com/example/atlas/pull/42' };
+const LOOKUP = /\/session\/vcs\b/u;
 
 /** What `gh` is asked about a branch. */
 const listOf = (branch: string): string =>
@@ -55,7 +56,12 @@ quietMachineTest('a lookup that finds nothing says why, and can be tried again',
   // The machine has no `gh` at first.
   await machine.publish('revision-one', sessionsOnBranches);
   await openSession(page, PARSER, 'Write the lexer');
+  const answered = page.waitForResponse(LOOKUP);
   await lookup(page).click();
+  // The page would say the same without an answer of the server.
+  const answer = await answered;
+  expect(answer.status()).toBe(200);
+  expect(await answer.text()).toContain('resolver-unavailable');
   await expect(sourceControl(page)).toContainText(
     'GitHub lookup is unavailable — the gh CLI was not found or returned nothing usable.',
   );
