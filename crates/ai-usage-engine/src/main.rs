@@ -23,6 +23,7 @@ mod publication;
 mod recovery;
 mod rendezvous_file;
 mod report;
+mod reviews;
 mod schedule;
 mod sources;
 mod store;
