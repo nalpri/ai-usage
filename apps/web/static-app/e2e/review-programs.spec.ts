@@ -127,24 +127,29 @@ for (const kind of IS_CURRENT_APPLICATION ? [] : ENGINES) {
       const request = await prepare(machine, kind);
       await machine.claudeEnds();
       const jobId = await start(assistant, machine, request);
-      const checks = async () => (await commandLine<DelegationJobView>(machine, ['status', jobId])).evaluations;
-      await expect.poll(checks, SOON_ENOUGH).toMatchObject({ automatedChecks: [{ author: 'automated-check' }] });
+      await open(page);
+      const review = delegation(page, jobId);
+      // What the engine checks by itself verifies nothing.
+      await expect(review).toContainText(`Verified: not verified (0 by the calling model, ${CHECKED}.`, SOON_ENOUGH);
+      expect(await toldOf(assistant, machine, jobId)).toMatchObject({
+        evaluations: { automatedChecks: [{ author: 'automated-check' }], verifications: [] },
+        status: { accepted: 'pending', verified: 'not-verified' },
+      });
 
       const evaluation = { kind: 'verification', note: 'Line 1 is as it says.', verdict: 'confirmed' };
       expect(await assistant.uses('delegation.evaluate', { evaluation, jobId })).toEqual({
         evaluationId: expect.any(String),
         refusal: null,
       });
+      // The page is not loaded again, and nobody has accepted anything.
+      await expect(review).toContainText(VERIFIED, SOON_ENOUGH);
+      await expect(review).toContainText('Accepted: pending — not recorded by you.');
       const verifications = [{ author: 'calling-model', authorLabel: ASSISTANT, ...evaluation }];
       expect(await toldOf(assistant, machine, jobId)).toMatchObject({
         evaluations: { acceptance: null, acceptances: [], verifications },
         status: { accepted: 'pending', executed: 'succeeded', verified: 'confirmed' },
       });
 
-      await open(page);
-      const review = delegation(page, jobId);
-      await expect(review).toContainText(VERIFIED);
-      await expect(review).toContainText('Accepted: pending — not recorded by you.');
       await review.getByLabel('Note (optional)').fill('The next commit explains it.');
       await press(page, button(review, 'Accept'));
       await expect(status(review, 'Recorded as accepted by you ')).toBeVisible(SOON_ENOUGH);
