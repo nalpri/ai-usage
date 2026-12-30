@@ -157,7 +157,7 @@ scenario is claimed: that needs the harness on Linux x64.
 | C3 | The engine starts, follows and stops the delegated jobs, on top of #399, #401 and #402 | Reviewed, draft #408 |
 | C3 | A delegation through the page, the command line, the tool server and the engine, on top of all of these | Reviewed, draft #409 |
 | C4 | Which Skills the Sessions of this machine used | Reviewed, draft #397 |
-| C1 | The chronology of a Session, read from its local history when a page asks | A draft of its own, on top of #410 |
+| C1 | The chronology of a Session, read from its local history when a page asks | Reviewed, #411 |
 
 ### December 14 report maintenance
 
