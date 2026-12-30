@@ -2054,6 +2054,2372 @@
         }
       }
     },
+    "/api/v1/skills/createTargetDirectory": {
+      "post": {
+        "summary": "Makes the directory of a target of the settings. No link is followed on the way to it.",
+        "operationId": "skills.createTargetDirectory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillTargetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillsSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/knownProjectPaths": {
+      "post": {
+        "summary": "The projects of this machine that have Sessions and are still there, the one with the most Sessions first.",
+        "operationId": "skills.knownProjectPaths",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnownSkillProjects"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/managedMarkdown": {
+      "post": {
+        "summary": "The SKILL.md of a Skill of the library, with the digest that a later change of it has to name.",
+        "operationId": "skills.managedMarkdown",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillMarkdown"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/previewReconcileAll": {
+      "post": {
+        "summary": "What a reconciliation of all Skills would do now. Nothing is done.",
+        "operationId": "skills.previewReconcileAll",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillsReconciliation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/projectInventories": {
+      "post": {
+        "summary": "The Skills that projects have of their own, for each project that the settings name or that has Sessions.",
+        "operationId": "skills.projectInventories",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectSkillInventories"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/projectMarkdown": {
+      "post": {
+        "summary": "The SKILL.md of a Skill of one of those projects, or how it begins when it is long.",
+        "operationId": "skills.projectMarkdown",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectSkillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectSkillMarkdown"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/reconcileAll": {
+      "post": {
+        "summary": "Links the Skills that are in use into the targets that are in use, and says what it did. What somebody else put there stays.",
+        "operationId": "skills.reconcileAll",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillsReconciliation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/reconcileOne": {
+      "post": {
+        "summary": "Links one Skill into the targets that are in use, or takes its links away when it is not in use itself.",
+        "operationId": "skills.reconcileOne",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillsReconciliation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/refreshSnapshot": {
+      "post": {
+        "summary": "The library of Skills and its links, looked at again.",
+        "operationId": "skills.refreshSnapshot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillsSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/saveConfig": {
+      "post": {
+        "summary": "Replaces the settings of the Skills in the configuration of the home, and says how the Skills are with them.",
+        "operationId": "skills.saveConfig",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSkillsConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillsSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/saveManagedMarkdown": {
+      "post": {
+        "summary": "Writes the SKILL.md of a Skill of the library, or says why it stays as it is: somebody may have changed it since it was read.",
+        "operationId": "skills.saveManagedMarkdown",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSkillMarkdown"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillMarkdownSave"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/snapshot": {
+      "post": {
+        "summary": "The library of Skills, the directories that it is linked into, and what is wrong with them.",
+        "operationId": "skills.snapshot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillsSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/toggleProjection": {
+      "post": {
+        "summary": "Takes a Skill out of use with its links, or into use again. The links only come back with a reconciliation.",
+        "operationId": "skills.toggleProjection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillToggle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillsReconciliation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BadRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidOriginRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/MissingHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                          "MissingHost": "#/components/schemas/MissingHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UntrustedHostRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                          "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                          "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "409": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "SkillsConflict": "#/components/schemas/SkillsConflictRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sync/fleet": {
       "post": {
         "summary": "The machines whose Sessions are in the store, and which of them this one is.",
@@ -5582,6 +7948,46 @@
         "type": "string",
         "enum": ["complete", "partial"]
       },
+      "CreateSkillLink": {
+        "type": "object",
+        "description": "Makes a link that is not there.",
+        "required": [
+          "path",
+          "skillName",
+          "targetId",
+          "type",
+          "sourcePath",
+          "targetIdentity"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The link, or where it belongs.",
+            "maxLength": 4096
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["create-symlink"]
+          },
+          "sourcePath": {
+            "type": "string",
+            "description": "The Skill of the library.",
+            "maxLength": 4096
+          },
+          "targetIdentity": {
+            "$ref": "#/components/schemas/SkillTargetIdentity"
+          }
+        },
+        "additionalProperties": false
+      },
       "CrossOriginRequestRefusal": {
         "type": "object",
         "required": ["code", "message", "data"],
@@ -8685,9 +11091,95 @@
         "description": "A client that this program knows, whether it can take work or not.",
         "enum": ["claude-code", "codex", "cursor", "opencode"]
       },
+      "KnownSkillProject": {
+        "type": "object",
+        "description": "A project that has Sessions on this machine.",
+        "required": ["label", "path", "project", "sessions"],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Without the name of the machine."
+          },
+          "machineLabel": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "project": {
+            "type": "string"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KnownSkillProjects": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/KnownSkillProject"
+        },
+        "maxItems": 4096
+      },
       "LaunchMode": {
         "type": "string",
         "enum": ["exec", "interactive"]
+      },
+      "LibrarySkill": {
+        "type": "object",
+        "required": [
+          "description",
+          "diagnostics",
+          "enabled",
+          "manifest",
+          "name",
+          "path",
+          "skillMdPath",
+          "tokenCount",
+          "validationStatus"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "Empty when the file says none."
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillDiagnostic"
+            },
+            "maxItems": 4096
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether it is in use."
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/SkillManifest"
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "path": {
+            "type": "string",
+            "description": "Its directory.",
+            "maxLength": 4096
+          },
+          "skillMdPath": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "tokenCount": {
+            "$ref": "#/components/schemas/SkillTokenCount"
+          },
+          "validationStatus": {
+            "$ref": "#/components/schemas/SkillValidation"
+          }
+        },
+        "additionalProperties": false
       },
       "LineMeasurement": {
         "type": "object",
@@ -9275,6 +11767,34 @@
         },
         "additionalProperties": false
       },
+      "NeedlessSkillStep": {
+        "type": "object",
+        "description": "Nothing, as nothing is needed any more.",
+        "required": ["path", "skillName", "targetId", "type", "reason"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The link, or where it belongs.",
+            "maxLength": 4096
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["noop"]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "NewAcceptance": {
         "type": "object",
         "description": "Whose verdict it is, is not for the page to say.",
@@ -9367,6 +11887,31 @@
           }
         },
         "additionalProperties": false
+      },
+      "NewSkillMarkdown": {
+        "type": "object",
+        "description": "A new text for the `SKILL.md` of a Skill, in at most 320 KiB of JSON.",
+        "required": ["baseSha256", "content", "skillName"],
+        "properties": {
+          "baseSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "content": {
+            "type": "string",
+            "description": "At most 262144 bytes of UTF-8.",
+            "maxLength": 262144
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewSkillsConfig": {
+        "$ref": "#/components/schemas/SkillsConfig",
+        "description": "The settings to save. A member that is not described is left out, at any depth, and is no reason to refuse them."
       },
       "NewTask": {
         "type": "object",
@@ -10399,6 +12944,145 @@
           "sourcePath": {
             "type": "string",
             "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProjectSkill": {
+        "type": "object",
+        "required": [
+          "description",
+          "diagnostics",
+          "invocation",
+          "markdownReadable",
+          "name",
+          "path",
+          "placement",
+          "runtimeDirId",
+          "skillMdPath",
+          "validationStatus"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillDiagnostic"
+            },
+            "maxItems": 4096
+          },
+          "invocation": {
+            "$ref": "#/components/schemas/SkillInvocation"
+          },
+          "markdownReadable": {
+            "type": "boolean",
+            "description": "Whether `skills.projectMarkdown` shows it."
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "placement": {
+            "$ref": "#/components/schemas/SkillPlacement"
+          },
+          "runtimeDirId": {
+            "$ref": "#/components/schemas/SkillRuntimeDirectory"
+          },
+          "skillMdPath": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "tokenCount": {
+            "$ref": "#/components/schemas/SkillTokenCount",
+            "description": "Missing for one that is not read."
+          },
+          "validationStatus": {
+            "$ref": "#/components/schemas/SkillValidation"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProjectSkillInventories": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ProjectSkillInventory"
+        },
+        "maxItems": 4096
+      },
+      "ProjectSkillInventory": {
+        "type": "object",
+        "description": "The Skills of one project. One that is not there has none.",
+        "required": ["diagnostics", "observations", "projectPath"],
+        "properties": {
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillDiagnostic"
+            },
+            "maxItems": 4096
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectSkill"
+            },
+            "maxItems": 4096
+          },
+          "projectPath": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProjectSkillMarkdown": {
+        "type": "object",
+        "description": "The `SKILL.md` of a Skill of a project.",
+        "required": ["content", "path", "skillName", "truncated"],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "At most 65536 bytes of UTF-8.",
+            "maxLength": 65536
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether the file goes on."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProjectSkillRequest": {
+        "type": "object",
+        "description": "One Skill of a project.",
+        "required": ["projectPath", "runtimeDirId", "skillName"],
+        "properties": {
+          "projectPath": {
+            "type": "string",
+            "description": "The path of a project that `skills.projectInventories` has. The spaces around it do not count.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "runtimeDirId": {
+            "$ref": "#/components/schemas/SkillRuntimeDirectory"
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
           }
         },
         "additionalProperties": false
@@ -12027,6 +14711,34 @@
         },
         "additionalProperties": false
       },
+      "RefusedSkillStep": {
+        "type": "object",
+        "description": "Nothing, as only somebody else may change what is there.",
+        "required": ["path", "skillName", "targetId", "type", "reason"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The link, or where it belongs.",
+            "maxLength": 4096
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["refuse-unmanaged-mutation"]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReleaseEvidence": {
         "type": "string",
         "enum": [
@@ -12219,6 +14931,51 @@
         "properties": {
           "machine": {
             "$ref": "#/components/schemas/UsageMachine"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RepairSkillLink": {
+        "type": "object",
+        "description": "Turns a link that leads elsewhere to the Skill.",
+        "required": [
+          "path",
+          "skillName",
+          "targetId",
+          "type",
+          "observedSourcePath",
+          "sourcePath",
+          "targetIdentity"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The link, or where it belongs.",
+            "maxLength": 4096
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["repair-symlink"]
+          },
+          "observedSourcePath": {
+            "type": "string",
+            "description": "Where the link leads before.",
+            "maxLength": 4096
+          },
+          "sourcePath": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "targetIdentity": {
+            "$ref": "#/components/schemas/SkillTargetIdentity"
           }
         },
         "additionalProperties": false
@@ -15944,6 +18701,746 @@
           "next-step"
         ]
       },
+      "SkillConnector": {
+        "type": "object",
+        "required": ["consumesTargets", "enabled"],
+        "properties": {
+          "consumesTargets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the targets that it uses them from.",
+            "maxItems": 4096
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillDiagnostic": {
+        "type": "object",
+        "required": ["code", "message", "severity"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Which rule it is about, in one word."
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "severity": {
+            "$ref": "#/components/schemas/SkillSeverity"
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "tokenMeasurement": {
+            "$ref": "#/components/schemas/SkillTokenMeasurement"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillEntryName": {
+        "type": "string",
+        "description": "The name of an entry of a directory, without a control character. It is never `.` or `..`.",
+        "maxLength": 255,
+        "minLength": 1,
+        "pattern": "^[^/\\\\]+$"
+      },
+      "SkillField": {
+        "type": "object",
+        "required": ["key", "kind", "value"],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SkillFieldKind"
+          },
+          "value": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillFieldKind": {
+        "type": "string",
+        "description": "Who defines the field.",
+        "enum": ["standard", "known-extension", "unknown-extension"]
+      },
+      "SkillInvocation": {
+        "type": "string",
+        "description": "Who may start a Skill.",
+        "enum": ["auto", "manual"]
+      },
+      "SkillManifest": {
+        "type": "object",
+        "description": "What the fields before the text of a `SKILL.md` say.",
+        "required": ["fields", "markdown"],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillField"
+            },
+            "maxItems": 4096
+          },
+          "markdown": {
+            "type": "string",
+            "description": "Always empty. The text of a file is asked for by itself.",
+            "maxLength": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "It should be the name of the Skill."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillMarkdown": {
+        "type": "object",
+        "description": "The `SKILL.md` of a Skill of the library.",
+        "required": ["content", "path", "sha256", "skillName"],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "At most 262144 bytes of UTF-8.",
+            "maxLength": 262144
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillMarkdownSave": {
+        "type": "object",
+        "description": "How writing a `SKILL.md` ended: either `reason` is there, or both others are.",
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/SkillMarkdown",
+            "description": "The file as it is now."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/SkillSaveRefusal",
+            "description": "Why the file stays as it is."
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/SkillsSnapshot"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillPlacement": {
+        "type": "string",
+        "description": "Where a Skill of a project is.",
+        "enum": [
+          "owned-directory",
+          "symlink-to-source",
+          "project-symlink",
+          "external-symlink"
+        ]
+      },
+      "SkillProjection": {
+        "type": "object",
+        "description": "One Skill in one target.",
+        "required": [
+          "diagnostics",
+          "expectedPath",
+          "skillName",
+          "state",
+          "targetId"
+        ],
+        "properties": {
+          "actualPath": {
+            "type": "string",
+            "description": "Where the link leads, or what is there instead of one.",
+            "maxLength": 4096
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillDiagnostic"
+            },
+            "maxItems": 4096
+          },
+          "expectedPath": {
+            "type": "string",
+            "description": "Where the link belongs.",
+            "maxLength": 4096
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SkillProjectionState"
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "targetIdentity": {
+            "$ref": "#/components/schemas/SkillTargetIdentity",
+            "description": "Missing when the target is no directory."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillProjectionState": {
+        "type": "string",
+        "description": "How a Skill is in a target.",
+        "enum": [
+          "linked",
+          "missing",
+          "broken-link",
+          "wrong-target",
+          "unmanaged-copy",
+          "disabled-exposed",
+          "missing-target"
+        ]
+      },
+      "SkillRequest": {
+        "type": "object",
+        "description": "One Skill of the library.",
+        "required": ["skillName"],
+        "properties": {
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillRuntimeDirectory": {
+        "type": "string",
+        "description": "A directory that a project has its Skills in.",
+        "enum": ["claude-project", "agents-project"]
+      },
+      "SkillSaveRefusal": {
+        "type": "string",
+        "description": "Why a `SKILL.md` stays as it is.",
+        "enum": ["conflict", "not-found", "too-large"]
+      },
+      "SkillSeverity": {
+        "type": "string",
+        "enum": ["info", "warning", "error"]
+      },
+      "SkillStep": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CreateSkillLink"
+          },
+          {
+            "$ref": "#/components/schemas/RepairSkillLink"
+          },
+          {
+            "$ref": "#/components/schemas/UnlinkSkill"
+          },
+          {
+            "$ref": "#/components/schemas/RefusedSkillStep"
+          },
+          {
+            "$ref": "#/components/schemas/NeedlessSkillStep"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+            "create-symlink": "#/components/schemas/CreateSkillLink",
+            "noop": "#/components/schemas/NeedlessSkillStep",
+            "refuse-unmanaged-mutation": "#/components/schemas/RefusedSkillStep",
+            "repair-symlink": "#/components/schemas/RepairSkillLink",
+            "unlink-managed-symlink": "#/components/schemas/UnlinkSkill"
+          }
+        }
+      },
+      "SkillTarget": {
+        "type": "object",
+        "description": "A directory that a program reads Skills from.",
+        "required": [
+          "enabled",
+          "id",
+          "kind",
+          "label",
+          "missing",
+          "observed",
+          "path",
+          "scope"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether it is in use."
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SkillTargetKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "boolean",
+            "description": "Nothing is there, or no directory."
+          },
+          "observed": {
+            "type": "boolean",
+            "description": "Somebody could look at it."
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SkillTargetScope"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillTargetIdentity": {
+        "type": "object",
+        "description": "Which directory the target is behind its name.",
+        "required": ["canonicalPath", "dev", "ino"],
+        "properties": {
+          "canonicalPath": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "dev": {
+            "type": "string"
+          },
+          "ino": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillTargetKind": {
+        "type": "string",
+        "enum": ["standard-interop", "native", "custom"]
+      },
+      "SkillTargetRequest": {
+        "type": "object",
+        "required": ["targetId"],
+        "properties": {
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillTargetScope": {
+        "type": "string",
+        "enum": ["system", "project"]
+      },
+      "SkillTargetSettings": {
+        "type": "object",
+        "description": "A directory that the library is linked into.",
+        "required": ["enabled", "kind", "path", "scope"],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SkillTargetKind"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SkillTargetScope"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillToggle": {
+        "type": "object",
+        "required": ["enabled", "skillName"],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the Skill is to be in use."
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillTokenCount": {
+        "type": "object",
+        "description": "About how many tokens a model reads.",
+        "required": ["approximate", "references", "skillMd", "total"],
+        "properties": {
+          "approximate": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "references": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Of the other files."
+          },
+          "skillMd": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillTokenMeasurement": {
+        "type": "object",
+        "description": "About how many tokens there are, and from how many on that is said.",
+        "required": ["observed", "threshold", "unit"],
+        "properties": {
+          "observed": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "threshold": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "unit": {
+            "type": "string",
+            "enum": ["tokens"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillTokenThreshold": {
+        "type": "object",
+        "required": ["high", "warn"],
+        "properties": {
+          "high": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "warn": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillTokenThresholds": {
+        "type": "object",
+        "description": "How many tokens there may be before that is said.",
+        "required": ["referenceFile", "skillMd", "totalSkill"],
+        "properties": {
+          "referenceFile": {
+            "$ref": "#/components/schemas/SkillTokenThreshold",
+            "description": "In each file besides the `SKILL.md`."
+          },
+          "skillMd": {
+            "$ref": "#/components/schemas/SkillTokenThreshold"
+          },
+          "totalSkill": {
+            "$ref": "#/components/schemas/SkillTokenThreshold",
+            "description": "In all files of a Skill together."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillValidation": {
+        "type": "string",
+        "description": "The worst that is wrong with a Skill.",
+        "enum": ["valid", "warning", "invalid"]
+      },
+      "SkillsConfig": {
+        "type": "object",
+        "description": "The settings of the Skills, in at most 512 KiB of JSON. A page sends all of them: one that it leaves out is gone then.",
+        "properties": {
+          "connectors": {
+            "type": "object",
+            "description": "Programs that use Skills, by id.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SkillConnector"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "ignoredTargetFindings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4096
+          },
+          "projectPaths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 4096,
+              "minLength": 1
+            },
+            "maxItems": 4096
+          },
+          "projectsRootPath": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "sourceRepoPath": {
+            "type": "string",
+            "description": "The repository of the library, which is its directory `skills`.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "targets": {
+            "type": "object",
+            "description": "By id. Without any, the directories of the programs that are known to read Skills.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SkillTargetSettings"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "tokenThresholds": {
+            "$ref": "#/components/schemas/SkillTokenThresholds"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillsConflictRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["SkillsConflict"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillsReconciliation": {
+        "type": "object",
+        "description": "What a reconciliation does, and how the library is with it.",
+        "required": ["actions", "snapshot"],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillStep"
+            },
+            "maxItems": 4096
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/SkillsSnapshot"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillsSnapshot": {
+        "type": "object",
+        "description": "The library at one moment. Nothing but the settings is there without one.",
+        "required": [
+          "config",
+          "configured",
+          "diagnostics",
+          "nativeRuleFindings",
+          "projections",
+          "skills",
+          "sourceState",
+          "summary",
+          "targets",
+          "unmanagedEntries"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/SkillsConfig"
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "Whether the settings name a library."
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillDiagnostic"
+            },
+            "description": "What is wrong with the library as a whole, with a directory in it that is no Skill, and with the targets.",
+            "maxItems": 4096
+          },
+          "nativeRuleFindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillDiagnostic"
+            },
+            "description": "None so far.",
+            "maxItems": 4096
+          },
+          "projections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillProjection"
+            },
+            "description": "Each Skill in each target.",
+            "maxItems": 4096
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibrarySkill"
+            },
+            "description": "By name.",
+            "maxItems": 4096
+          },
+          "sourceState": {
+            "$ref": "#/components/schemas/SkillsState"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/SkillsSummary"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillTarget"
+            },
+            "maxItems": 4096
+          },
+          "unmanagedEntries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnmanagedSkillEntry"
+            },
+            "description": "What the targets have besides the Skills of the library.",
+            "maxItems": 4096
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillsState": {
+        "type": "object",
+        "description": "What the library says of its Skills, by name. It writes itself, and is only described here.",
+        "required": ["skillEnabledByName", "version"],
+        "properties": {
+          "skillEnabledByName": {
+            "type": "object",
+            "description": "One that is not named is in use.",
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "skillOriginByName": {
+            "type": "object",
+            "description": "Where a Skill was taken from.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "maximum": 1,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkillsSummary": {
+        "type": "object",
+        "required": [
+          "activeSkillCount",
+          "diagnosticCount",
+          "healthyProjectionCount",
+          "skillCount",
+          "targetCount",
+          "unhealthyProjectionCount",
+          "unmanagedEntryCount"
+        ],
+        "properties": {
+          "activeSkillCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The ones in use."
+          },
+          "diagnosticCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "healthyProjectionCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "skillCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "targetCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "unhealthyProjectionCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "unmanagedEntryCount": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
       "SourceStaleLeft": {
         "type": "object",
         "required": ["key", "kind", "observedAt", "source"],
@@ -17871,6 +21368,94 @@
           }
         },
         "additionalProperties": false
+      },
+      "UnlinkSkill": {
+        "type": "object",
+        "description": "Takes away the link to a Skill that is not in use.",
+        "required": [
+          "path",
+          "skillName",
+          "targetId",
+          "type",
+          "observedSourcePath",
+          "sourcePath",
+          "targetIdentity"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The link, or where it belongs.",
+            "maxLength": 4096
+          },
+          "skillName": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["unlink-managed-symlink"]
+          },
+          "observedSourcePath": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "sourcePath": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "targetIdentity": {
+            "$ref": "#/components/schemas/SkillTargetIdentity"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnmanagedSkillEntry": {
+        "type": "object",
+        "description": "Something in a target that no Skill of the library stands for.",
+        "required": [
+          "actualPath",
+          "diagnostics",
+          "entryName",
+          "expectedPath",
+          "state",
+          "targetId"
+        ],
+        "properties": {
+          "actualPath": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillDiagnostic"
+            },
+            "maxItems": 4096
+          },
+          "entryName": {
+            "$ref": "#/components/schemas/SkillEntryName"
+          },
+          "expectedPath": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "state": {
+            "$ref": "#/components/schemas/UnmanagedSkillState"
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnmanagedSkillState": {
+        "type": "string",
+        "enum": ["unmanaged-copy", "unmanaged-symlink"]
       },
       "UnpushedCommitsLeft": {
         "type": "object",

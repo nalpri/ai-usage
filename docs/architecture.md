@@ -302,6 +302,12 @@ through `/api/source-control/command`. A page learns that a command was taken,
 not how it ended. Both ends speak the private protocol of the engine, so either
 web server works with either engine.
 
+The files of the [Skills](skills-management.md) are the ones that the web server changes
+itself, as in the TypeScript server. Four requests at most work on them at once, on threads
+of their own, because another program may have one of these files for a while. What has begun
+is done even when its page leaves, and a server that has to stop waits up to ten seconds
+for it.
+
 A file of another machine goes the same way as in the TypeScript server. The web
 server leaves it in the inbox of the engine, private to its owner, and sends the
 command with its name. The engine takes the file away once it has read it, and the

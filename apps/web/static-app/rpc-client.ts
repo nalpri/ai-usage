@@ -12,6 +12,21 @@ import {
 } from '@ai-usage/api-client/report';
 import type { SettingsPart } from '@ai-usage/api-client/schemas';
 import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
+import {
+  createTargetDirectory,
+  knownProjectPaths,
+  managedMarkdown,
+  previewReconcileAll,
+  projectInventories,
+  projectMarkdown,
+  reconcileAll,
+  reconcileOne,
+  refreshSnapshot,
+  saveConfig,
+  saveManagedMarkdown,
+  snapshot,
+  toggleProjection,
+} from '@ai-usage/api-client/skills';
 import { fleet, setMachineLabel } from '@ai-usage/api-client/sync';
 import { attention } from '@ai-usage/api-client/work';
 import { list as attempts, release, start, stop } from '@ai-usage/api-client/workAttempts';
@@ -22,6 +37,7 @@ import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-r
 import type { SessionOrigin } from '@ai-usage/report-core/session-query';
 import type { WebContractClient } from '@ai-usage/web-contract';
 import { rpcErrorFamilies } from '@ai-usage/web-contract/rpc-error-families';
+import type { JsonWireValue } from '@ai-usage/web-contract/schema-conventions';
 import type { WorkAttemptGuaranteeWire } from '@ai-usage/web-contract/work-attempts';
 import { type ClientLink, createORPCClient, type InferClientContext, ORPCError } from '@orpc/client';
 import { createORPCSvelteQueryUtils } from '@orpc/svelte-query';
@@ -50,16 +66,13 @@ interface CallOptions {
 
 /**
  * The API names the origins of a Session. The contract writes any text there, and refuses what is none of them. A member
- * that is undefined is not in the JSON of a question, so it is one that is not there. A moment is a text. An object of any
- * members is a part of the settings: the API tells it as deep as they go, and the server takes any. One of no members asks
- * for nothing more.
+ * that is undefined is not in the JSON of a question, so it is one that is not there. A moment is a text. An object whose
+ * members may be any JSON is a part of the settings: the API tells it as deep as they go, and the server takes any.
  */
 type Asked<Value> = Value extends CanonicalInstant
   ? string
-  : string extends keyof Value
-    ? Value extends Readonly<Record<string, never>>
-      ? Value
-      : SettingsPart
+  : [string, JsonWireValue] extends [keyof Value, Value[keyof Value]]
+    ? SettingsPart
     : {
         readonly [Key in keyof Value]: Key extends 'origin'
           ? readonly SessionOrigin[]
@@ -75,23 +88,51 @@ type OfClaude = Exclude<WorkAttemptGuaranteeWire, OfCodex>;
 type GuaranteeOfEither = Partial<Omit<OfClaude, keyof OfCodex> & Omit<OfCodex, keyof OfClaude>> &
   Pick<WorkAttemptGuaranteeWire, keyof WorkAttemptGuaranteeWire>;
 
+type Version<Value> = Value extends number ? number : Value;
 /**
- * The API bounds a version to the one there is, gives a cell of the activity (day, hour, Sessions) as a list of three
- * numbers, and writes a moment in one form. A type tells none of it, so they are a number, a list of numbers and a text
- * here. The client checks them.
+ * The API bounds the number of a version to the one there is, gives a cell of the activity (day, hour, Sessions) as a
+ * list of three numbers, and writes a moment in one form. A type tells none of it, so they are a number, a list of
+ * numbers and a text here. The client checks them. What may be any JSON holds nothing of that, and has no end. The
+ * version of a program is a text.
  */
-type Told<Value> = Value extends ReportActivityCell
-  ? readonly number[]
-  : Value extends CanonicalInstant
-    ? string
-    : Value extends WorkAttemptGuaranteeWire
-      ? Told<GuaranteeOfEither>
-      : { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
+type Told<Value> = JsonWireValue extends Value
+  ? Value
+  : Value extends ReportActivityCell
+    ? readonly number[]
+    : Value extends CanonicalInstant
+      ? string
+      : Value extends WorkAttemptGuaranteeWire
+        ? Told<GuaranteeOfEither>
+        : {
+            readonly [Key in keyof Value]: Key extends 'schemaVersion' | 'version'
+              ? Version<Value[Key]>
+              : Told<Value[Key]>;
+          };
 
 /** Each procedure of the contract that is there takes the same input and gives the same answer. */
 type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]) => Promise<infer Answer>
   ? (input: Asked<Input>, options: CallOptions) => Promise<Called<Told<Answer>>>
   : { readonly [Name in keyof Procedure]?: Served<Procedure[Name]> };
+
+/**
+ * What came of a save has the reason why nothing was saved, or both other members. Nothing tags the two, so the API can
+ * only describe them as one object, and the generated client takes one that has some of each.
+ */
+const saveSkill = async (...asked: Parameters<typeof saveManagedMarkdown>) => {
+  const called = await saveManagedMarkdown(...asked);
+  if (!called.ok) {
+    return called;
+  }
+  const { document, reason, snapshot: saved } = called.value;
+  if (reason !== undefined && document === undefined && saved === undefined) {
+    return { ok: true, value: { reason } } as const;
+  }
+  if (reason === undefined && document !== undefined && saved !== undefined) {
+    return { ok: true, value: { document, snapshot: saved } } as const;
+  }
+  const error = { code: 'IncompatibleAnswer', data: null, message: 'The server does not say whether it saved.' };
+  return { error, ok: false, status: 200 } as const;
+};
 
 /** The operations of the server, at the place each has in the contract. An operation is moved by adding its line. */
 const served = {
@@ -101,6 +142,21 @@ const served = {
   quota: { announcements, history },
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
   session: { campaignChildren, lookup, neighbors, page },
+  skills: {
+    createTargetDirectory,
+    knownProjectPaths,
+    managedMarkdown,
+    previewReconcileAll,
+    projectInventories,
+    projectMarkdown,
+    reconcileAll,
+    reconcileOne,
+    refreshSnapshot,
+    saveConfig,
+    saveManagedMarkdown: saveSkill,
+    snapshot,
+    toggleProjection,
+  },
   sync: { fleet, setMachineLabel },
   work: { attention },
   workAttempts: { list: attempts, release, start, stop },

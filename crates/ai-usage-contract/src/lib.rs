@@ -34,6 +34,7 @@ pub mod refusal;
 pub mod report;
 pub mod request;
 pub mod session;
+pub mod skills;
 pub mod sync;
 pub mod text;
 pub mod word;
@@ -69,6 +70,19 @@ macro_rules! for_each_operation {
             session::Neighbors,
             session::Page,
             session::Vcs,
+            skills::CreateTargetDirectory,
+            skills::KnownProjectPaths,
+            skills::ManagedMarkdown,
+            skills::PreviewReconcileAll,
+            skills::ProjectInventories,
+            skills::ProjectMarkdown,
+            skills::ReconcileAll,
+            skills::ReconcileOne,
+            skills::RefreshSnapshot,
+            skills::SaveConfig,
+            skills::SaveManagedMarkdown,
+            skills::Snapshot,
+            skills::ToggleProjection,
             sync::Fleet,
             sync::SetMachineLabel,
             work_attempts::List,

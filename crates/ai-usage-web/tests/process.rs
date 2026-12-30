@@ -11,18 +11,25 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::LazyLock;
-use std::thread::sleep;
+use std::sync::{LazyLock, mpsc};
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
+use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use support::free_port;
 use tempfile::TempDir;
+
+/// Longer than a test ever waits for something that comes.
+const LONGEST: Duration = Duration::from_secs(60);
+/// How long a change of the Skills waits for a lock that another program has.
+const OF_A_LOCK: Duration = Duration::from_secs(10);
 
 /// The program and its pages, as a candidate has them.
 static CANDIDATE: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -745,4 +752,98 @@ fn it_does_not_start_on_a_port_that_is_none() {
         String::from_utf8(output.stderr).unwrap(),
         "PORT must be a canonical integer between 1 and 65535.\n"
     );
+}
+
+/// A library with one Skill that belongs into two directories. In the place of the lock of the second one is a named pipe,
+/// which nobody can take away as abandoned.
+fn plant_skills(home: &Path) -> PathBuf {
+    let targets = ["first", "second"].map(|name| home.join(name));
+    let locks = home.join(".config/ai-usage/skills-projection-locks");
+    let skill = home.join("library/skills/write-notes");
+    for directory in targets.iter().chain([&locks, &skill]) {
+        fs::create_dir_all(directory).unwrap();
+    }
+    fs::set_permissions(&locks, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: write-notes\ndescription: To write notes\n---\n",
+    )
+    .unwrap();
+    let target = |path: &Path| json!({ "enabled": true, "kind": "native", "path": path, "scope": "system" });
+    let [first, second] = &targets;
+    let skills = json!({
+        "sourceRepoPath": home.join("library"),
+        "targets": { "first": target(first), "second": target(second) },
+    });
+    let settings = json!({ "skills": skills }).to_string();
+    fs::write(home.join(".config/ai-usage/config.json"), settings).unwrap();
+    let lock = locks.join(format!("{}.lock", sha256_hex(second.to_str().unwrap())));
+    assert!(Command::new("mkfifo").arg(&lock).status().unwrap().success());
+    lock
+}
+
+/// Comes back once somebody who wants the lock looks at the pipe in its place. Only then can it be opened to write.
+fn wait_for_a_look(pipe: &Path, longest: Duration) {
+    let (says_so, is_seen) = mpsc::channel();
+    let pipe = pipe.to_owned();
+    // Nobody waits for the thread, as nobody may ever look.
+    thread::spawn(move || says_so.send(fs::File::options().write(true).open(pipe).map(drop)));
+    is_seen.recv_timeout(longest).unwrap().unwrap();
+}
+
+/// Tries this, which has a lock for a while. On a slow machine that may be longer than the server waits for it. A failure
+/// after that time says nothing of the server, and then it is tried again, also when something was waited for in vain
+/// meanwhile.
+fn in_time(attempt: impl Fn()) {
+    let begun = Instant::now();
+    loop {
+        let tried = Instant::now();
+        let Err(failure) = catch_unwind(AssertUnwindSafe(&attempt)) else {
+            return;
+        };
+        if tried.elapsed() < OF_A_LOCK || begun.elapsed() > 3 * LONGEST {
+            resume_unwind(failure);
+        }
+    }
+}
+
+fn wait_until(mut is_so: impl FnMut() -> bool) {
+    let asked = Instant::now();
+    while !is_so() {
+        assert!(asked.elapsed() < LONGEST, "it does not come");
+        sleep(Duration::from_millis(10));
+    }
+}
+
+/// The links of a Skill are half made when the server is told to stop, and its page has left.
+#[test]
+fn it_ends_a_change_of_the_skills_before_it_stops() {
+    in_time(stop_during_a_change);
+}
+
+fn stop_during_a_change() {
+    let directory = TempDir::new().unwrap();
+    let home = directory.path().canonicalize().unwrap();
+    let lock = plant_skills(&home);
+    let are_there = || {
+        let link = |target| home.join(target).join("write-notes").symlink_metadata().is_ok();
+        [link("first"), link("second")]
+    };
+    let port = free_port();
+    let mut running = Running::start(&directory, port);
+    let page = asking(port, "/api/v1/skills/reconcileAll", "{}");
+    wait_for_a_look(&lock, LONGEST);
+    drop(page);
+    running.terminate();
+    wait_until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+    // It answers nobody any more, and has nothing else to wait for. A server that left the change would be gone by then.
+    for _ in 0..20 {
+        wait_for_a_look(&lock, OF_A_LOCK);
+    }
+    assert_eq!(are_there(), [true, false]);
+    fs::remove_file(&lock).unwrap();
+    wait_until(|| running.0.try_wait().unwrap().is_some());
+    assert_eq!(running.end().code(), Some(0));
+    assert_eq!(are_there(), [true, true]);
+    assert_eq!(fs::read_dir(lock.parent().unwrap()).unwrap().count(), 0);
 }
