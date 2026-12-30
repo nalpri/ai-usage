@@ -8,7 +8,7 @@ import {
   revisionBootstrap,
   revisionManifest,
 } from '@ai-usage/api-client/report';
-import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
+import { campaignChildren, lookup, neighbors, page, vcs } from '@ai-usage/api-client/session';
 import { fleet, setMachineLabel } from '@ai-usage/api-client/sync';
 import { detail, list } from '@ai-usage/api-client/workThreads';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
@@ -75,7 +75,7 @@ const served = {
   campaign: { labelOverrides },
   quota: { announcements, history },
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
-  session: { campaignChildren, lookup, neighbors, page },
+  session: { campaignChildren, lookup, neighbors, page, vcs },
   sync: { fleet, setMachineLabel },
   workThreads: { detail, list },
 } satisfies Served<WebContractClient>;
