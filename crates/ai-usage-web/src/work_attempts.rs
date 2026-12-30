@@ -1,4 +1,6 @@
-//! `workAttempts.list`.
+//! `workAttempts.list`, and the commands about reviews.
+
+mod commands;
 
 use std::error::Error;
 use std::iter;

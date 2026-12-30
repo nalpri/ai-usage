@@ -1,5 +1,7 @@
 //! `workRouting.context`, and what the answers about reviews, delegations and open work have in common.
 
+pub(crate) mod qualify;
+
 use std::error::Error;
 
 use ai_usage_config::config::Config;

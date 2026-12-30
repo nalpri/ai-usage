@@ -1,5 +1,5 @@
 import { labelOverrides, setLabelOverride } from '@ai-usage/api-client/campaign';
-import { jobs, settings } from '@ai-usage/api-client/delegation';
+import { cancel, jobs, recordAcceptance, saveSettings, settings, simulate } from '@ai-usage/api-client/delegation';
 import { save } from '@ai-usage/api-client/projectGroup';
 import { announcements, history } from '@ai-usage/api-client/quota';
 import {
@@ -10,23 +10,21 @@ import {
   revisionBootstrap,
   revisionManifest,
 } from '@ai-usage/api-client/report';
+import type { SettingsPart } from '@ai-usage/api-client/schemas';
 import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
 import { fleet, setMachineLabel } from '@ai-usage/api-client/sync';
 import { attention } from '@ai-usage/api-client/work';
-import { list as attempts } from '@ai-usage/api-client/workAttempts';
-import { context } from '@ai-usage/api-client/workRouting';
+import { list as attempts, release, start, stop } from '@ai-usage/api-client/workAttempts';
+import { context, qualify } from '@ai-usage/api-client/workRouting';
 import { command, detail, list } from '@ai-usage/api-client/workThreads';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-range';
-import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { SessionOrigin } from '@ai-usage/report-core/session-query';
 import type { WebContractClient } from '@ai-usage/web-contract';
-import { PublicErrorData } from '@ai-usage/web-contract/errors';
 import { rpcErrorFamilies } from '@ai-usage/web-contract/rpc-error-families';
 import type { WorkAttemptGuaranteeWire } from '@ai-usage/web-contract/work-attempts';
 import { type ClientLink, createORPCClient, type InferClientContext, ORPCError } from '@orpc/client';
 import { createORPCSvelteQueryUtils } from '@orpc/svelte-query';
-import { isSuccess } from 'effect/Result';
 
 /**
  * The interface of `src/lib/rpc/client.ts` over the API of the Rust server. The static build puts this module in the
@@ -52,15 +50,21 @@ interface CallOptions {
 
 /**
  * The API names the origins of a Session. The contract writes any text there, and refuses what is none of them. A member
- * that is undefined is not in the JSON of a question, so it is one that is not there. A moment is a text.
+ * that is undefined is not in the JSON of a question, so it is one that is not there. A moment is a text. An object of any
+ * members is a part of the settings: the API tells it as deep as they go, and the server takes any. One of no members asks
+ * for nothing more.
  */
 type Asked<Value> = Value extends CanonicalInstant
   ? string
-  : {
-      readonly [Key in keyof Value]: Key extends 'origin'
-        ? readonly SessionOrigin[]
-        : Asked<Exclude<Value[Key], undefined>>;
-    };
+  : string extends keyof Value
+    ? Value extends Readonly<Record<string, never>>
+      ? Value
+      : SettingsPart
+    : {
+        readonly [Key in keyof Value]: Key extends 'origin'
+          ? readonly SessionOrigin[]
+          : Asked<Exclude<Value[Key], undefined>>;
+      };
 
 type OfCodex = Extract<WorkAttemptGuaranteeWire, { readonly kind: unknown }>;
 type OfClaude = Exclude<WorkAttemptGuaranteeWire, OfCodex>;
@@ -92,23 +96,25 @@ type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]
 /** The operations of the server, at the place each has in the contract. An operation is moved by adding its line. */
 const served = {
   campaign: { labelOverrides, setLabelOverride },
-  delegation: { jobs, settings },
+  delegation: { cancel, jobs, recordAcceptance, saveSettings, settings, simulate },
   projectGroup: { save },
   quota: { announcements, history },
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
   session: { campaignChildren, lookup, neighbors, page },
   sync: { fleet, setMachineLabel },
   work: { attention },
-  workAttempts: { list: attempts },
-  workRouting: { context },
+  workAttempts: { list: attempts, release, start, stop },
+  workRouting: { context, qualify },
   workThreads: { command, detail, list },
 } satisfies Served<WebContractClient>;
 
-const decodePublicErrorData = decodeOwned(PublicErrorData);
-
-/** An error that this procedure declares. Pages show its words, and tell any other as a failure of the server. */
+/**
+ * An error that this procedure declares. Pages show its words, and tell any other as a failure of the server. The client of
+ * the API has checked what comes with the words, which is more for some than a reason. A server that could not run the
+ * operation says so without any.
+ */
 const isDeclared = (path: readonly string[], { code, data }: Omit<Failure, 'message'>): boolean =>
-  (rpcErrorFamilies[path.join('/')] ?? []).includes(code) && isSuccess(decodePublicErrorData(data));
+  (rpcErrorFamilies[path.join('/')] ?? []).includes(code) && data !== null;
 
 /** The pages know a server that cannot be reached by the words of a browser, as with the current client. */
 export class UnreachableServerError extends TypeError {

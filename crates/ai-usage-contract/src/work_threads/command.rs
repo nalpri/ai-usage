@@ -82,7 +82,7 @@ fn revision_or_null() -> ObjectBuilder {
 }
 
 /// The same as [`texts`], for a member that may be null.
-fn texts_or_null<const ITEMS: usize, const UNITS: usize>() -> ArrayBuilder {
+pub(crate) fn texts_or_null<const ITEMS: usize, const UNITS: usize>() -> ArrayBuilder {
     ArrayBuilder::from(texts::<ITEMS, UNITS>()).schema_type(or_null(Type::Array))
 }
 
@@ -550,7 +550,7 @@ fn text(maximum: usize) -> impl Fn(&mut Reader, Value) -> Option<String> {
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "it reads as the others do")]
-fn word<V: Vocabulary>(reader: &mut Reader, value: Value) -> Option<Word<V>> {
+pub(crate) fn word<V: Vocabulary>(reader: &mut Reader, value: Value) -> Option<Word<V>> {
     let word = value.as_str().and_then(V::from_text);
     word.map(Word).or_else(|| reader.refuse(&words::<V>()))
 }

@@ -4,6 +4,8 @@
 //! one, the declaration behind it as a whole, and the process that ran it have no member here. The only way to what the
 //! client wrote is the identity of its own session. Lengths are counted in UTF-16 units.
 
+mod commands;
+
 use ai_usage_domain::json_input::is_out_of_range;
 use ai_usage_domain::{delegation, executor, review};
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,7 @@ use serde_json::{Map, Value};
 use utoipa::ToSchema;
 use utoipa::openapi::schema::ObjectBuilder;
 
+pub use self::commands::*;
 use crate::choice::Is;
 use crate::number::Count;
 use crate::operation::{Access, Operation};

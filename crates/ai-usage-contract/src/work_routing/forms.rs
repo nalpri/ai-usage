@@ -50,14 +50,17 @@ macro_rules! forms {
             #[serde(transparent)]
             pub struct $name(String);
 
+            impl $name {
+                pub(crate) fn parse(text: String) -> Option<Self> {
+                    let is_one: fn(&str) -> bool = $is_one;
+                    is_one(&text).then(|| Self(text))
+                }
+            }
+
             impl<'de> serde::Deserialize<'de> for $name {
                 fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                    let text = String::deserialize(deserializer)?;
-                    let is_one: fn(&str) -> bool = $is_one;
-                    if is_one(&text) {
-                        return Ok(Self(text));
-                    }
-                    Err(serde::de::Error::custom(concat!("no ", stringify!($name))))
+                    Self::parse(String::deserialize(deserializer)?)
+                        .ok_or_else(|| serde::de::Error::custom(concat!("no ", stringify!($name))))
                 }
             }
 
@@ -95,8 +98,13 @@ fn is_hexadecimal(text: &str, digits: usize) -> bool {
 }
 
 fn is_revision(text: &str) -> bool {
+    is_revision_or_option(text) && !text.starts_with('-')
+}
+
+/// Whether nothing but a dash at its start keeps it from being a revision.
+pub(crate) fn is_revision_or_option(text: &str) -> bool {
     let is_of_one = |byte: u8| byte.is_ascii_alphanumeric() || b"._/@{}^~+-".contains(&byte);
-    (1..=256).contains(&text.len()) && !text.starts_with('-') && text.bytes().all(is_of_one)
+    (1..=256).contains(&text.len()) && text.bytes().all(is_of_one)
 }
 
 /// The last whole number up to which a JavaScript number holds each one, on both sides of zero.

@@ -47,6 +47,7 @@ mod file_import;
 mod file_transfer;
 mod pages;
 mod report;
+mod review_commands;
 mod revision;
 mod session;
 mod session_vcs;

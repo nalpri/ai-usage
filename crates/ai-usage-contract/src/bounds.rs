@@ -83,12 +83,16 @@ impl Described {
         Ok(())
     }
 
-    /// The one that the value of the tag names. A choice without a tag is a type or null.
+    /// The one that the value of the tag names, which is a word or a boolean. A choice without a tag is a type or null.
     fn chosen<'schema>(&'schema self, choice: &'schema OneOf, value: &Value) -> Option<&'schema RefOr<Schema>> {
         if let Some(discriminator) = &choice.discriminator {
-            let named = discriminator
-                .mapping
-                .get(value.get(&discriminator.property_name)?.as_str()?)?;
+            let tag = match value.get(&discriminator.property_name)? {
+                Value::String(word) => word.as_str(),
+                Value::Bool(true) => "true",
+                Value::Bool(false) => "false",
+                Value::Null | Value::Number(_) | Value::Array(_) | Value::Object(_) => return None,
+            };
+            let named = discriminator.mapping.get(tag)?;
             let is_named =
                 |variant: &&RefOr<Schema>| matches!(variant, RefOr::Ref(variant) if variant.ref_location == *named);
             return choice.items.iter().find(is_named);
@@ -140,11 +144,17 @@ impl Unbound {
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_domain::review::AttemptState;
     use ai_usage_domain::work_reading::RemainderSource;
     use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder};
 
     use super::*;
+    use crate::choice::Is;
     use crate::word::Word;
+    use crate::work_attempts::{
+        ReviewRefusal, ReviewRefusalReason, ReviewRefusalTag, ReviewStart, StartedAttempt, StartedReview,
+        UnstartedReview,
+    };
     use crate::work_threads::{About, MergeConflictLeft, Remainder};
 
     #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
@@ -236,6 +246,29 @@ mod tests {
         assert_eq!(
             of(&|shelf| shelf.names.push("abc".to_owned())),
             ".names[1] has 3 units, and the contract allows 0 to 2"
+        );
+    }
+
+    #[test]
+    fn a_choice_by_a_boolean_has_the_bounds_of_the_one_it_is() {
+        let told = |start: ReviewStart| check(&start).unwrap_err().to_string();
+        let attempt = StartedAttempt {
+            attempt_id: String::new(),
+            reused: false,
+            state: Word(AttemptState::Starting),
+        };
+        assert_eq!(
+            told(ReviewStart::Started(StartedReview { data: attempt, ok: Is })),
+            ".data.attemptId has 0 units, and the contract allows 1 to 512"
+        );
+        let error = ReviewRefusal {
+            message: "a".repeat(513),
+            reason: ReviewRefusalReason::PoolBusy,
+            tag: ReviewRefusalTag::Refused,
+        };
+        assert_eq!(
+            told(ReviewStart::Refused(UnstartedReview { error, ok: Is })),
+            ".error.message has 513 units, and the contract allows 1 to 512"
         );
     }
 }
