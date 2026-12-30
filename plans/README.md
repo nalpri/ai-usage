@@ -125,7 +125,7 @@ branches `mac/*` and none of them is on main. It checks on macOS, and the checks
 its pull requests run on Linux. It claims no new scenario, because the harness needs
 Linux x64 and nobody here waits for it.
 
-| Packet | Local work | State on 29 December 2026 |
+| Packet | Local work | State on 30 December 2026 |
 | --- | --- | --- |
 | C3 | Changing tasks through the web server, from #375 | Reviewed, draft #381 |
 | Engine | The test of a second signal while the log is locked | Reviewed, draft #382 |
@@ -146,10 +146,11 @@ Linux x64 and nobody here waits for it.
 | C1 | The pull requests of a Session, asked from the web server | Reviewed, draft #389 |
 | C1 | The course of a Session, read from the local histories | Reviewed, draft #394 |
 | C1 | A Codex Session called whole when a part is missing, a defect of main | Reviewed, draft #393 |
-| C4 | The page of the Skills, through the web server | In progress |
+| C4 | The page of the Skills, through the web server, on top of #390 and #403 | In progress |
+| C4 | How each Skill is used, on that page, on top of #397 | In progress |
 | C3 | What the pages of Work, routing and delegation read, through the web server, on top of #381, #386 and #389 to #392 | Reviewed, draft #400 |
 | C3 | Judging a delegated job and saving the rules of delegation, on top of #400 | Reviewed, draft #401 |
-| C3 | Having the engine do something from the pages of Work and delegation, on top of #400 | In progress |
+| C3 | Having the engine do something from the pages of Work and delegation, on top of #400 | Reviewed, draft #403 |
 | C3 | The engine starts, follows and stops the delegated jobs, on top of #399, #401 and #402 | In progress |
 | C4 | Which Skills the Sessions of this machine used | Reviewed, draft #397 |
 
