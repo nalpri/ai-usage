@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::catalogue::SourceId;
 use crate::config::Config;
 use crate::error::ConfigError;
-use crate::files::{members_of, text_of};
+use crate::files::{NAMES_DECIDE, members_of, text_of};
 use crate::sections::campaign_labels::{InvalidCampaignKey, check_key};
 use crate::sections::skills;
 use crate::vocabulary::trimmed;
@@ -25,7 +25,7 @@ pub enum UpdateError<Refusal> {
     Config(#[from] ConfigError),
 }
 
-/// A section that is only replaced as a whole.
+/// A section that can be replaced as a whole.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Section {
     Delegation,
@@ -71,8 +71,8 @@ impl HomeDraft {
         self.exact.spelled(&text_of(&self.document)).into_owned()
     }
 
-    /// What the file says before this change. Nothing of its `delegation` and `routing` goes back into the file from here:
-    /// half of a character has another one in its place there, which only serves to compare names.
+    /// What the file says before this change. A page can send the names in `delegation` and `routing` back.
+    /// The original file tells which private characters stand for halves in those names.
     pub fn current(&self) -> &Config {
         &self.current
     }
@@ -83,8 +83,33 @@ impl HomeDraft {
             Section::Skills => skills::parse(&value).map_or(value, Value::Object),
             Section::Delegation | Section::ProjectAliases | Section::ProjectGroups | Section::Routing => value,
         };
-        let value = self.exact.adopted(value);
+        let value = if NAMES_DECIDE.contains(&section.name()) {
+            self.exact.adopted_from_apart(value, &NAMES_DECIDE)
+        } else {
+            self.exact.adopted(value)
+        };
         self.document.insert(section.name().to_owned(), value);
+    }
+
+    /// Restore the names in each list the page sent. Keep any other list from the file.
+    pub fn set_routing(&mut self, executors: Option<Vec<Value>>, review_targets: Option<Vec<Value>>) {
+        if executors.is_none() && review_targets.is_none() {
+            return;
+        }
+        let Value::Object(routing) = self
+            .document
+            .entry(Section::Routing.name())
+            .or_insert_with(|| json!({ "executors": [] }))
+        else {
+            // A whole section replaced earlier in this draft will fail the file check.
+            return;
+        };
+        for (name, entries) in [("executors", executors), ("reviewTargets", review_targets)] {
+            if let Some(entries) = entries {
+                let value = self.exact.adopted_from_apart(Value::Array(entries), &NAMES_DECIDE);
+                routing.insert(name.to_owned(), value);
+            }
+        }
     }
 
     /// Names a campaign, or takes its name back with `None`. A name keeps its place in the list. Each entry of the list is

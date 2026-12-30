@@ -21,6 +21,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::LazyLock;
@@ -47,10 +48,12 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
 /// Like [`from_str`], for texts that decide something when they are the same: no half is taken for another one or for
 /// U+FFFD. Each is a private character that is as long in UTF-16, from U+E000 on in the order of the halves.
 pub fn from_str_apart<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    with_halves(text, &private_character)
+}
+
+fn private_character(half: u16) -> char {
     const TO_PRIVATE: u32 = 0xE000 - 0xD800;
-    with_halves(text, &|half| {
-        char::from_u32(u32::from(half) + TO_PRIVATE).unwrap_or(char::REPLACEMENT_CHARACTER)
-    })
+    char::from_u32(u32::from(half) + TO_PRIVATE).unwrap_or(char::REPLACEMENT_CHARACTER)
 }
 
 fn with_halves<T: DeserializeOwned>(text: &str, read_as: &dyn Fn(u16) -> char) -> Result<T, serde_json::Error> {
@@ -325,19 +328,43 @@ impl ExactJson {
 
     /// A value from elsewhere, to be written with parts of this one: a mark in its texts is that character, and no half.
     pub fn adopted(&self, value: Value) -> Value {
+        self.adopted_from_apart(value, &[])
+    }
+
+    /// A page sends back names it read through [`from_str_apart`]. Restore only the halves found in the
+    /// original sections. Any other private character stands for itself.
+    pub fn adopted_from_apart(&self, value: Value, sections: &[&str]) -> Value {
         let Halves(Some(mark)) = self.halves else {
             return value;
         };
-        let adopted = |text: String| text.replace(mark, &format!("{mark}{}", digits_of(mark)));
-        match value {
-            Value::String(text) => Value::String(adopted(text)),
-            Value::Array(items) => items.into_iter().map(|item| self.adopted(item)).collect(),
-            Value::Object(members) => members
-                .into_iter()
-                .map(|(name, member)| (adopted(name), self.adopted(member)))
-                .collect(),
-            Value::Null | Value::Bool(_) | Value::Number(_) => value,
+        let mut halves = HashMap::new();
+        for section in sections {
+            if let Some(part) = self.value.get(*section) {
+                for_each_text(part, &mut |text| {
+                    for suffix in text.split(mark).skip(1) {
+                        if let Some(digits) = suffix.get(..4)
+                            && let Ok(half @ 0xd800..=0xdfff) = u16::from_str_radix(digits, 16)
+                        {
+                            halves.insert(private_character(half), digits);
+                        }
+                    }
+                });
+            }
         }
+        let literal = digits_of(mark);
+        halves.insert(mark, &literal);
+        map_texts(value, &|text| {
+            let mut written = String::with_capacity(text.len());
+            for character in text.chars() {
+                if let Some(digits) = halves.get(&character) {
+                    written.push(mark);
+                    written.push_str(digits);
+                } else {
+                    written.push(character);
+                }
+            }
+            written
+        })
     }
 
     /// Whether a half is left in a text of this value.
@@ -373,6 +400,36 @@ impl ExactJson {
                 .collect(),
             Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
         }
+    }
+}
+
+fn for_each_text<'a>(value: &'a Value, visit: &mut impl FnMut(&'a str)) {
+    match value {
+        Value::String(text) => visit(text),
+        Value::Array(items) => {
+            for item in items {
+                for_each_text(item, visit);
+            }
+        }
+        Value::Object(members) => {
+            for (name, member) in members {
+                visit(name);
+                for_each_text(member, visit);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn map_texts(value: Value, change: &impl Fn(String) -> String) -> Value {
+    match value {
+        Value::String(text) => Value::String(change(text)),
+        Value::Array(items) => items.into_iter().map(|item| map_texts(item, change)).collect(),
+        Value::Object(members) => members
+            .into_iter()
+            .map(|(name, member)| (change(name), map_texts(member, change)))
+            .collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => value,
     }
 }
 
@@ -653,6 +710,22 @@ mod tests {
         );
         assert!(ExactJson::made_of(r#"["\ud83d"]"#, second).unwrap().is_none());
         assert!(ExactJson::made_of(r#"{"a":"\ud83d"}"#, second).is_err());
+    }
+
+    #[test]
+    fn only_a_half_in_the_named_sections_returns_from_its_private_character() {
+        let file = ExactJson::read(r#"{"one":[{"\ud800":["\udfff"]}],"two":"\ud83d","other":"\udc00"}"#).unwrap();
+        // The first and last private characters came from halves, in a key and a value.
+        // The mark of the file can also occur literally in the new text.
+        let page = json!({ "\u{e7ff}": ["\u{e000}\u{e03d}", "\u{e400}\u{e800}", "\u{fdd0}d800"] });
+        let saved = file.adopted_from_apart(page.clone(), &["one", "two"]);
+        let written = file.spelled(&saved.to_string()).into_owned();
+        assert_eq!(
+            written,
+            "{\"\\udfff\":[\"\\ud800\\ud83d\",\"\u{e400}\u{e800}\",\"\u{fdd0}d800\"]}"
+        );
+        assert_eq!(from_str_apart::<Value>(&written).unwrap(), page);
+        assert_eq!(file.spelled(&file.adopted(page.clone()).to_string()), page.to_string());
     }
 
     #[test]

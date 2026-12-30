@@ -301,7 +301,7 @@ async fn deliver(
                 biased;
                 at = &mut exited => {
                     let Ok(at) = at else { break };
-                    ceiling = Some(at + Duration::from_secs(10));
+                    ceiling = Some(at + super::LAST_OUTPUT);
                     continue;
                 }
                 size = stdout.read(&mut chunk) => size,

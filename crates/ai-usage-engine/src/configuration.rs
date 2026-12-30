@@ -129,6 +129,20 @@ impl ConfigurationWriter {
         .await
     }
 
+    /// A delegation decision and a change of the rules it reads take turns with store writes.
+    pub(crate) async fn update_delegation<R: Send + 'static>(
+        &self,
+        store: &Store,
+        change: impl FnOnce(&mut HomeDraft) -> Result<(), R> + Send + 'static,
+    ) -> Result<Result<Config, R>, ConfigurationError> {
+        let (clock, files) = (self.clock, self.files.clone());
+        match store.write(move |_| Ok(files.update_home(&clock, change))).await? {
+            Ok(written) => Ok(Ok(written)),
+            Err(UpdateError::Refused(reason)) => Ok(Err(reason)),
+            Err(UpdateError::Config(error)) => Err(ConfigurationError::NotChanged(error)),
+        }
+    }
+
     /// Names a Campaign, or takes its name back.
     pub(crate) async fn set_campaign_label(&self, key: &str, label: Option<&str>) -> Result<(), ConfigurationError> {
         let (key, label) = (key.to_owned(), label.map(str::to_owned));
