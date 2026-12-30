@@ -146,8 +146,10 @@ Linux x64 and nobody here waits for it.
 | C1 | The pull requests of a Session, asked from the web server | Reviewed, draft #389 |
 | C1 | The course of a Session, read from the local histories | Reviewed, draft #394 |
 | C1 | A Codex Session called whole when a part is missing, a defect of main | Reviewed, draft #393 |
-| C4 | The page of the Skills, through the web server, on top of #390 and #403 | In progress |
-| C4 | How each Skill is used, on that page, on top of #397 | In progress |
+| C4 | The page of the Skills, through the web server, on top of #390 and #403 | Reviewed, draft #404 |
+| C4 | How each Skill is used, on that page, on top of #397 and #404 | In progress |
+| C5 | The pull requests of a Session on its static page, on top of #389 | In progress |
+| C3 | Registering the tool server in a `.mcp.json` file, on top of #398 | In progress |
 | C3 | What the pages of Work, routing and delegation read, through the web server, on top of #381, #386 and #389 to #392 | Reviewed, draft #400 |
 | C3 | Judging a delegated job and saving the rules of delegation, on top of #400 | Reviewed, draft #401 |
 | C3 | Having the engine do something from the pages of Work and delegation, on top of #400 | Reviewed, draft #403 |
