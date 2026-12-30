@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 
+use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::pretty;
 use serde_json::{Map, Value, json};
 
@@ -23,6 +24,8 @@ pub(super) struct Document {
     pub(super) path: PathBuf,
     pub(super) seen: Seen,
     pub(super) content: Map<String, Value>,
+    /// What `content` came from. It still knows the halves of characters in there.
+    pub(super) exact: ExactJson,
     /// Without comments or trailing commas.
     pub(super) is_plain: bool,
 }
@@ -30,26 +33,26 @@ pub(super) struct Document {
 impl Document {
     pub(super) fn read(path: PathBuf, syntax: Syntax) -> Result<Self, Failure> {
         let seen = look(&path).map_err(|error| Failure::of_system(&error, OF_A_DIRECTORY))?;
-        let (content, is_plain) = match seen {
-            Seen::Nothing => (json!({}), true),
+        let (exact, is_plain) = match seen {
+            Seen::Nothing => (json!({}).into(), true),
             Seen::SomethingElse => return Err(Reason::TargetNotRegularFile.into()),
             Seen::File(file) if file.size > LARGEST => return Err(Reason::TargetTooLarge.into()),
             Seen::File(file) => {
                 let text = read(&path, file).map_err(|error| Failure::of_system(&error, OF_A_READ))?;
-                match serde_json::from_slice(&text) {
-                    Ok(content) => (content, true),
-                    Err(_) => match syntax {
-                        Syntax::Json => return Err(Reason::MalformedDocument.into()),
-                        Syntax::Jsonc => (jsonc::read(&text).ok_or(Reason::MalformedDocument)?, false),
-                    },
+                let text = String::from_utf8_lossy(&text);
+                match (ExactJson::read(&text), syntax) {
+                    (Ok(exact), _) => (exact, true),
+                    (Err(_), Syntax::Json) => return Err(Reason::MalformedDocument.into()),
+                    (Err(_), Syntax::Jsonc) => (jsonc::read(&text).ok_or(Reason::MalformedDocument)?.into(), false),
                 }
             }
         };
-        let content = object(&content).ok_or(Reason::MalformedDocument)?.clone();
+        let content = object(exact.value()).ok_or(Reason::MalformedDocument)?.clone();
         Ok(Self {
             path,
             seen,
             content,
+            exact,
             is_plain,
         })
     }
@@ -70,7 +73,8 @@ impl Document {
         let mut replace = || {
             // The umask may have taken some of it.
             file.set_permissions(Permissions::from_mode(mode))?;
-            file.write_all(format!("{}\n", pretty(&self.content)).as_bytes())?;
+            let text = format!("{}\n", pretty(&self.content));
+            file.write_all(self.exact.spelled(&text).as_bytes())?;
             file.sync_all()?;
             directory.require_same()?;
             require_same(&self.path, self.seen)?;

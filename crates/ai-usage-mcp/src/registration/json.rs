@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
+use ai_usage_domain::json_input::is_out_of_range;
+use serde_json::{Value, json};
 
 use super::document::{Document, Syntax};
 use super::file::Directory;
@@ -16,7 +17,8 @@ pub(super) fn register(path: PathBuf, state: &Path, program: &str) -> Result<Reg
     alone(state, &directory, || {
         let mut document = Document::read(path, Syntax::Json)?;
         let servers = document.content.entry("mcpServers").or_insert_with(|| json!({}));
-        let servers = servers.as_object_mut().ok_or(Failure::Other)?;
+        let servers = Some(servers).filter(|servers| !is_out_of_range(servers));
+        let servers = servers.and_then(Value::as_object_mut).ok_or(Failure::Other)?;
         let entry = json!({ "args": [], "command": program });
         if let Some(found) = servers.get(SERVER) {
             return Ok(if *found == entry {
@@ -25,7 +27,7 @@ pub(super) fn register(path: PathBuf, state: &Path, program: &str) -> Result<Reg
                 Registered::NameTaken
             });
         }
-        servers.insert(SERVER.to_owned(), entry);
+        servers.insert(SERVER.to_owned(), document.exact.adopted(entry));
         document.replace(&directory, None)?;
         Ok(Registered::Created)
     })
