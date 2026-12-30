@@ -20,6 +20,7 @@ use crate::idle::IDLE;
 use crate::inbox::Inbox;
 use crate::operation::Failure;
 use crate::session::PullRequests;
+use crate::skills::Disk;
 use crate::source_control::following::Follower;
 use crate::store_readers::StoreReaders;
 
@@ -29,6 +30,8 @@ const PROBE: Duration = Duration::from_secs(5);
 /// The directories and files of this machine that the server uses.
 pub(crate) struct Places {
     pub(crate) database: PathBuf,
+    /// Of the person whose machine this is.
+    pub(crate) home: PathBuf,
     /// Where the engine looks for the files of the pages.
     pub(crate) inbox: PathBuf,
 }
@@ -42,6 +45,9 @@ pub(crate) struct Services {
     pub(crate) engine: Client,
     pub(crate) inbox: Arc<Inbox>,
     pub(crate) follower: Arc<Follower>,
+    pub(crate) home: PathBuf,
+    /// Works on the files of the Skills, which no engine does.
+    pub(crate) skills: Disk,
     /// Once the server has to stop. What has no end of its own ends then.
     pub(crate) stopping: CancellationToken,
     /// How long one use of the store may last. Nobody waits longer for an answer.
@@ -56,7 +62,7 @@ pub(crate) struct Services {
 
 impl Services {
     pub(crate) fn new(
-        Places { database, inbox }: Places,
+        Places { database, home, inbox }: Places,
         configuration: ConfigFiles,
         engine: Client,
         stopping: CancellationToken,
@@ -73,6 +79,8 @@ impl Services {
             follower: Arc::new(Follower::new(engine.clone(), PROBE)),
             engine,
             inbox: Arc::new(Inbox::new(inbox)),
+            home,
+            skills: Disk::new(stopping.clone()),
             stopping,
             longest_read: IDLE,
             zone,

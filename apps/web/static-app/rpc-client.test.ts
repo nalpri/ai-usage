@@ -268,6 +268,56 @@ describe('the client of the static pages', () => {
     expect(count.longer).toBe(1);
   });
 
+  test('tells what came of a save: the text that is there now, or why nothing was saved', async () => {
+    const request = { baseSha256: 'a'.repeat(64), content: 'Notes.\n', skillName: 'write-notes' };
+    const document = {
+      content: request.content,
+      path: '/library/skills/write-notes/SKILL.md',
+      sha256: 'b'.repeat(64),
+      skillName: request.skillName,
+    };
+    const snapshot = {
+      config: {},
+      configured: false,
+      diagnostics: [],
+      nativeRuleFindings: [],
+      projections: [],
+      skills: [],
+      sourceState: { skillEnabledByName: {}, version: 1 },
+      summary: {
+        activeSkillCount: 0,
+        diagnosticCount: 0,
+        healthyProjectionCount: 0,
+        skillCount: 0,
+        targetCount: 0,
+        unhealthyProjectionCount: 0,
+        unmanagedEntryCount: 0,
+      },
+      targets: [],
+      unmanagedEntries: [],
+    };
+    const save = () => createBrowserWebRpcClient().skills.saveManagedMarkdown(request);
+    for (const result of [{ document, snapshot }, { reason: 'conflict' }]) {
+      answer = () => Promise.resolve(Response.json(result));
+      expect<unknown>(await save()).toEqual(result);
+    }
+    expect(requests[0]).toEqual({ body: request, owner: null, path: '/api/v1/skills/saveManagedMarkdown' });
+    const reason = 'conflict';
+    const unclear = [
+      {},
+      { document },
+      { snapshot },
+      { document, reason },
+      { reason, snapshot },
+      { document, reason, snapshot },
+    ];
+    for (const result of unclear) {
+      answer = () => Promise.resolve(Response.json(result));
+      const unread: unknown = await save().catch((error: unknown) => error);
+      expect(unread, Object.keys(result).join()).toBeInstanceOf(UnreadableAnswerError);
+    }
+  });
+
   test('says who asks, as the current client does', async () => {
     await createBrowserWebRpcClient('web-query-browser').quota.history(RANGE);
     expect(requests).toMatchObject([{ owner: 'web-query-browser' }]);

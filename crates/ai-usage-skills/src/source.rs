@@ -132,11 +132,7 @@ fn finish_edit(skills: &Directory, skill: &str, name: &SkillName, clock: &Clock)
 fn recovered(skills: &Directory, name: &SkillName, clock: &Clock) -> Result<Recovery, LockError> {
     let directory = skills.below(name.as_str())?;
     lock::alone_to_look(&directory, LOCK, clock, |lock| {
-        if !recovery::is_needed(&directory)? {
-            return Ok(Recovery::Ready);
-        }
-        lock.sync()?;
-        Ok(recovery::recover(&directory, &Directory::sync)?)
+        Ok(recovery::recover(&directory, &|| lock.sync())?)
     })
 }
 

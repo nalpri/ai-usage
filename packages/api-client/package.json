@@ -11,6 +11,7 @@
     "./report": "./generated/report.ts",
     "./session": "./generated/session.ts",
     "./schemas": "./generated/schemas.ts",
+    "./skills": "./generated/skills.ts",
     "./sync": "./generated/sync.ts",
     "./work": "./generated/work.ts",
     "./workAttempts": "./generated/workAttempts.ts",

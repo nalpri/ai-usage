@@ -497,12 +497,24 @@ cargo test -p ai-usage-sources --lib jira_issues -- --include-ignored
 ```
 
 The Skills, their targets and their projects (`packages/skills/src`) are read from random trees. `make.js <trees> <seed>`
-chooses other ones. The ignored tests kill an edit of a `SKILL.md` at each of its steps and have the TypeScript application
-read what is left. They also let both applications wait for the lock of each other:
+chooses other ones. An edit of a `SKILL.md`, and the recovery of one that was cut off, make the same calls to the disk as
+`skill-markdown-io.ts`, in the same order. `disturb.js` has the TypeScript code do both again and again. Each time something
+happens at another call: it fails, the process dies before it, or somebody changes the files before it. The script writes
+down the calls, the answer and the files that are left. The ignored tests kill an edit before each of its changes and have
+both applications read what is left. They also let both applications wait for the lock of each other:
 
 ```sh
 bun crates/ai-usage-skills/tests/golden/make.js
+bun crates/ai-usage-skills/tests/golden/disturb.js
 cargo test -p ai-usage-skills -- --include-ignored
+```
+
+What the pages are told of them, and what becomes of the files that a page changes (`apps/web/src/lib/server/rpc/skills.ts`),
+is compared over a home, a library and projects made for it:
+
+```sh
+bun crates/ai-usage-web/tests/golden/skills.js
+cargo test -p ai-usage-web --bin ai-usage-web skills
 ```
 
 What needs the attention of the operator, and what is known of the work in a directory, are read from stores that the
@@ -650,13 +662,14 @@ AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2
 ```
 
 The scenarios about the Overview, the Observatory, campaigns, tasks, reviews, the names
-that a person gives, the machines and what the server refuses hold for the application in
-use too. After `bun run build`, this opens them there. It tells whether an expectation is
-the application's or only that of its port:
+that a person gives, the machines, the Skills and what the server refuses hold for the
+application in use too. After `bun run build`, this opens them there. It tells whether an
+expectation is the application's or only that of its port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
-  bun run --cwd apps/web test:e2e-static campaigns names observatory overview refused review sync e2e/work
+  bun run --cwd apps/web test:e2e-static \
+  campaigns names observatory overview refused review sync e2e/skills e2e/work
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

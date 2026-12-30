@@ -23,7 +23,7 @@ use std::time::{Duration, Instant as Moment, SystemTime};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
 use ai_usage_platform::clock::Clock;
-use rustix::fs::FileType;
+use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
 use rustix::process::{Pid, getpid, test_kill_process};
 use serde_json::{Value, json};
@@ -111,7 +111,6 @@ impl Drop for Turn {
 }
 
 pub(crate) struct Held<'a> {
-    pub(crate) owner: Uuid,
     directory: &'a Directory,
     name: &'a str,
     /// Open until the lock is gone, so that no other file is given its number.
@@ -130,7 +129,7 @@ impl<'a> Held<'a> {
     fn acquire(directory: &'a Directory, name: &'a str, clock: Clock) -> Result<Self, LockError> {
         let deadline = Moment::now() + LONGEST_WAIT;
         let file = loop {
-            match directory.create(name) {
+            match directory.create(name, Mode::RUSR | Mode::WUSR) {
                 Ok(file) => break Arc::new(file),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
@@ -150,7 +149,6 @@ impl<'a> Held<'a> {
         let identity = Identity::of(&rustix::fs::fstat(&file).map_err(io::Error::from)?);
         let owner = Owner::new(clock);
         let mut held = Self {
-            owner: owner.id,
             directory,
             name,
             file: Arc::clone(&file),
@@ -180,15 +178,18 @@ impl<'a> Held<'a> {
         self.file.sync_all()
     }
 
-    /// Gives it up, and says whether it was kept until now.
+    /// Gives it up, and says whether it was kept until now. What becomes of a line that is being written says nothing any
+    /// more, as in the TypeScript application: the work is done.
     fn release(mut self) -> io::Result<()> {
-        self.heartbeat.take().map_or(Ok(()), Heartbeat::end)
+        // It ends by itself only when it cannot say any longer that somebody holds the lock.
+        let broken = self.heartbeat.take_if(|heartbeat| heartbeat.thread.is_finished());
+        broken.map_or(Ok(()), Heartbeat::end)
     }
 }
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        // Nobody signs a lock that is gone. What kept it from being signed is told by `release`, or the work failed.
+        // Nobody signs a lock that is gone. What kept it from being signed was told by `release`, or the work failed.
         if let Some(heartbeat) = self.heartbeat.take() {
             drop(heartbeat.end());
         }
@@ -245,7 +246,6 @@ fn host_name() -> String {
 
 /// What another owner said.
 struct Said {
-    owner: Option<Uuid>,
     created: Option<Instant>,
     alive: Option<Instant>,
     /// Whether the process is known to be gone. Of another host nothing is known.
@@ -256,13 +256,12 @@ impl Said {
     fn parse(text: &str) -> Option<Self> {
         let line: Value = json_input::from_str(text).ok()?;
         let text = |name: &str| line.get(name)?.as_str();
-        let owner = Uuid::parse_str(text("ownerId")?).ok();
+        text("ownerId")?;
         if !is_first_version(&line) {
             return None;
         }
         let pid = line.get("pid")?.as_i64()?;
         Some(Self {
-            owner,
             created: Instant::parse(text("createdAt")?),
             alive: Instant::parse(text("heartbeatAt")?),
             is_gone: text("hostname")? == host_name() && is_gone(pid),
@@ -306,11 +305,6 @@ fn remove_abandoned(directory: &Directory, name: &str, clock: &Clock) -> io::Res
     };
     if is_abandoned {
         let identity = Identity::of(&rustix::fs::fstat(&file)?);
-        if name == crate::recovery::LOCK
-            && let Some(owner) = said.and_then(|said| said.owner)
-        {
-            drop(crate::recovery::discard_pending(directory, owner));
-        }
         directory.remove(name, identity)?;
     }
     Ok(is_abandoned)
@@ -332,6 +326,8 @@ mod tests {
     use super::*;
 
     const NAME: &str = "file.ai-usage.lock";
+    /// Longer than a test ever waits for something that comes.
+    const LONGEST: Duration = Duration::from_secs(60);
 
     struct Place {
         path: std::path::PathBuf,
@@ -453,23 +449,30 @@ mod tests {
 
     #[test]
     fn whoever_holds_a_lock_says_so_all_the_time() {
+        // Often enough that it is not taken over when one line comes late.
+        assert!(HEARTBEAT * 4 <= Duration::from_millis(LEASE_MS.unsigned_abs()));
         let place = Place::new();
+        // However long a slow machine takes for them, one line comes after the other.
+        let deadline = Moment::now() + LONGEST;
         let lines = alone(&place.directory(), NAME, &clock(), || {
-            let first = fs::read_to_string(place.lock())?;
-            // After that long it could be taken over.
-            let deadline = Moment::now() + Duration::from_millis(LEASE_MS.unsigned_abs());
-            loop {
-                let line = fs::read_to_string(place.lock())?;
-                if line != first || Moment::now() > deadline {
-                    return Ok::<_, LockError>([first, line]);
-                }
+            let mut lines = vec![fs::read_to_string(place.lock())?];
+            while lines.len() < 4 && Moment::now() < deadline {
                 thread::sleep(POLL);
+                let line = fs::read_to_string(place.lock())?;
+                if lines.last() != Some(&line) {
+                    lines.push(line);
+                }
             }
+            Ok::<_, LockError>(lines)
         });
-        let [first, later] = lines.unwrap().map(|line| serde_json::from_str::<Value>(&line).unwrap());
-        assert!(first["heartbeatAt"].as_str() < later["heartbeatAt"].as_str());
-        assert_eq!(first["createdAt"], later["createdAt"]);
-        assert_eq!(first["ownerId"], later["ownerId"]);
+        let lines = lines.unwrap();
+        assert_eq!(lines.len(), 4);
+        let lines: Vec<Value> = lines.iter().map(|line| serde_json::from_str(line).unwrap()).collect();
+        for [line, later] in lines.array_windows() {
+            assert!(line["heartbeatAt"].as_str() < later["heartbeatAt"].as_str());
+            assert_eq!(line["createdAt"], later["createdAt"]);
+            assert_eq!(line["ownerId"], later["ownerId"]);
+        }
     }
 
     #[test]
@@ -551,6 +554,29 @@ mod tests {
         assert!(held.sync().is_err());
     }
 
+    /// The disk fails before the work is done, or while the lock is given up.
+    #[test]
+    fn only_what_went_wrong_before_the_end_is_told() {
+        let place = Place::new();
+        let directory = place.directory();
+        for is_late in [false, true] {
+            let mut held = Held::acquire(&directory, NAME, clock()).unwrap();
+            let (until, ended) = mpsc::channel::<()>();
+            let thread = thread::spawn(move || {
+                if is_late {
+                    ended.recv().unwrap_err();
+                }
+                Err(io::Error::other("the disk failed"))
+            });
+            while !is_late && !thread.is_finished() {
+                thread::sleep(POLL);
+            }
+            held.heartbeat = Some(Heartbeat { _until: until, thread });
+            assert_eq!(held.release().is_ok(), is_late);
+            assert!(!place.lock().exists());
+        }
+    }
+
     /// Whoever waits for ever does so in a thread of its own here, so that the test ends.
     #[test]
     fn a_turn_is_one_for_each_directory_and_all_who_wait_are_told_of_its_end() {
@@ -578,7 +604,7 @@ mod tests {
                 }),
             );
             // The other one is not over yet.
-            assert_eq!(tell.recv_timeout(Duration::from_secs(5)), Ok("begun"));
+            assert_eq!(tell.recv_timeout(LONGEST), Ok("begun"));
             ends.push(end);
         }
         // Those who wait for the first one come last: whoever is woken in the order of their coming is not one of them.
@@ -592,7 +618,7 @@ mod tests {
         for end in ends {
             drop(end);
             for _ in 0..4 {
-                assert_eq!(tell.recv_timeout(Duration::from_secs(5)), Ok("done"));
+                assert_eq!(tell.recv_timeout(LONGEST), Ok("done"));
             }
         }
     }

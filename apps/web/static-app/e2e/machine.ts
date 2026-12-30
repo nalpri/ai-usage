@@ -170,6 +170,7 @@ const until = async (isThere: () => boolean | Promise<boolean>, what: string): P
 };
 
 export class Machine {
+  readonly home: string;
   readonly origin: string;
   readonly #environment: Readonly<Record<string, string>>;
   readonly #programs = new Map<'engine' | 'web', ChildProcess>();
@@ -179,17 +180,18 @@ export class Machine {
   private constructor(root: string, port: number) {
     const at = (name: string): string => path.join(root, name);
     this.#root = root;
+    this.home = at('home');
     this.#storePath = at('store/usage.sqlite');
     this.origin = `http://127.0.0.1:${port}`;
     this.#environment = {
       AI_USAGE_DATABASE_PATH: this.#storePath,
       AI_USAGE_ENGINE_STATE_DIR: at('state'),
-      AI_USAGE_HOME: at('home'),
+      AI_USAGE_HOME: this.home,
       AI_USAGE_LOG_DIR: at('logs'),
       AI_USAGE_ROOT_DIR: at('installation'),
       AI_USAGE_TEMP_ROOT: at('temporary'),
       CODEX_HOME: at('home/.codex'),
-      HOME: at('home'),
+      HOME: this.home,
       // The TypeScript engine tells every step of a run otherwise.
       LOG_LEVEL: 'error',
       PATH: at('programs'),
