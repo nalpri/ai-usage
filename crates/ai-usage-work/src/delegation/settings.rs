@@ -703,8 +703,8 @@ fn entry_id(value: &Value) -> Option<String> {
 
 /// The revision of what decides which routes are allowed. A choice made under another one is refused.
 ///
-/// Half of a character that becomes another half is no change here. No [`Settings`] and no declaration of an executor is
-/// read from a section that holds one, so none of them has changed.
+/// Half of a character counts as the character that stands for it here. A section that holds one has another revision in the
+/// TypeScript application, and the same one on the page and in the engine.
 pub fn policy_revision(settings: &Map<String, Value>) -> String {
     let part = |name: &str| settings.get(name).cloned().unwrap_or(Value::Null);
     revision(&json!({ "delegation": part("delegation"), "github": part("github"), "routing": part("routing") }))

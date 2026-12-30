@@ -249,9 +249,9 @@ fn parse_config(document: Map<String, Value>, path: &Path) -> Result<Config, Con
     Config::parse(document).map_err(|field| invalid(path, field))
 }
 
-/// The sections with the names that decide which account may do what, and where. Two of them are the same only where the
-/// TypeScript application finds them so. They are read, and never written back: a change is made in the text of the file.
-const NAMES_DECIDE: [&str; 2] = ["delegation", "routing"];
+/// These names decide which account may do what, and where. A page reads a private character for each
+/// half. The draft uses the original sections to recover those halves when the page saves its changes.
+pub(crate) const NAMES_DECIDE: [&str; 2] = ["delegation", "routing"];
 
 fn parse_document(text: &str, path: &Path) -> Result<Map<String, Value>, ConfigFault> {
     let read = |document: Result<Value, serde_json::Error>| {

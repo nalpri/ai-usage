@@ -218,6 +218,22 @@ fn a_cut_text_that_a_change_leaves_alone_is_written_as_it_was() {
 }
 
 #[test]
+fn both_sections_restore_names_from_the_file_before_either_change() {
+    let home = home_with(r#"{"routing":{"executors":[{"\ud83d":1}]},"delegation":{"routes":[{"label":"\udfff"}]}}"#);
+    update(home.path(), |draft| {
+        draft.set_routing(Some(vec![json!({"accountScope":"\u{e7ff}"})]), None);
+        // Only the name of the member that was just replaced held this half.
+        draft.replace(Section::Delegation, json!({"routes":[{"\u{e03d}":"\u{e03d}\u{e03e}"}]}));
+        draft.set_campaign_label("one", Some("\u{e03d}")).unwrap();
+    })
+    .unwrap();
+    let written = text(home.path());
+    assert!(written.contains(r#""accountScope": "\udfff""#));
+    assert!(written.contains("\"\\ud83d\": \"\\ud83d\u{e03e}\""));
+    assert!(written.contains("\"label\": \"\u{e03d}\""));
+}
+
+#[test]
 fn what_is_new_beside_a_cut_text_is_written_as_it_is() {
     let home = home_with(r#"{"cursor":{"user":"cut \ud83d"}}"#);
     // The characters that tell a cut text apart, with and without what follows one there.
