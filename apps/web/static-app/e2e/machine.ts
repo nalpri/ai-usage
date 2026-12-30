@@ -14,7 +14,7 @@ import { type CommandRecord, followTasks, recordOf, type TaskOf } from './work-f
 
 /**
  * A machine that nothing else uses: a home and an installation of their own, and the programs of a candidate that run in
- * them. The only provider client on it is a script that answers what a test wrote down, so nothing leaves the machine.
+ * them. Its Codex client and its `gh` are scripts that answer what a test wrote down, so nothing leaves the machine.
  */
 
 export const ENGINES = ['Rust', 'TypeScript'] as const;
@@ -28,6 +28,8 @@ const LONGEST_MS = 20_000;
 const WEB_DRAIN_MS = 2000;
 /** It notes what it is asked, and does what `behaviour` says in its home. */
 const CLIENT = path.join(REPOSITORY_DIRECTORY, 'crates/ai-usage-sources/tests/clients/client');
+/** It does what the same `behaviour` says, and notes nothing by itself. A machine has none until a test asks for it. */
+const GH = path.join(REPOSITORY_DIRECTORY, 'crates/ai-usage-web/tests/programs/gh');
 
 const freePort = async (): Promise<number> => {
   const server = createServer().listen(0, '127.0.0.1');
@@ -220,6 +222,24 @@ export class Machine {
     await symlink(CLIENT, path.join(root, 'programs/codex'));
     await writeFile(path.join(root, 'home/tools'), `PATH='${process.env.PATH ?? ''}'\n`);
     return machine;
+  }
+
+  /**
+   * From now on there is a `gh`, which finds these pull requests. The Codex client reads the same `behaviour`, so no
+   * engine may run beside it.
+   */
+  async ghFinds(pullRequests: readonly { readonly number: number; readonly url: string }[]): Promise<void> {
+    await this.#codexDoes(`printf '%s\\n' "$*" >> "$HOME/lookups"; echo '${JSON.stringify(pullRequests)}'`);
+    const program = path.join(this.#root, 'programs/gh');
+    if (!existsSync(program)) {
+      await symlink(GH, program);
+    }
+  }
+
+  /** What `gh` was asked, each time that it was started. */
+  async ghQuestions(): Promise<readonly string[]> {
+    const notes = path.join(this.#root, 'home/lookups');
+    return existsSync(notes) ? (await readFile(notes, 'utf8')).trim().split('\n') : [];
   }
 
   /** From now on the Codex client tells this much of its weekly allowance. */

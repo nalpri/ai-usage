@@ -4,6 +4,11 @@ import path from 'node:path';
 import { calculateAnalytics } from '@ai-usage/report-core/analytics';
 import { createUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
+import {
+  compactSessionVcsBranchObservations,
+  normalizeSessionVcsRepository,
+  type SessionVcsContext,
+} from '@ai-usage/report-core/session-vcs';
 import type { UsageRow, UsageRowSource, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import { importLocalRows, publishServedReportRevision, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
 import { runPromise } from 'effect/Effect';
@@ -26,6 +31,8 @@ export const NAMED_CAMPAIGNS = 4;
 interface SessionOf {
   /** Before the report, in minutes, as every time here. */
   readonly begun: number;
+  /** Of `example/atlas` on GitHub, one after the other. */
+  readonly branches?: readonly string[];
   readonly harness: 'Claude Code' | 'Codex' | 'OpenCode';
   readonly id: string;
   readonly lasted?: number;
@@ -42,6 +49,17 @@ interface SessionOf {
 const HARNESS_KEYS = { 'Claude Code': 'claude-code', Codex: 'codex', OpenCode: 'opencode' } as const;
 const PROVIDERS = { 'Claude Code': 'Anthropic', Codex: 'Codex API', OpenCode: 'Moonshot (OC)' } as const;
 
+/** Claude Code writes the branches down. The repository is the one of the directory that the Session was in. */
+const onBranches = (names: readonly string[]): SessionVcsContext => {
+  const repository = normalizeSessionVcsRepository('git@github.com:example/atlas.git', 'local-derived');
+  const { partial, spans } = compactSessionVcsBranchObservations(
+    names.map((name) => ({ name, observedAt: null })),
+    'harness-recorded',
+    repository,
+  );
+  return { branches: spans, headCommit: null, partial, pullRequests: [], repository };
+};
+
 const sessionOf = (now: Date, session: SessionOf, change: Partial<UsageRow> = {}): UsageRowWithOptionalSource => {
   const { begun, harness, id, lasted = 30, machine = LOCAL_MACHINE, model, name, parent, project, tokens } = session;
   const at = (minutesAgo: number): Date => new Date(now.getTime() - minutesAgo * MINUTE_MS);
@@ -52,6 +70,7 @@ const sessionOf = (now: Date, session: SessionOf, change: Partial<UsageRow> = {}
     ...(parent === undefined ? {} : { parentSourceSessionId: parent }),
     rootSourceSessionId: session.root ?? id,
     sourceSessionId: id,
+    ...(session.branches === undefined ? {} : { vcs: onBranches(session.branches) }),
   };
   return {
     calls: 4,
@@ -189,6 +208,44 @@ export const staticSessions = (now: Date): readonly UsageRowWithOptionalSource[]
         tokens: 2000,
       }),
     ),
+  ];
+};
+
+/** A campaign of two Sessions, each on a branch of its own at its end, and a Session of another machine. */
+export const sessionsOnBranches = (now: Date): readonly UsageRowWithOptionalSource[] => {
+  const about = { harness: 'Claude Code', model: 'claude-opus-4-6', project: 'atlas' } as const;
+  return [
+    sessionOf(now, {
+      ...about,
+      begun: 5 * HOUR,
+      branches: ['main', 'parser'],
+      id: 'parser',
+      name: 'Rebuild the parser',
+      tokens: 40_000,
+    }),
+    sessionOf(
+      now,
+      {
+        ...about,
+        begun: 290,
+        branches: ['lexer'],
+        id: 'lexer',
+        name: 'Write the lexer',
+        parent: 'parser',
+        root: 'parser',
+        tokens: 20_000,
+      },
+      { origin: 'subagent', subagent: true },
+    ),
+    sessionOf(now, {
+      ...about,
+      begun: 3 * DAY,
+      branches: ['release'],
+      id: 'release',
+      machine: OTHER_MACHINE,
+      name: 'Plan the release',
+      tokens: 60_000,
+    }),
   ];
 };
 

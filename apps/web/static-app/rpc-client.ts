@@ -11,7 +11,7 @@ import {
   revisionManifest,
 } from '@ai-usage/api-client/report';
 import type { SettingsPart } from '@ai-usage/api-client/schemas';
-import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
+import { campaignChildren, lookup, neighbors, page, vcs } from '@ai-usage/api-client/session';
 import {
   createTargetDirectory,
   knownProjectPaths,
@@ -142,7 +142,7 @@ const served = {
   projectGroup: { save },
   quota: { announcements, history },
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
-  session: { campaignChildren, lookup, neighbors, page },
+  session: { campaignChildren, lookup, neighbors, page, vcs },
   skills: {
     createTargetDirectory,
     knownProjectPaths,
