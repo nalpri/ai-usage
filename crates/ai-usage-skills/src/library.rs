@@ -175,20 +175,41 @@ pub struct ProjectMarkdownDocument {
 /// process as long as they take.
 pub struct Library {
     settings: Settings,
+    /// Where they were read.
+    again: Option<Again>,
     home: String,
     clock: Clock,
     order: TextOrder,
 }
+
+type Again = Box<dyn Fn() -> io::Result<Settings> + Send + Sync>;
 
 impl Library {
     /// `home` is used for the usual targets and the locks of all targets.
     pub fn new(settings: Settings, home: &str, clock: Clock) -> Result<Self, TextOrderError> {
         Ok(Self {
             settings,
+            again: None,
             home: home.to_owned(),
             clock,
             order: TextOrder::new()?,
         })
+    }
+
+    /// Somebody may save other settings while a change waits for its turn. With this, `toggle_skill`, `create_target` and
+    /// `write_markdown` go on by the settings that are there once the change is made.
+    #[must_use]
+    pub fn reading_again(mut self, settings: impl Fn() -> io::Result<Settings> + Send + Sync + 'static) -> Self {
+        self.again = Some(Box::new(settings));
+        self
+    }
+
+    fn by_now(&self) -> Result<Self, SkillsError> {
+        let settings = self
+            .again
+            .as_ref()
+            .map_or_else(|| Ok(self.settings.clone()), |read| read())?;
+        Ok(Self::new(settings, &self.home, self.clock).map_err(io::Error::other)?)
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, SkillsError> {
@@ -246,13 +267,14 @@ impl Library {
     pub fn toggle_skill(&self, name: &SkillName, enabled: bool) -> Result<Reconciliation, SkillsError> {
         let library = self.settings.library().ok_or(SkillsError::NoLibrary)?;
         state::set_enabled(library, &self.clock, name, enabled)?;
+        let now = self.by_now()?;
         if enabled {
             Ok(Reconciliation {
                 actions: Vec::new(),
-                snapshot: self.snapshot()?,
+                snapshot: now.snapshot()?,
             })
         } else {
-            self.reconcile_skill(name)
+            now.reconcile_skill(name)
         }
     }
 
@@ -302,7 +324,7 @@ impl Library {
             .find(|target| target.id == id)
             .ok_or_else(|| SkillsError::UnknownTarget(id.to_owned()))?;
         target::create(&self.home, &target.path, &self.clock)?;
-        self.snapshot()
+        self.by_now()?.snapshot()
     }
 
     pub fn write_markdown(&self, name: &SkillName, base: &Digest, content: &str) -> Result<MarkdownWrite, SkillsError> {
@@ -318,17 +340,16 @@ impl Library {
             });
         };
         let directory = open_skill(location)?;
-        let refusal = lock::alone_to_look(&directory, LOCK, &self.clock, |held| {
-            held.sync()?;
+        let refusal = lock::alone(&directory, LOCK, &self.clock, || {
             check_skill_directory(library, name, &directory)?;
-            Ok::<_, SkillsError>(recovery::edit(&directory, held.owner, base, content.as_bytes())?)
+            Ok::<_, SkillsError>(recovery::edit(&directory, base, content.as_bytes())?)
         })?;
         if let Some(reason) = refusal {
             return Ok(MarkdownWrite::Refused { reason });
         }
         Ok(MarkdownWrite::Saved {
             document: self.markdown(name)?,
-            snapshot: Box::new(self.snapshot()?),
+            snapshot: Box::new(self.by_now()?.snapshot()?),
         })
     }
 
@@ -341,7 +362,7 @@ impl Library {
         let directory = open_skill(location)?;
         lock::alone(&directory, LOCK, &self.clock, || {
             check_skill_directory(library, name, &directory)?;
-            if recovery::recover(&directory, &Directory::sync)? == Recovery::Blocked {
+            if recovery::recover(&directory, &|| Ok(()))? == Recovery::Blocked {
                 return Err(SkillsError::RecoveryConflict);
             }
             let bytes = match directory.read(MARKDOWN, markdown::MOST_BYTES) {
@@ -358,22 +379,21 @@ impl Library {
         })
     }
 
-    /// The Skills of the projects that the settings name and of those that are `known` otherwise.
-    pub fn project_inventories(&self, known: &[String]) -> Result<Vec<ProjectInventory>, SkillsError> {
-        let projects = self.projects(known)?;
+    /// The Skills of these projects, which [`Settings::projects`] gives.
+    pub fn project_inventories(&self, projects: &[String]) -> Result<Vec<ProjectInventory>, SkillsError> {
         projects.iter().map(|project| self.inventory(project)).collect()
     }
 
     /// The `SKILL.md` of a Skill of one of those projects.
     pub fn project_markdown(
         &self,
-        known: &[String],
+        projects: &[String],
         project: &str,
         directory: RuntimeDirectory,
         name: &SkillName,
     ) -> Result<ProjectMarkdownDocument, SkillsError> {
         let project = path::absolute(project)?;
-        if !self.projects(known)?.contains(&project) {
+        if !projects.contains(&project) {
             return Err(SkillsError::UnknownProject);
         }
         let skills = self.inventory(&project)?.observations;
@@ -416,18 +436,6 @@ impl Library {
 
     fn inventory(&self, project: &str) -> Result<ProjectInventory, SkillsError> {
         Ok(project::inventory(project, self.settings.library(), &self.scanner())?)
-    }
-
-    /// Each project once, by its path from the root.
-    fn projects(&self, known: &[String]) -> io::Result<Vec<String>> {
-        let mut projects = Vec::new();
-        for project in self.settings.project_paths().iter().chain(known) {
-            let project = path::absolute(project)?;
-            if !projects.contains(&project) {
-                projects.push(project);
-            }
-        }
-        Ok(projects)
     }
 }
 
@@ -608,7 +616,7 @@ mod tests {
             .flat_map(|writing| failures.map(|(locked, error)| (writing, locked, error)))
         {
             let lock = skill.join(LOCK);
-            let fail = move |call: &str, _: &str| {
+            let fail = move |call: &str, _: &[&str]| {
                 if call == "open" && lock.exists() == locked {
                     Err(error)
                 } else {

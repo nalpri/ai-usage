@@ -241,13 +241,10 @@ fn check_trees(text: &str) {
         let before = tree.listing();
         let settings = golden(&within(&planted.settings.to_string()));
         let home = within("<root>/home");
-        let library = Library::new(
-            Settings::new(settings).unwrap(),
-            &home,
-            Clock::from_environment().unwrap(),
-        )
-        .unwrap();
-        let projects: Vec<_> = planted.projects.iter().map(|project| within(project)).collect();
+        let settings = Settings::new(settings).unwrap();
+        let known: Vec<_> = planted.projects.iter().map(|project| within(project)).collect();
+        let projects = settings.projects(&known).unwrap();
+        let library = Library::new(settings, &home, Clock::from_environment().unwrap()).unwrap();
         assert_eq!(planted.operations.len(), planted.answers.len());
         for (step, (operation, expected)) in planted.operations.iter().zip(&planted.answers).enumerate() {
             let mut answer = run(operation, &library, &projects, root);

@@ -4,23 +4,21 @@
 //! it is:
 //!
 //! 1. `prepared`: the journal is there. The file is renamed to a claim, so that nobody else changes it unseen.
-//! 2. `claimed`: the claim is the file as it was. The new text is written whole to a temporary file, which then gets the
-//!    name `SKILL.md` as well. A link replaces nothing: a file that somebody put there meanwhile stays.
+//! 2. `claimed`: the claim is the file as it was. The new text is written to a temporary file, which then gets the name
+//!    `SKILL.md` as well. A link replaces nothing: a file that somebody put there meanwhile stays.
 //! 3. `published`: the new text has its name. The claim, the temporary name and the journal go.
 //!
-//! A partially written `.pending` stays because its bytes cannot prove that the file is ours.
-//!
-//! What is there afterwards is whole and either the old text or the new one. What does not fit together is left as it is,
-//! all of it, for a person to look at: it is their file, and nobody else has a copy.
-//!
-//! Somebody may still write to a file that they opened before its name was taken, or give the name to another one. So each
-//! file is looked at once more right before it goes. Whoever writes to it between that look and the removal loses what they
-//! wrote: no system call does both.
+//! Either application may find what the other one left, so both take the same steps. This follows
+//! `packages/skills/src/skill-markdown-io.ts` function by function: the same calls to the disk in the same order, and the
+//! same consequence of each. `disturbed` compares them call by call. What does not fit together stays as it is, for a
+//! person to look at.
 
 #[cfg(test)]
 mod cross;
+#[cfg(test)]
+mod disturbed;
 mod edit;
-pub(crate) use edit::{discard_pending, edit};
+pub(crate) use edit::edit;
 
 use std::io;
 
@@ -38,9 +36,6 @@ pub(crate) const LOCK: &str = "SKILL.md.ai-usage.lock";
 const CLAIM: &str = ".SKILL.md.ai-usage.claim";
 const JOURNAL: &str = ".SKILL.md.ai-usage.journal.json";
 const MOST_JOURNAL_BYTES: usize = 4096;
-
-/// Makes the names in a directory last, or fails. A test says here that it failed.
-pub(crate) type Sync<'a> = &'a dyn Fn(&Directory) -> io::Result<()>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Recovery {
@@ -100,221 +95,163 @@ impl Journal {
     }
 }
 
-/// A file that an edit leaves.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Rest {
+/// `SkillMarkdownJournalRead`.
+enum Record {
     Missing,
-    /// With the content that the journal says.
-    Known(Identity),
-    Foreign,
+    Invalid,
+    Valid(Journal, Identity),
 }
 
-/// The journal and its file, as they were first seen. When anything of it changed, somebody else is at work.
-struct Seen {
-    journal: Journal,
-    identity: Identity,
-    temporary: Rest,
+/// `readSkillMarkdownWriteJournal`.
+fn read_journal(directory: &Directory) -> Record {
+    match directory.read(JOURNAL, MOST_JOURNAL_BYTES) {
+        Contents::Missing => Record::Missing,
+        Contents::Longer(_) | Contents::NoFile | Contents::Unreadable => Record::Invalid,
+        Contents::Whole { bytes, identity } => Journal::parse(&String::from_utf8_lossy(&bytes))
+            .map_or(Record::Invalid, |journal| Record::Valid(journal, identity)),
+    }
 }
 
-/// Whether an edit left anything that has to be finished or taken back. The caller holds the [`LOCK`].
-pub(crate) fn is_needed(directory: &Directory) -> io::Result<bool> {
-    Ok(directory.entry(JOURNAL)?.is_some()
-        || directory.entry(CLAIM)?.is_some()
-        || edit::pending_files(directory).is_ok_and(|files| !files.is_empty()))
+/// `RecoveryArtifactValidation`: the claim or the temporary file, by what the journal says that it holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Artifact {
+    Missing,
+    Invalid,
+    Valid(Identity),
 }
 
-/// Finishes an edit that was cut off, or takes it back. The caller holds the [`LOCK`].
+/// `validateRecoveryArtifact`.
+fn validate(directory: &Directory, name: &str, expected: &Digest) -> Artifact {
+    match directory.read(name, MOST_BYTES) {
+        Contents::Missing => Artifact::Missing,
+        Contents::Whole { bytes, identity } if Digest::of(&bytes) == *expected => Artifact::Valid(identity),
+        Contents::Whole { .. } | Contents::Longer(_) | Contents::NoFile | Contents::Unreadable => Artifact::Invalid,
+    }
+}
+
+/// `cleanupValidatedSkillMarkdownJournal`: the temporary file goes and then the journal. When `expected` tells which journal
+/// and which temporary file were seen before, they have to be the same ones.
+fn clean(directory: &Directory, journal: &Journal, expected: Option<(Identity, Artifact)>) -> io::Result<bool> {
+    let name = journal.temporary();
+    let temporary = validate(directory, &name, &journal.new);
+    if temporary == Artifact::Invalid {
+        return Ok(false);
+    }
+    let Record::Valid(there, identity) = read_journal(directory) else {
+        return Ok(false);
+    };
+    if there != *journal || expected.is_some_and(|expected| expected != (identity, temporary)) {
+        return Ok(false);
+    }
+    if let Artifact::Valid(temporary) = temporary
+        && !directory.remove(&name, temporary)?
+    {
+        return Ok(false);
+    }
+    directory.remove(JOURNAL, identity)
+}
+
+/// `journalReadIsUnchanged`.
+fn is_unchanged(directory: &Directory, journal: &Journal, identity: Identity) -> bool {
+    matches!(read_journal(directory), Record::Valid(there, other) if other == identity && there == *journal)
+}
+
+/// `recoverSkillMarkdownWrite`: finishes an edit that was cut off, or takes it back. The caller holds the [`LOCK`], and has
+/// it last with `hold` as soon as there is something to do. With nothing to do nobody waits for the disk.
 ///
 /// The directory is synced before the last thing goes that could bring the file back. When that fails, all of it stays
 /// for the next one who looks.
-pub(crate) fn recover(directory: &Directory, sync: Sync<'_>) -> io::Result<Recovery> {
-    let record = directory.read(JOURNAL, MOST_JOURNAL_BYTES);
-    let state = if matches!(record, Contents::Missing) {
-        without_journal(directory, sync)?
-    } else if let Some((journal, identity)) = journal_in(&record) {
-        recover_seen(directory, &Seen::on_disk(directory, journal, identity), sync)?
-    } else {
-        Recovery::Blocked
+pub(crate) fn recover(directory: &Directory, hold: &dyn Fn() -> io::Result<()>) -> io::Result<Recovery> {
+    let (journal, identity) = match read_journal(directory) {
+        Record::Invalid => return Ok(Recovery::Blocked),
+        Record::Missing => return without_journal(directory, hold),
+        Record::Valid(journal, identity) => (journal, identity),
     };
-    // Neither reader needs a directory listing to recover the document.
-    if state == Recovery::Ready {
-        drop(edit::discard_leftovers(directory));
-    }
-    Ok(state)
-}
-
-impl Seen {
-    fn on_disk(directory: &Directory, journal: Journal, identity: Identity) -> Self {
-        let temporary = rest(directory, &journal.temporary(), &journal.new);
-        Self {
-            journal,
-            identity,
-            temporary,
-        }
-    }
-}
-
-fn recover_seen(directory: &Directory, seen: &Seen, sync: Sync<'_>) -> io::Result<Recovery> {
+    hold()?;
+    let temporary = validate(directory, &journal.temporary(), &journal.new);
     // The temporary file is written after the journal says `claimed`.
-    if seen.temporary == Rest::Foreign || (seen.journal.phase == Phase::Prepared && seen.temporary != Rest::Missing) {
+    if temporary == Artifact::Invalid || (journal.phase == Phase::Prepared && temporary != Artifact::Missing) {
         return Ok(Recovery::Blocked);
     }
-    let claim = rest(directory, CLAIM, &seen.journal.base);
-    let markdown = directory.read(MARKDOWN, MOST_BYTES);
-    match (claim, markdown) {
-        (Rest::Missing, Contents::Whole { bytes, identity }) => without_claim(directory, seen, &bytes, identity),
-        (Rest::Known(claim), Contents::Missing) => restore(directory, seen, claim, sync),
-        (Rest::Known(claim), Contents::Whole { bytes, identity }) => {
-            with_both(directory, seen, claim, (&bytes, identity), sync)
-        }
-        _ => Ok(Recovery::Blocked),
+    let expected = Some((identity, temporary));
+    let claim = validate(directory, CLAIM, &journal.base);
+    if claim == Artifact::Invalid {
+        return Ok(Recovery::Blocked);
     }
+    let markdown = directory.read(MARKDOWN, MOST_BYTES);
+    let Artifact::Valid(claim) = claim else {
+        let Contents::Whole { bytes, identity } = markdown else {
+            return Ok(Recovery::Blocked);
+        };
+        let digest = Digest::of(&bytes);
+        let is_right = if journal.phase == Phase::Prepared {
+            digest == journal.base
+        } else {
+            digest == journal.new && (temporary == Artifact::Missing || temporary == Artifact::Valid(identity))
+        };
+        return Ok(Recovery::ready_if(is_right && clean(directory, &journal, expected)?));
+    };
+    let is_taken_back = match markdown {
+        Contents::Missing => {
+            if directory.identity_of(CLAIM)? != claim
+                || !is_unchanged(directory, &journal, identity)
+                || !directory.link(CLAIM, MARKDOWN)?
+            {
+                return Ok(Recovery::Blocked);
+            }
+            true
+        }
+        Contents::Whole { bytes, identity: file } => {
+            let digest = Digest::of(&bytes);
+            // There is no temporary file as long as the journal says `prepared`.
+            let is_published = digest == journal.new && temporary == Artifact::Valid(file);
+            let is_taken_back = digest == journal.base && file == claim;
+            if !(is_published || is_taken_back) || !is_unchanged(directory, &journal, identity) {
+                return Ok(Recovery::Blocked);
+            }
+            is_taken_back
+        }
+        Contents::Longer(_) | Contents::NoFile | Contents::Unreadable => return Ok(Recovery::Blocked),
+    };
+    directory.sync()?;
+    if is_taken_back {
+        let is_clean = clean(directory, &journal, expected)? && directory.remove(CLAIM, claim)?;
+        return Ok(Recovery::ready_if(is_clean));
+    }
+    let is_clean = directory.remove(CLAIM, claim)? && clean(directory, &journal, expected)?;
+    Ok(Recovery::ready_if(is_clean))
 }
 
 /// A claim is one name too many when the file has its own again.
-fn without_journal(directory: &Directory, sync: Sync<'_>) -> io::Result<Recovery> {
-    let claim = match directory.read(CLAIM, MOST_BYTES) {
-        Contents::Missing => return Ok(Recovery::Ready),
-        Contents::Whole { identity, .. } => identity,
-        Contents::Longer(_) | Contents::NoFile | Contents::Unreadable => return Ok(Recovery::Blocked),
+fn without_journal(directory: &Directory, hold: &dyn Fn() -> io::Result<()>) -> io::Result<Recovery> {
+    let claim = directory.read(CLAIM, MOST_BYTES);
+    if matches!(claim, Contents::Missing) {
+        return Ok(Recovery::Ready);
+    }
+    hold()?;
+    let markdown = directory.read(MARKDOWN, MOST_BYTES);
+    let (Contents::Whole { identity: claim, .. }, Contents::Whole { identity: file, .. }) = (claim, markdown) else {
+        return Ok(Recovery::Blocked);
     };
-    if !has_both_names(directory, claim) {
+    if claim != file || directory.identity_of(MARKDOWN)? != file {
         return Ok(Recovery::Blocked);
     }
     // It could have been restored without being synced, and the claim is the last other name.
-    sync(directory)?;
-    let is_alone = || Ok(directory.entry(JOURNAL)?.is_none() && has_both_names(directory, claim));
-    Ok(Recovery::ready_if(directory.remove_if(CLAIM, is_alone)?))
-}
-
-/// Either nothing was done yet, or all of it but the last removals.
-fn without_claim(directory: &Directory, seen: &Seen, markdown: &[u8], identity: Identity) -> io::Result<Recovery> {
-    let digest = Digest::of(markdown);
-    let is_as_before = match seen.journal.phase {
-        Phase::Prepared => digest == seen.journal.base,
-        Phase::Claimed | Phase::Published => {
-            let is_same_file = matches!(seen.temporary, Rest::Missing) || seen.temporary == Rest::Known(identity);
-            digest == seen.journal.new && is_same_file
-        }
-    };
-    Ok(Recovery::ready_if(is_as_before && clean(directory, seen)?))
-}
-
-/// The file has no name but that of the claim.
-fn restore(directory: &Directory, seen: &Seen, claim: Identity, sync: Sync<'_>) -> io::Result<Recovery> {
-    let unchanged =
-        || rest(directory, CLAIM, &seen.journal.base) == Rest::Known(claim) && is_unchanged(directory, seen);
-    match directory.link_if(CLAIM, MARKDOWN, unchanged) {
-        Ok(true) => take_back(directory, seen, claim, sync),
-        Ok(false) => Ok(Recovery::Blocked),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported | io::ErrorKind::TooManyLinks
-            ) || error.raw_os_error().is_some_and(|code| {
-                matches!(
-                    rustix::io::Errno::from_raw_os_error(code),
-                    rustix::io::Errno::NOTSUP | rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL
-                )
-            }) =>
-        {
-            edit::restore_by_rename(directory, seen, claim, sync)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-/// The file has its name again. The claim is a second one, and goes last: without the journal it says nothing else.
-fn take_back(directory: &Directory, seen: &Seen, claim: Identity, sync: Sync<'_>) -> io::Result<Recovery> {
-    sync(directory)?;
-    let is_taken_back = has_both_names(directory, claim)
-        && clean(directory, seen)?
-        && directory.remove_if(CLAIM, || Ok(has_both_names(directory, claim)))?;
-    Ok(Recovery::ready_if(is_taken_back))
-}
-
-/// The new text has its name, or the old one has it again.
-fn with_both(
-    directory: &Directory,
-    seen: &Seen,
-    claim: Identity,
-    (markdown, identity): (&[u8], Identity),
-    sync: Sync<'_>,
-) -> io::Result<Recovery> {
-    let digest = Digest::of(markdown);
-    // There is no temporary file as long as the journal says `prepared`.
-    let is_published = digest == seen.journal.new && seen.temporary == Rest::Known(identity);
-    let is_taken_back = digest == seen.journal.base && identity == claim;
-    if !(is_published || is_taken_back) || !is_unchanged(directory, seen) {
-        return Ok(Recovery::Blocked);
-    }
-    if is_taken_back {
-        return take_back(directory, seen, claim, sync);
-    }
-    sync(directory)?;
-    // The old text goes first: as long as the journal is there, it tells what the claim was. It has no other name, so the
-    // new one has to be there.
-    let is_as_before = || {
-        Ok(is_unchanged(directory, seen)
-            && rest(directory, MARKDOWN, &seen.journal.new) == Rest::Known(identity)
-            && rest(directory, CLAIM, &seen.journal.base) == Rest::Known(claim))
-    };
-    Ok(Recovery::ready_if(
-        directory.remove_if(CLAIM, is_as_before)? && clean(directory, seen)?,
-    ))
-}
-
-/// Removes the temporary file and then the journal, if both are still the ones that were seen.
-fn clean(directory: &Directory, seen: &Seen) -> io::Result<bool> {
-    let temporary = seen.journal.temporary();
-    let is_as_seen =
-        || Ok(rest(directory, &temporary, &seen.journal.new) == seen.temporary && is_unchanged(directory, seen));
-    let is_gone = seen.temporary == Rest::Missing || directory.remove_if(&temporary, is_as_seen)?;
-    Ok(is_gone && directory.remove_if(JOURNAL, || Ok(is_unchanged(directory, seen)))?)
-}
-
-fn journal_in(contents: &Contents) -> Option<(Journal, Identity)> {
-    let Contents::Whole { bytes, identity } = contents else {
-        return None;
-    };
-    Some((Journal::parse(&String::from_utf8_lossy(bytes))?, *identity))
-}
-
-fn is_unchanged(directory: &Directory, seen: &Seen) -> bool {
-    journal_in(&directory.read(JOURNAL, MOST_JOURNAL_BYTES))
-        .is_some_and(|(journal, identity)| journal == seen.journal && identity == seen.identity)
-}
-
-/// Whether the file has its own name and that of the claim, so that no text is lost with one of them.
-fn has_both_names(directory: &Directory, file: Identity) -> bool {
-    [MARKDOWN, CLAIM]
-        .into_iter()
-        .all(|name| matches!(directory.read(name, MOST_BYTES), Contents::Whole { identity, .. } if identity == file))
-}
-
-fn rest(directory: &Directory, name: &str, digest: &Digest) -> Rest {
-    match directory.read(name, MOST_BYTES) {
-        Contents::Missing => Rest::Missing,
-        Contents::Whole { bytes, identity } if Digest::of(&bytes) == *digest => Rest::Known(identity),
-        Contents::Whole { .. } | Contents::Longer(_) | Contents::NoFile | Contents::Unreadable => Rest::Foreign,
-    }
+    directory.sync()?;
+    Ok(Recovery::ready_if(directory.remove(CLAIM, claim)?))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::fs;
-    use std::io::Write as _;
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+    use std::os::unix::fs::{MetadataExt as _, symlink};
     use std::path::Path;
-    use std::rc::Rc;
 
     use serde::Deserialize;
     use serde_json::json;
 
     use super::*;
-    use crate::directory::moment;
 
     #[derive(Debug, Deserialize)]
     struct Planted {
@@ -333,7 +270,8 @@ mod tests {
         same: Option<String>,
     }
 
-    /// All that can be there, whether an edit leaves it or not: `tests/golden/make.js` wrote it.
+    /// All that can be there, whether an edit leaves it or not: `tests/golden/make.js` wrote it. What an edit leaves is also
+    /// in the table of `disturbed`.
     fn all() -> Vec<Planted> {
         let all: Vec<Planted> = serde_json::from_str(include_str!("../tests/golden/recoveries.json")).unwrap();
         assert!(all.len() > 300);
@@ -341,16 +279,6 @@ mod tests {
     }
 
     impl Planted {
-        /// Whether the new text has its name, so that the old one is in the claim alone.
-        fn is_published(&self) -> bool {
-            let mut entries = self.entries.iter();
-            entries.any(|entry| entry.path == MARKDOWN && entry.same.as_ref().is_some_and(|other| other != CLAIM))
-        }
-
-        fn claim(&self) -> Option<&str> {
-            self.entries.iter().find(|entry| entry.path == CLAIM)?.text.as_deref()
-        }
-
         fn place(&self) -> tempfile::TempDir {
             let place = tempfile::tempdir().unwrap();
             for entry in &self.entries {
@@ -395,331 +323,13 @@ mod tests {
         for planted in all() {
             let place = planted.place();
             let before = contents(place.path());
-            let recovery = recover(&opened(place.path()), &Directory::sync).unwrap();
+            let recovery = recover(&opened(place.path()), &|| Ok(())).unwrap();
             let after = contents(place.path());
             assert_eq!(recovery == Recovery::Ready, planted.is_ready, "{planted:?}");
             assert_eq!(texts(place.path()), planted.left, "{planted:?}");
             if recovery == Recovery::Blocked {
                 assert_eq!(after, before, "{planted:?}");
             }
-        }
-    }
-
-    #[test]
-    fn a_recovery_that_is_killed_anywhere_is_finished_by_the_next_one() {
-        let mut killed = 0;
-        for planted in all() {
-            for changes in 0.. {
-                let place = planted.place();
-                let directory = opened(place.path());
-                if moment::killed_after(changes, || recover(&directory, &Directory::sync)).is_ok() {
-                    break;
-                }
-                killed += 1;
-                let again = recover(&opened(place.path()), &Directory::sync).unwrap();
-                assert_eq!(
-                    again == Recovery::Ready,
-                    planted.is_ready,
-                    "{planted:?} after {changes}"
-                );
-                assert_eq!(texts(place.path()), planted.left, "{planted:?} after {changes}");
-            }
-        }
-        assert!(killed > 20, "{killed}");
-    }
-
-    #[test]
-    fn nothing_goes_before_the_name_of_the_text_lasts() {
-        for planted in all().iter().filter(|planted| planted.is_ready) {
-            let place = planted.place();
-            let before = contents(place.path());
-            let synced = RefCell::new(Vec::new());
-            let sync = |directory: &Directory| {
-                synced.borrow_mut().push(contents(place.path()));
-                directory.sync()
-            };
-            recover(&opened(place.path()), &sync).unwrap();
-            // Without a claim there is only one name left that could go.
-            assert_eq!(
-                synced.borrow().len(),
-                usize::from(before.contains_key(CLAIM)),
-                "{planted:?}"
-            );
-            for synced in synced.borrow().iter() {
-                assert!(synced.contains_key(MARKDOWN), "{planted:?}");
-                assert!(
-                    before.iter().all(|(name, file)| synced.get(name) == Some(file)),
-                    "{planted:?}"
-                );
-            }
-
-            let place = planted.place();
-            let fail = |_: &Directory| Err(io::Error::other("the disk is gone"));
-            if recover(&opened(place.path()), &fail).is_err() {
-                assert_eq!(
-                    recover(&opened(place.path()), &Directory::sync).unwrap(),
-                    Recovery::Ready
-                );
-                assert_eq!(texts(place.path()), planted.left, "{planted:?}");
-            }
-        }
-    }
-
-    /// The name of the text is synced right before the first file goes.
-    #[test]
-    fn nothing_goes_when_somebody_else_is_at_work_meanwhile() {
-        /// What somebody does, and whether that stops the recovery once the new text was published or not.
-        type Act = (fn(&Path), fn(bool) -> bool);
-        let another_edit = |place: &Path| {
-            let journal = place.join(JOURNAL);
-            let text = fs::read_to_string(&journal).unwrap_or_default();
-            fs::write(&journal, text.replace("an-edit", "another-edit")).unwrap();
-        };
-        let another_file = |place: &Path| {
-            fs::write(place.join("new"), "theirs").unwrap();
-            fs::rename(place.join("new"), place.join(MARKDOWN)).unwrap();
-        };
-        let more_in_the_old_file = |place: &Path| fs::write(place.join(CLAIM), "theirs").unwrap();
-        // It has the same text, and is another file all the same.
-        let another_claim = |place: &Path| {
-            fs::copy(place.join(CLAIM), place.join("new")).unwrap();
-            fs::rename(place.join("new"), place.join(CLAIM)).unwrap();
-        };
-        let nothing_in_it = |place: &Path| {
-            fs::write(place.join(MARKDOWN), "").unwrap();
-        };
-        let no_file = |place: &Path| fs::remove_file(place.join(MARKDOWN)).unwrap();
-        // Who writes to the old file writes to the one that has its name again, if the edit is taken back.
-        let acts: [Act; 6] = [
-            (another_edit, |_| true),
-            (another_claim, |_| true),
-            (another_file, |_| true),
-            (more_in_the_old_file, |is_published| is_published),
-            (nothing_in_it, |is_published| is_published),
-            (no_file, |_| true),
-        ];
-        let mut blocked = [0; 6];
-        for planted in all().iter().filter(|planted| planted.is_ready) {
-            for ((act, blocks), blocked) in acts.iter().zip(&mut blocked) {
-                let place = planted.place();
-                let there = RefCell::new(None);
-                let sync = |directory: &Directory| {
-                    act(place.path());
-                    there.replace(Some(contents(place.path())));
-                    directory.sync()
-                };
-                let recovery = recover(&opened(place.path()), &sync).unwrap();
-                // Without a claim nothing has to last before something goes.
-                let Some(there) = there.into_inner() else {
-                    continue;
-                };
-                if blocks(planted.is_published()) {
-                    assert_eq!(recovery, Recovery::Blocked, "{planted:?}");
-                    assert_eq!(contents(place.path()), there, "{planted:?}");
-                    *blocked += 1;
-                } else {
-                    assert_eq!(recovery, Recovery::Ready, "{planted:?}");
-                    assert!(texts(place.path()).keys().eq(planted.left.keys()), "{planted:?}");
-                }
-            }
-        }
-        assert!(blocked.iter().all(|blocked| *blocked > 0), "{blocked:?}");
-    }
-
-    #[test]
-    fn what_does_not_fit_together_is_not_even_synced() {
-        for planted in all().iter().filter(|planted| !planted.is_ready) {
-            let place = planted.place();
-            let fail = |_: &Directory| Err(io::Error::other("the disk is gone"));
-            assert_eq!(
-                recover(&opened(place.path()), &fail).unwrap(),
-                Recovery::Blocked,
-                "{planted:?}"
-            );
-        }
-    }
-
-    /// Whoever has the file open does not see that its name was taken, and saves into it. Another one may even give the name
-    /// to a file of their own right before that. Once the last name is gone, nothing can be done for them any more.
-    #[test]
-    fn what_somebody_saves_into_an_open_file_stays() {
-        const THEIRS: &str = "what was typed in the meantime\n";
-        let mut saved = 0;
-        for planted in all().iter().filter(|planted| planted.is_ready) {
-            for (name, is_replaced) in [(CLAIM, false), (MARKDOWN, false), (CLAIM, true), (MARKDOWN, true)] {
-                for changes in 0.. {
-                    let place = planted.place();
-                    let (new, markdown) = (place.path().join("new"), place.path().join(MARKDOWN));
-                    let Ok(mut open) = fs::File::options().write(true).open(place.path().join(name)) else {
-                        break;
-                    };
-                    let had_name = Rc::new(Cell::new(false));
-                    let has_name = Rc::clone(&had_name);
-                    let save = move || {
-                        if is_replaced {
-                            fs::write(&new, "another file").unwrap();
-                            fs::rename(new, markdown).unwrap();
-                        }
-                        has_name.set(open.metadata().unwrap().nlink() > 0);
-                        open.set_len(0).unwrap();
-                        open.write_all(THEIRS.as_bytes()).unwrap();
-                    };
-                    let directory = opened(place.path());
-                    let work = || recover(&directory, &Directory::sync).unwrap();
-                    let (recovery, _) = moment::meanwhile(changes, save, work);
-                    if !had_name.get() {
-                        break;
-                    }
-                    saved += 1;
-                    let left = texts(place.path());
-                    let is_there = left.values().any(|text| text == THEIRS);
-                    assert!(is_there, "{name} before change {changes}: {planted:?}\n{left:?}");
-                    if is_replaced {
-                        assert_eq!(
-                            left[MARKDOWN], "another file",
-                            "{name} before change {changes}: {planted:?}"
-                        );
-                    } else if recovery == Recovery::Ready {
-                        assert_eq!(left[MARKDOWN], THEIRS, "{name} before change {changes}: {planted:?}");
-                    }
-                }
-            }
-        }
-        assert!(saved > 50, "{saved}");
-    }
-
-    #[test]
-    fn a_journal_that_somebody_changes_at_any_moment_stays() {
-        let mut changed = 0;
-        for planted in all().iter().filter(|planted| planted.is_ready) {
-            for changes in 0.. {
-                let place = planted.place();
-                let journal = place.path().join(JOURNAL);
-                let Ok(text) = fs::read_to_string(&journal) else {
-                    break;
-                };
-                let another = text.replace("an-edit", "another-edit");
-                let was_there = Rc::new(Cell::new(false));
-                let (is_there, path, change) = (Rc::clone(&was_there), journal.clone(), another.clone());
-                let act = move || {
-                    if path.exists() {
-                        fs::write(path, change).unwrap();
-                        is_there.set(true);
-                    }
-                };
-                let directory = opened(place.path());
-                let work = || recover(&directory, &Directory::sync).unwrap();
-                let (recovery, _) = moment::meanwhile(changes, act, work);
-                if !was_there.get() {
-                    break;
-                }
-                changed += 1;
-                assert_eq!(recovery, Recovery::Blocked, "before change {changes}: {planted:?}");
-                assert_eq!(fs::read_to_string(journal).unwrap(), another);
-            }
-        }
-        assert!(changed > 40, "{changed}");
-    }
-
-    /// Most editors write a new file and give it the name of the old one.
-    #[test]
-    fn a_file_that_takes_the_name_meanwhile_stays_and_so_does_the_claim() {
-        for planted in all().iter().filter(|planted| planted.is_ready) {
-            for changes in 0.. {
-                let place = planted.place();
-                let (new, markdown) = (place.path().join("new"), place.path().join(MARKDOWN));
-                fs::write(&new, "theirs").unwrap();
-                let save = move || fs::rename(new, markdown).unwrap();
-                let directory = opened(place.path());
-                let work = || recover(&directory, &Directory::sync).unwrap();
-                let (recovery, has_saved) = moment::meanwhile(changes, save, work);
-                if !has_saved {
-                    break;
-                }
-                let left = texts(place.path());
-                assert_eq!(left[MARKDOWN], "theirs", "before change {changes}: {planted:?}");
-                if let Some(claim) = planted.claim()
-                    && !planted.is_published()
-                {
-                    assert_eq!(recovery, Recovery::Blocked, "before change {changes}: {planted:?}");
-                    assert_eq!(left[CLAIM], claim, "before change {changes}: {planted:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_file_that_grows_beyond_what_is_read_keeps_its_claim() {
-        let place = tempfile::tempdir().unwrap();
-        let [markdown, claim] = [MARKDOWN, CLAIM].map(|name| place.path().join(name));
-        fs::write(&markdown, "text").unwrap();
-        fs::hard_link(&markdown, &claim).unwrap();
-        let growing = |directory: &Directory| {
-            fs::write(&markdown, "x".repeat(MOST_BYTES + 1)).unwrap();
-            directory.sync()
-        };
-        for sync in [&growing as Sync<'_>, &Directory::sync] {
-            assert_eq!(recover(&opened(place.path()), sync).unwrap(), Recovery::Blocked);
-            assert!(claim.exists());
-        }
-        fs::write(&markdown, "x".repeat(MOST_BYTES)).unwrap();
-        assert_eq!(
-            recover(&opened(place.path()), &Directory::sync).unwrap(),
-            Recovery::Ready
-        );
-        assert!(!claim.exists());
-    }
-
-    #[test]
-    fn what_nobody_may_read_blocks_a_recovery() {
-        const TEMPORARY: &str = ".SKILL.md.ai-usage.an-edit.tmp";
-        let (old, new) = ("the old text", "the new text");
-        let journal = |phase: &str| {
-            json!({
-                "baseSha256": Digest::of(old.as_bytes()),
-                "newSha256": Digest::of(new.as_bytes()),
-                "operationId": "an-edit",
-                "phase": phase,
-                "tempName": TEMPORARY,
-                "version": 1,
-            })
-            .to_string()
-        };
-        for (closed, files) in [
-            (
-                JOURNAL,
-                vec![(MARKDOWN, old.to_owned()), (JOURNAL, journal("prepared"))],
-            ),
-            (CLAIM, vec![(MARKDOWN, old.to_owned()), (CLAIM, old.to_owned())]),
-            (
-                CLAIM,
-                vec![
-                    (MARKDOWN, new.to_owned()),
-                    (CLAIM, old.to_owned()),
-                    (JOURNAL, journal("published")),
-                ],
-            ),
-            (
-                TEMPORARY,
-                vec![
-                    (CLAIM, old.to_owned()),
-                    (TEMPORARY, new.to_owned()),
-                    (JOURNAL, journal("claimed")),
-                ],
-            ),
-        ] {
-            let place = tempfile::tempdir().unwrap();
-            for (name, text) in &files {
-                fs::write(place.path().join(name), text).unwrap();
-            }
-            fs::set_permissions(place.path().join(closed), fs::Permissions::from_mode(0o000)).unwrap();
-            let recovery = recover(&opened(place.path()), &Directory::sync).unwrap();
-            assert_eq!(recovery, Recovery::Blocked, "{closed}: {files:?}");
-            assert_eq!(
-                fs::read_dir(place.path()).unwrap().count(),
-                files.len(),
-                "{closed}: {files:?}"
-            );
         }
     }
 
@@ -738,11 +348,7 @@ mod tests {
                 "version": 1,
             });
             fs::write(place.path().join(JOURNAL), journal.to_string()).unwrap();
-            assert_eq!(
-                recover(&opened(place.path()), &Directory::sync).unwrap(),
-                expected,
-                "{size}"
-            );
+            assert_eq!(recover(&opened(place.path()), &|| Ok(())).unwrap(), expected, "{size}");
         }
     }
 
@@ -761,11 +367,7 @@ mod tests {
             })
             .to_string();
             fs::write(place.path().join(JOURNAL), format!("{journal:size$}")).unwrap();
-            assert_eq!(
-                recover(&opened(place.path()), &Directory::sync).unwrap(),
-                expected,
-                "{size}"
-            );
+            assert_eq!(recover(&opened(place.path()), &|| Ok(())).unwrap(), expected, "{size}");
         }
     }
 

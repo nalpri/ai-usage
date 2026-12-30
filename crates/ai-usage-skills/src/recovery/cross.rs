@@ -1,12 +1,13 @@
 //! Run with cargo test --ignored in a checkout with Bun and the workspace dependencies.
 
+use std::cell::Cell;
 use std::env;
 use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::rc::Rc;
 
 use ai_usage_platform::clock::Clock;
 use rustix::process::{Signal, getpid, kill_process};
@@ -14,12 +15,13 @@ use serde_json::json;
 
 use super::*;
 use crate::directory::moment;
-use crate::library::SkillsError;
+use crate::library::{Library, Refusal, SkillsError};
 use crate::lock;
+use crate::name::SkillName;
+use crate::settings::Settings;
 
 const BEFORE: &[u8] = b"before";
 const AFTER: &[u8] = b"after";
-const THEIRS: &[u8] = b"theirs";
 
 fn bun(home: &Path, script: &str) -> Command {
     let mut command = Command::new("bun");
@@ -37,140 +39,123 @@ fn bun(home: &Path, script: &str) -> Command {
     command
 }
 
-fn save(directory: &Directory, old: &[u8], new: &[u8]) -> Result<Option<crate::library::Refusal>, SkillsError> {
+fn save(directory: &Directory, old: &[u8], new: &[u8]) -> Result<Option<Refusal>, SkillsError> {
     let clock = Clock::from_environment().unwrap();
-    lock::alone_to_look(directory, LOCK, &clock, |held| {
-        held.sync()?;
-        Ok(edit(directory, held.owner, &Digest::of(old), new)?)
-    })
+    lock::alone(directory, LOCK, &clock, || Ok(edit(directory, &Digest::of(old), new)?))
+}
+
+/// Saves in the current directory, and kills itself once it has done so much.
+fn save_until(cut: usize) {
+    let left = Rc::new(Cell::new(cut));
+    let step = move || {
+        if left.get() == 0 {
+            kill_process(getpid(), Signal::KILL).unwrap();
+        }
+        left.set(left.get() - 1);
+    };
+    let at_call = {
+        let step = step.clone();
+        move |call: &str, _: &[&str]| {
+            // All the other changes are steps of their own.
+            if matches!(call, "chmod" | "write") {
+                step();
+            }
+            Ok(())
+        }
+    };
+    let before_change = move |_| {
+        step();
+        Ok(())
+    };
+    let path = env::current_dir().unwrap();
+    let directory = Directory::at(path.to_str().unwrap()).unwrap();
+    let work = || moment::intercept(at_call, || save(&directory, BEFORE, AFTER));
+    assert_eq!(moment::before_each(before_change, work).unwrap(), None);
 }
 
 const READ: &str = r#"
 import { createSkillsApplication } from './packages/skills/src/application.ts';
-const home = process.env.HOME;
 const now = Date.now;
 Date.now = () => now() + 60000; // Even an unsigned lock has expired.
-const app = createSkillsApplication({
-  homePath: home,
-  readConfig: async () => ({skills: {sourceRepoPath: home, targets: {}}}),
-});
-const doc = await app.readMarkdown('one');
-const snapshot = await app.readSnapshot();
-if (doc.content !== process.env.EXPECTED || snapshot.skills.length !== 1 ||
-    snapshot.skills[0].name !== 'one' || snapshot.diagnostics.some(d => d.code === 'SkillMarkdownRecoveryConflict')) {
-  throw Error(JSON.stringify({doc, snapshot}));
+const answers = [];
+for (let cut = 0; cut < Number(process.env.CUTS); cut += 1) {
+  const home = `${process.env.HOME}/typescript/${cut}`;
+  const app = createSkillsApplication({
+    homePath: home,
+    readConfig: async () => ({ skills: { sourceRepoPath: home, targets: {} } }),
+  });
+  const read = app.readMarkdown('one');
+  const content = await read.then((document) => document.content, (error) => `failed: ${error.message}`);
+  const { diagnostics } = await app.readSnapshot();
+  answers.push([content, diagnostics.map((diagnostic) => diagnostic.code)]);
 }
+await Bun.write(`${process.env.HOME}/answers.json`, JSON.stringify(answers));
 "#;
 
-fn stop() -> ! {
-    kill_process(getpid(), Signal::KILL).unwrap();
-    unreachable!()
-}
-
-fn run_child(cut: usize, scenario: &str) {
-    let conflict = scenario != "save";
-    let replace = scenario == "replace";
-    let path = env::current_dir().unwrap();
-    let directory = Directory::at(path.to_str().unwrap()).unwrap();
-    let mut remaining = cut;
-    let at = path.clone();
-    let swap = move |call: &str, name: &str| {
-        if replace && call == "rename" && name == MARKDOWN {
-            fs::write(at.join("other"), THEIRS).unwrap();
-            fs::rename(at.join("other"), at.join(MARKDOWN)).unwrap();
-        }
-        Ok(())
+/// What the document of this home is, or why there is none, and what the snapshot says about it.
+fn read(home: &Path) -> (String, Vec<String>) {
+    let settings = json!({"sourceRepoPath": home, "targets": {}});
+    let settings = Settings::new(serde_json::from_value(settings).unwrap()).unwrap();
+    // Even an unsigned lock has expired.
+    let clock = Clock::frozen(Clock::from_environment().unwrap().now() + jiff::SignedDuration::from_mins(1));
+    let library = Library::new(settings, home.to_str().unwrap(), clock).unwrap();
+    let content = match library.markdown(&SkillName::parse("one").unwrap()) {
+        Ok(document) => document.content,
+        Err(error) => format!("failed: {error}"),
     };
-    let mut changed = replace;
-    let mut rolling_back = false;
-    let intervene = move |_| {
-        if conflict {
-            let temporary = fs::read_dir(&path)?
-                .flatten()
-                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp"));
-            if temporary && !changed {
-                fs::write(path.join(CLAIM), THEIRS)?;
-                changed = true;
-            }
-            // Count from the first repair, when either reader can recognize the editor's text.
-            rolling_back |= changed
-                && fs::read_to_string(path.join(JOURNAL))
-                    .unwrap_or_default()
-                    .contains(Digest::of(THEIRS).as_str());
-            if !rolling_back {
-                return Ok(());
-            }
-        }
-        if remaining == 0 {
-            stop();
-        }
-        remaining -= 1;
-        Ok(())
-    };
-    let answer = moment::before_each(intervene, || {
-        let answer = moment::intercept(swap, || save(&directory, BEFORE, AFTER)).unwrap();
-        moment::before_a_change().unwrap();
-        answer
-    });
-    assert_eq!(answer, conflict.then_some(crate::library::Refusal::Conflict));
+    let diagnostics = library.snapshot().unwrap().diagnostics;
+    let codes = diagnostics.iter().map(|diagnostic| diagnostic.code.to_owned());
+    (content, codes.collect())
 }
 
 #[test]
 #[ignore = "runs the TypeScript reader and scanner with Bun"]
-fn typescript_after_a_kill() {
+fn both_applications_read_the_same_after_a_kill() {
     const CUT: &str = "SKILLS_TEST_CUT";
     if let Ok(cut) = env::var(CUT) {
-        run_child(cut.parse().unwrap(), &env::var("SKILLS_TEST_SCENARIO").unwrap());
+        save_until(cut.parse().unwrap());
         return;
     }
-    for scenario in ["save", "replace", "open"] {
-        let conflict = scenario != "save";
-        for cut in 0.. {
-            let temp = tempfile::tempdir().unwrap();
-            let home = temp.path().canonicalize().unwrap();
-            let path = home.join("skills/one");
-            fs::create_dir_all(&path).unwrap();
-            fs::write(path.join(MARKDOWN), BEFORE).unwrap();
-            let mut child = Command::new(env::current_exe().unwrap());
-            child
-                .current_dir(&path)
-                .env("HOME", &home)
-                .env(CUT, cut.to_string())
-                .args(["--ignored", "--exact", "recovery::cross::typescript_after_a_kill"])
-                .stdout(Stdio::null());
-            child.env("SKILLS_TEST_SCENARIO", scenario);
-            let status = child.status().unwrap();
-            if status.success() {
-                assert!(cut >= if conflict { 5 } else { 30 });
-                break;
-            }
-            assert_eq!(status.signal(), Some(9), "at {cut}");
-            let expected = fs::read(path.join(MARKDOWN))
-                .or_else(|_| fs::read(path.join(CLAIM)))
-                .unwrap();
-            if conflict {
-                assert_eq!(expected, THEIRS);
-            } else {
-                assert!(expected == BEFORE || expected == AFTER);
-            }
-            assert!(
-                bun(&home, READ)
-                    .env("EXPECTED", std::str::from_utf8(&expected).unwrap())
-                    .status()
-                    .unwrap()
-                    .success(),
-                "at {cut}"
-            );
-            let directory = Directory::at(path.to_str().unwrap()).unwrap();
-            let clock = Clock::from_environment().unwrap();
-            lock::alone(&directory, LOCK, &clock, || {
-                assert_eq!(recover(&directory, &Directory::sync)?, Recovery::Ready);
-                Ok::<_, SkillsError>(())
-            })
-            .unwrap();
-            assert_eq!(fs::read(path.join(MARKDOWN)).unwrap(), expected);
-            assert_eq!(fs::read_dir(path).unwrap().count(), 1);
-        }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = |reader: &str, cut: usize| root.join(reader).join(cut.to_string());
+    let is_killed = |reader: &str, cut: usize| {
+        let skill = home(reader, cut).join("skills/one");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join(MARKDOWN), BEFORE).unwrap();
+        let mut child = Command::new(env::current_exe().unwrap());
+        child
+            .current_dir(skill)
+            .env("HOME", &root)
+            .env(CUT, cut.to_string())
+            .args([
+                "--ignored",
+                "--exact",
+                "recovery::cross::both_applications_read_the_same_after_a_kill",
+            ])
+            .stdout(Stdio::null());
+        let status = child.status().unwrap();
+        assert!(status.success() || status.signal() == Some(9), "at {cut}");
+        !status.success()
+    };
+    let cuts = (0..)
+        .take_while(|cut| is_killed("rust", *cut) && is_killed("typescript", *cut))
+        .count();
+    assert!(cuts > 30, "{cuts}");
+    assert!(
+        bun(&root, READ)
+            .env("CUTS", cuts.to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let answers = fs::read_to_string(root.join("answers.json")).unwrap();
+    let answers: Vec<(String, Vec<String>)> = serde_json::from_str(&answers).unwrap();
+    assert_eq!(answers.len(), cuts);
+    for (cut, answer) in answers.into_iter().enumerate() {
+        let left = |reader: &str| disturbed::shown(&home(reader, cut).join("skills/one"), &[]).1;
+        assert_eq!(read(&home("rust", cut)), answer, "at {cut}");
+        assert_eq!(left("rust"), left("typescript"), "at {cut}");
     }
 }
 
@@ -184,11 +169,17 @@ const input = {
   baseSha256: new Bun.CryptoHasher('sha256').update(first ? 'before' : 'rust').digest('hex'),
   content: first ? 'typescript' : 'rust and typescript',
 };
-if (!first) console.log('waiting');
+const now = Date.now;
+let looks = 0;
+Date.now = () => {
+  looks += 1; // A look at a lock that somebody holds asks for the time.
+  if (!first && looks === 20) console.log('waiting');
+  return now();
+};
 const result = await writeSkillMarkdownWithHooks(input, {afterClaim: async () => {
   if (!first) return;
   console.log('holding');
-  for (let i = 0; i < 500 && !existsSync(home + '/release'); i++) await Bun.sleep(10);
+  for (let i = 0; i < 6000 && !existsSync(home + '/release'); i++) await Bun.sleep(10);
 }});
 if (!result.ok) throw Error(JSON.stringify(result));
 "#;
@@ -232,12 +223,10 @@ fn each_writer_waits_for_the_other() {
     assert_eq!(fs::read(path.join(MARKDOWN)).unwrap(), b"both");
 
     let clock = Clock::from_environment().unwrap();
-    let mut child = lock::alone_to_look(&directory, LOCK, &clock, |held| {
-        held.sync()?;
+    let mut child = lock::alone(&directory, LOCK, &clock, || {
         let mut child = start(&home, false);
-        std::thread::sleep(Duration::from_millis(150));
         assert!(child.try_wait().unwrap().is_none());
-        assert_eq!(edit(&directory, held.owner, &Digest::of(b"both"), b"rust")?, None);
+        assert_eq!(edit(&directory, &Digest::of(b"both"), b"rust")?, None);
         Ok::<_, SkillsError>(child)
     })
     .unwrap();

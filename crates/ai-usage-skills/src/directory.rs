@@ -42,8 +42,7 @@ impl Directory {
     /// The directory at a path that has no link in it. One that a link leads to by now is refused.
     pub(crate) fn at(canonical: &str) -> io::Result<Self> {
         let flags = REACHING | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        #[cfg(test)]
-        moment::at_call("open", canonical)?;
+        before_call("open", &[canonical])?;
         let handle = rustix::fs::open(canonical, flags, Mode::empty())?;
         let opened = Identity::of(&rustix::fs::fstat(&handle)?);
         // A link above it may have led elsewhere when it was opened. It is not the same directory then, or there still is
@@ -127,8 +126,7 @@ impl Directory {
         }) {
             return Err(io::Error::other(DirectoryChanged));
         }
-        #[cfg(test)]
-        moment::at_call("chmod", name)?;
+        before_call("chmod", &[name])?;
         Ok(rustix::fs::chmodat(
             &self.handle,
             name,
@@ -187,8 +185,7 @@ impl Directory {
             rustix::fs::renameat(&self.handle, from, &self.handle, to)?;
         } else {
             let rename = || {
-                #[cfg(test)]
-                moment::at_call("rename", from)?;
+                before_call("rename", &[from, to])?;
                 rustix::fs::renameat_with(&self.handle, from, &self.handle, to, RenameFlags::NOREPLACE)
             };
             match rename() {
@@ -203,21 +200,23 @@ impl Directory {
                 Err(error) => return Err(error.into()),
             }
         }
-        #[cfg(test)]
-        moment::at_call("renamed", to)?;
         Ok(true)
     }
 
+    /// Gives a file another name, whatever had it before.
+    pub(crate) fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        before_change()?;
+        before_call("rename", &[from, to])?;
+        Ok(rustix::fs::renameat(&self.handle, from, &self.handle, to)?)
+    }
+
     pub(crate) fn read(&self, name: &str, most: usize) -> Contents {
-        #[cfg(test)]
-        if let Err(error) = moment::at_call("read", name) {
-            return files::read_opened(Err(error), most);
-        }
-        files::read_opened(rustix::fs::openat(&self.handle, name, READING, Mode::empty()), most)
+        files::read_opened(self.opened(name), name, most)
     }
 
     /// What a name stands for, itself and not what it leads to.
     pub(crate) fn entry(&self, name: &str) -> io::Result<Option<Stat>> {
+        before_call("lstat", &[name])?;
         match rustix::fs::statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Ok(Some(stat)),
             Err(Errno::NOENT) => Ok(None),
@@ -225,45 +224,34 @@ impl Directory {
         }
     }
 
+    /// The file that a name stands for. That there is none is an error here.
+    pub(crate) fn identity_of(&self, name: &str) -> io::Result<Identity> {
+        Ok(Identity::of(&self.entry(name)?.ok_or(Errno::NOENT)?))
+    }
+
+    fn opened(&self, name: &str) -> Result<OwnedFd, Errno> {
+        before_call("open", &[name])?;
+        rustix::fs::openat(&self.handle, name, READING, Mode::empty())
+    }
+
     pub(crate) fn open(&self, name: &str) -> io::Result<File> {
-        Ok(rustix::fs::openat(&self.handle, name, READING, Mode::empty())?.into())
+        Ok(self.opened(name)?.into())
     }
 
-    pub(crate) fn entries(&self) -> io::Result<rustix::fs::Dir> {
-        #[cfg(test)]
-        moment::at_call("list", &self.path)?;
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let readable = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
-        Ok(rustix::fs::Dir::new(readable)?)
-    }
-
-    /// Only for a fixed-size correction to a journal we just published.
-    pub(crate) fn writable(&self, name: &str) -> io::Result<File> {
-        let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        Ok(rustix::fs::openat(&self.handle, name, flags, Mode::empty())?.into())
-    }
-
-    /// Makes a file that nobody else can read, where there is nothing.
-    pub(crate) fn create(&self, name: &str) -> io::Result<File> {
+    /// Makes a file, where there is nothing.
+    pub(crate) fn create(&self, name: &str, mode: Mode) -> io::Result<File> {
         before_change()?;
+        before_call("create", &[name])?;
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        Ok(rustix::fs::openat(&self.handle, name, flags, Mode::RUSR | Mode::WUSR)?.into())
+        Ok(rustix::fs::openat(&self.handle, name, flags, mode)?.into())
     }
 
     /// Gives a file a second name, where there is nothing. The answer is `false` when something is there.
-    pub(crate) fn link_if(&self, name: &str, second: &str, check: impl FnOnce() -> bool) -> io::Result<bool> {
+    pub(crate) fn link(&self, name: &str, second: &str) -> io::Result<bool> {
         before_change()?;
-        if !check() {
-            return Ok(false);
-        }
-        #[cfg(test)]
-        moment::at_call("link", name)?;
+        before_call("link", &[name, second])?;
         match rustix::fs::linkat(&self.handle, name, &self.handle, second, AtFlags::empty()) {
-            Ok(()) => {
-                #[cfg(test)]
-                moment::at_call("linked", second)?;
-                Ok(true)
-            }
+            Ok(()) => Ok(true),
             Err(Errno::EXIST) => Ok(false),
             Err(error) => Err(error.into()),
         }
@@ -283,6 +271,7 @@ impl Directory {
         if !is_right()? {
             return Ok(false);
         }
+        before_call("unlink", &[name])?;
         match rustix::fs::unlinkat(&self.handle, name, AtFlags::empty()) {
             Ok(()) => Ok(true),
             Err(Errno::NOENT) => Ok(false),
@@ -293,11 +282,36 @@ impl Directory {
     /// The names that it has now stay after a power loss.
     pub(crate) fn sync(&self) -> io::Result<()> {
         before_change()?;
+        before_call("open", &["."])?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let readable = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
+        before_call("sync", &["."])?;
+        #[cfg(test)]
+        if moment::is_quick() {
+            return Ok(());
+        }
         Ok(rustix::fs::fsync(readable)?)
     }
 }
+
+/// What a file holds now stays after a power loss.
+pub(crate) fn sync_file(file: &File, name: &str) -> io::Result<()> {
+    before_change()?;
+    before_call("sync", &[name])?;
+    #[cfg(test)]
+    if moment::is_quick() {
+        return Ok(());
+    }
+    file.sync_all()
+}
+
+/// Which call comes now, and on which names. A test may do something first, or have it fail.
+#[cfg(not(test))]
+pub(crate) const fn before_call(_call: &str, _names: &[&str]) -> Result<(), Errno> {
+    Ok(())
+}
+#[cfg(test)]
+pub(crate) use moment::at_call as before_call;
 
 pub(crate) fn before_change() -> io::Result<()> {
     #[cfg(test)]
@@ -309,29 +323,55 @@ pub(crate) fn before_change() -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod moment {
     use std::cell::{Cell, RefCell};
-    use std::io;
+    use std::fs::File;
+    use std::io::{self, Write as _};
     use std::rc::Rc;
 
     use rustix::io::Errno;
 
-    type Call = Box<dyn FnMut(&str, &str) -> Result<(), Errno>>;
+    type Call = Box<dyn FnMut(&str, &[&str]) -> Result<(), Errno>>;
     thread_local! {
         static CALL: RefCell<Option<Call>> = const { RefCell::new(None) };
     }
 
     /// Intervene after the last check, at the system call itself.
-    pub(crate) fn at_call(call: &str, name: &str) -> Result<(), Errno> {
-        CALL.with_borrow_mut(|hook| hook.as_mut().map_or(Ok(()), |hook| hook(call, name)))
+    pub(crate) fn at_call(call: &str, names: &[&str]) -> Result<(), Errno> {
+        CALL.with_borrow_mut(|hook| hook.as_mut().map_or(Ok(()), |hook| hook(call, names)))
+    }
+
+    /// A disk that is full still takes the first half of a text.
+    pub(crate) fn at_write(file: &mut File, name: &str, text: &[u8]) -> io::Result<()> {
+        let called = at_call("write", &[name]);
+        if called == Err(Errno::NOSPC) {
+            file.write_all(&text[..text.len() / 2])?;
+        }
+        Ok(called?)
     }
 
     pub(crate) fn intercept<T>(
-        hook: impl FnMut(&str, &str) -> Result<(), Errno> + 'static,
+        hook: impl FnMut(&str, &[&str]) -> Result<(), Errno> + 'static,
         work: impl FnOnce() -> T,
     ) -> T {
         CALL.set(Some(Box::new(hook)));
         let result = work();
         CALL.set(None);
         result
+    }
+
+    thread_local! {
+        static IS_QUICK: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Runs `work` without waiting for the disk, for a test that does it thousands of times.
+    pub(crate) fn quickly<T>(work: impl FnOnce() -> T) -> T {
+        IS_QUICK.set(true);
+        let result = work();
+        IS_QUICK.set(false);
+        result
+    }
+
+    pub(crate) fn is_quick() -> bool {
+        IS_QUICK.get()
     }
 
     type Act = Box<dyn FnMut(usize) -> io::Result<()>>;
@@ -429,8 +469,8 @@ mod tests {
         let directory = Directory::at(text(&place)).unwrap();
         fs::rename(&place, &moved).unwrap();
         symlink(&elsewhere, &place).unwrap();
-        assert!(directory.link_if("a", "b", || true).unwrap());
-        assert!(!directory.link_if("a", "b", || true).unwrap());
+        assert!(directory.link("a", "b").unwrap());
+        assert!(!directory.link("a", "b").unwrap());
         let identity = Identity::of(&directory.entry("a").unwrap().unwrap());
         assert!(directory.remove("a", identity).unwrap());
         directory.sync().unwrap();
@@ -470,7 +510,7 @@ mod tests {
             Directory::at(text(&root)).unwrap()
         };
         assert!(matches!(directory.read("a", 9), Contents::Whole { bytes, .. } if bytes == b"text"));
-        assert!(directory.link_if("a", "b", || true).unwrap());
+        assert!(directory.link("a", "b").unwrap());
         assert!(directory.sync().is_err());
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -481,14 +521,17 @@ mod tests {
         let root = root.path().canonicalize().unwrap();
         let directory = Directory::at(text(&root)).unwrap();
         // Kept, so that its number is not given to the next one.
-        let first = directory.create("a").unwrap();
+        let first = directory.create("a", Mode::RUSR).unwrap();
         let identity = Identity::of(&rustix::fs::fstat(&first).unwrap());
         fs::remove_file(root.join("a")).unwrap();
         assert!(!directory.remove("a", identity).unwrap());
         fs::write(root.join("a"), "").unwrap();
         assert!(!directory.remove("a", identity).unwrap());
         assert!(root.join("a").exists());
-        assert_eq!(directory.create("a").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            directory.create("a", Mode::RUSR).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
     }
 
     #[test]

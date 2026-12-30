@@ -1,5 +1,7 @@
 //! Where the Skills of a person are, and the places they are linked into, as the configuration says it.
 
+use std::io;
+
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
@@ -113,8 +115,16 @@ impl Settings {
         self.known.source_repo_path.as_deref()
     }
 
-    pub(crate) fn project_paths(&self) -> &[String] {
-        &self.known.project_paths
+    /// The projects that the settings name and those that are `known` otherwise, each once and by its path from the root.
+    pub fn projects(&self, known: &[String]) -> io::Result<Vec<String>> {
+        let mut projects = Vec::new();
+        for project in self.known.project_paths.iter().chain(known) {
+            let project = path::absolute(project)?;
+            if !projects.contains(&project) {
+                projects.push(project);
+            }
+        }
+        Ok(projects)
     }
 
     pub(crate) const fn thresholds(&self) -> &Thresholds {
