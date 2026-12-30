@@ -61,6 +61,19 @@ pub struct Machine {
     pub database: &'static str,
 }
 
+impl Drop for Machine {
+    /// A client that is there when its test fails may write while its home goes away. The home would stay then, and the
+    /// client would wait for the test for ever.
+    fn drop(&mut self) {
+        for _ in 0..100 {
+            if std::fs::remove_dir_all(self.root.path()).is_ok() || !self.root.path().exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 impl Machine {
     /// A machine with an identity, where `client` stands for Codex, whose app server does what `behaviour` says.
     pub fn new(behaviour: &str) -> Self {
