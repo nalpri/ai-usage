@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::request::checkout_path;
-use crate::issues::{Here, Issue, Issues, LOST_TEXT, has_lost_text, moment, printable, record, unknown_members, words};
+use crate::issues::{Here, Issue, Issues, moment, printable, record, unknown_members, words};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_LIST: usize = 16;
@@ -306,10 +306,6 @@ impl Settings {
         let Some(section) = section else {
             return (Self::default(), issues.into_vec());
         };
-        if has_lost_text(section) {
-            issues.add("delegation", LOST_TEXT);
-            return (Self::default(), issues.into_vec());
-        }
         let Some(section) = record(section).filter(|section| has_shape(section)) else {
             issues.add(
                 "delegation",

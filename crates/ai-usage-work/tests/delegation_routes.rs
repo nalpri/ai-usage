@@ -14,7 +14,6 @@ use ai_usage_control::routing::{Executors, ExecutorsOutcome};
 use ai_usage_domain::delegation::{FileCoverage, FrozenBase, RouteBlocker};
 use ai_usage_domain::executor::{AuthState, ExecutorHarness, ExecutorObservation, ObservationOutcome};
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::quota::observation::{QuotaState, ResetCreditStatus};
 use ai_usage_domain::quota::status::{ProviderResetCredit, ProviderStatus, ProviderStatusSource};
 use ai_usage_domain::quota::window::{QuotaWindow, QuotaWindowScope};
@@ -275,44 +274,6 @@ fn a_choice_begins_for_its_own_request_and_in_its_time() {
     );
 }
 
-/// Half of a character reads as U+FFFD. Where that is in a name, nobody knows which account is meant, or forbidden.
-#[test]
-fn settings_with_a_name_that_was_cut_allow_no_account() {
-    let mut question = sound("qualification");
-    assert!(!qualify(&question).admissible_route_ids.is_empty());
-    let route = r#"{"accountScope":"work","context":"professional","harness":"claude-code"}"#;
-    let zone = TimeZone::get("Europe/Paris").unwrap();
-    let here = Here {
-        machine: Some(MACHINE),
-        zone: &zone,
-    };
-    let own = question["declarations"][0].to_string();
-    for half in [r"\ud800", r"\udc00x", r"\ufffd", "\u{fffd}"] {
-        let named = route.replace("work", &format!("work{half}"));
-        for section in [
-            format!(r#"{{"routes":[{named}]}}"#),
-            // The rule alone would be left out, and the account allowed that it forbids.
-            format!(r#"{{"routes":[{route}],"rules":[{{"id":"no{half}","effect":"deny"}}]}}"#),
-            format!(r#"{{"routes":[{route}],"preferences":{{"models{half}":[]}}}}"#),
-        ] {
-            let section = from_str(&section).unwrap();
-            let (settings, issues) = Settings::read(Some(&section), here);
-            assert_eq!(settings, Settings::default(), "{section}");
-            assert_eq!(issues.len(), 1, "{section}");
-        }
-        // With one of two accounts left out the limits would be taken for those of the other.
-        let other = from_str(&own.replace("\"work\"", &format!("\"work{half}\""))).unwrap();
-        let (declarations, issues) = declared(&[question["declarations"][0].clone(), other]);
-        assert_eq!((declarations.len(), issues.len()), (0, 1), "{half}");
-        // Two checkouts may have this name.
-        let one = from_str(&format!(r#"{{"checkoutPath":"/one{half}"}}"#)).unwrap();
-        let (targets, issues) = ReviewTarget::read_all(&[one, json!({ "checkoutPath": "/two" })]);
-        assert_eq!((targets.len(), issues.len()), (1, 1), "{half}");
-    }
-    question["settings"] = json!({});
-    assert!(qualify(&question).admissible_route_ids.is_empty());
-}
-
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
 fn other_documents_come_out_alike() {
@@ -324,6 +285,7 @@ fn read(kind: &str, document: &Value) -> Value {
         "declaration" => declaration(document),
         "decision" => decision(document),
         "evaluation" => evaluation(document),
+        "names" => names(document),
         "output" => output(document),
         "prompt" => prompt(document),
         "qualification" => json!(qualify(document)),
@@ -340,6 +302,23 @@ fn declared(entries: &[Value]) -> (Vec<Declaration>, Vec<Issue>) {
         zone: &zone,
     };
     Declaration::read_all(entries, here)
+}
+
+fn names(document: &Value) -> Value {
+    let zone = TimeZone::get("Europe/Paris").unwrap();
+    let here = Here {
+        machine: Some(MACHINE),
+        zone: &zone,
+    };
+    let (config, issues) = Settings::read(Some(&document["delegation"]), here);
+    let (targets, target_issues) = ReviewTarget::read_all(document["reviewTargets"].as_array().unwrap());
+    let (declarations, declaration_issues) = declared(document["executors"].as_array().unwrap());
+    let declarations: Vec<_> = declarations.iter().map(written).collect();
+    json!({
+        "delegation": { "config": config, "issues": issues },
+        "executors": { "declarations": declarations, "issues": declaration_issues },
+        "reviewTargets": { "issues": target_issues, "targets": targets },
+    })
 }
 
 fn declaration(entry: &Value) -> Value {

@@ -5,7 +5,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::delegation::request::{MAX_CHECKOUT_PATH, checkout_path};
-use crate::issues::{Issue, Issues, LOST_TEXT, has_lost_text, printable, record, unknown_members};
+use crate::delegation::rules::is_below;
+use crate::issues::{Issue, Issues, printable, record, unknown_members};
 
 const MAX_ENTRIES: usize = 32;
 /// In UTF-16 units.
@@ -53,15 +54,11 @@ impl ReviewTarget {
         (kept.into_iter().map(|(_, target)| target).collect(), issues.into_vec())
     }
 
-    /// `Err` has the member that is wrong, and why. A text that lost a character could admit another place than the one that
-    /// was meant, so it admits none.
+    /// `Err` has the member that is wrong, and why.
     fn read(entry: &Value) -> Result<Self, (&'static str, String)> {
         let members = record(entry).ok_or_else(|| ("", "must be an object with a checkoutPath".to_owned()))?;
         if let Some(unknown) = unknown_members(members, &["checkoutPath", "label"]) {
             return Err(("", format!("unknown field(s): {unknown}")));
-        }
-        if has_lost_text(entry) {
-            return Err(("", LOST_TEXT.to_owned()));
         }
         let path = members.get("checkoutPath").and_then(checkout_path).ok_or_else(|| {
             let reason =
@@ -83,8 +80,7 @@ impl ReviewTarget {
 
     /// Whether a checkout is this one, or below it. `path` is written as [`checkout_of`] gives it.
     pub fn admits(&self, path: &str) -> bool {
-        path.strip_prefix(&self.checkout_path)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || self.checkout_path == "/")
+        is_below(path, &self.checkout_path)
     }
 }
 

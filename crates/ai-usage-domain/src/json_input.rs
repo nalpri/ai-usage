@@ -3,7 +3,7 @@
 //! JavaScript programs write the histories, and accept two things that `serde_json` refuses:
 //!
 //! - Half of a surrogate pair, which is what a program leaves when it cuts a text inside a character. It reads as
-//!   U+FFFD. That is also what SQLite holds once the TypeScript application stored such a text.
+//!   U+FFFD, but for [`from_str_apart`]. That is also what SQLite holds once the TypeScript application stored such a text.
 //! - A number out of the range of a double. JavaScript reads an infinity, which its checks for a finite number refuse
 //!   and which it writes back as `null`. A [`Value`] cannot hold one, so it holds an object in its place that
 //!   [`infinity_of`] knows. Whoever expects a number, a null, a text or a list refuses it, and whoever does not look
@@ -41,9 +41,22 @@ static OUT_OF_RANGE: LazyLock<String> = LazyLock::new(|| {
 /// Reads one value, and refuses whatever else JavaScript refuses. A member that is repeated has its last value. The error
 /// has a position only if it is one in `text`.
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    with_halves(text, &|_| char::REPLACEMENT_CHARACTER)
+}
+
+/// Like [`from_str`], for texts that decide something when they are the same: no half is taken for another one or for
+/// U+FFFD. Each is a private character that is as long in UTF-16, from U+E000 on in the order of the halves.
+pub fn from_str_apart<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    const TO_PRIVATE: u32 = 0xE000 - 0xD800;
+    with_halves(text, &|half| {
+        char::from_u32(u32::from(half) + TO_PRIVATE).unwrap_or(char::REPLACEMENT_CHARACTER)
+    })
+}
+
+fn with_halves<T: DeserializeOwned>(text: &str, read_as: &dyn Fn(u16) -> char) -> Result<T, serde_json::Error> {
     // Nearly every text is read at once. Only one that was refused is searched for what JavaScript accepts.
     serde_json::from_str(text).or_else(|refused| {
-        let replaced = replaced(text, &|_| "\u{fffd}".to_owned());
+        let replaced = replaced(text, &|half| read_as(half).to_string());
         // A derived type refuses a repeated member, and a value does not.
         match serde_json::from_str::<Value>(replaced.as_deref().unwrap_or(text)) {
             Ok(value) => serde_json::from_value(value),
@@ -495,7 +508,9 @@ mod tests {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use super::{ExactJson, Halves, down_to, from_str, in_order, infinity_of, is_out_of_range, members};
+    use super::{
+        ExactJson, Halves, down_to, from_str, from_str_apart, in_order, infinity_of, is_out_of_range, members,
+    };
 
     #[test]
     fn a_text_that_was_written_with_the_replacement_character_has_no_half() {
@@ -527,6 +542,23 @@ mod tests {
         assert_eq!(
             from_str::<Value>(r#"{"\ud800": ["\udc00", 1.5]}"#).unwrap(),
             json!({ "\u{fffd}": ["\u{fffd}", 1.5] })
+        );
+    }
+
+    #[test]
+    fn every_half_can_be_told_from_the_others() {
+        let halves: Vec<String> = (0xD800..=0xDFFF).map(|half| format!("\"\\u{half:04x}\"")).collect();
+        let mut texts: Vec<String> = from_str_apart(&format!("[{}]", halves.join(","))).unwrap();
+        assert!(texts.iter().all(|text| text.encode_utf16().count() == 1));
+        assert!(texts.is_sorted(), "in the order of JavaScript");
+        texts.dedup();
+        assert_eq!(texts.len(), halves.len());
+        assert!(!texts.contains(&char::REPLACEMENT_CHARACTER.to_string()));
+        // Nothing else reads otherwise.
+        let whole = r#"{"\ufffd": ["\ud83d\ude00 \\ud800", 1.5, 1e400]}"#;
+        assert_eq!(
+            from_str_apart::<Value>(whole).unwrap(),
+            from_str::<Value>(whole).unwrap()
         );
     }
 
