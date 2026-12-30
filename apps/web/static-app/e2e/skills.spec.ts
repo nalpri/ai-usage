@@ -46,6 +46,31 @@ test.beforeEach(async ({ machine }) => {
   await machine.createStore();
 });
 
+/** What the page says of the use of a Skill that no history has. */
+const verdictOf = async (page: Page, skill: string): Promise<Locator> => {
+  await press(page, row(page, skill).getByRole('link', { exact: true, name: skill }));
+  const detail = drawer(page, skill).getByRole('region', { name: 'Skill observations' });
+  const verdict = detail.locator('[data-skill-observations-verdict="never-observed"]');
+  await expect(verdict).toBeVisible();
+  return verdict;
+};
+
+test('a Skill with no producer passes has only a provisional verdict', async ({ machine, page }) => {
+  await nameLibrary(page, await makeSkillLibrary(machine.home, PURPOSES));
+  const verdict = await verdictOf(page, NOTES);
+  await expect(verdict).toHaveAttribute('data-verdict-provisional', 'true');
+  await expect(verdict).toContainText('invocation history is incomplete');
+});
+
+// While it asks again the page doubts every verdict by itself, so only the server can take the doubt away.
+test('a Skill that every producer looked for in vain has a firm verdict', async ({ machine, page }) => {
+  await machine.passProducers();
+  await nameLibrary(page, await makeSkillLibrary(machine.home, PURPOSES));
+  const verdict = await verdictOf(page, NOTES);
+  await expect(verdict).toHaveAttribute('data-verdict-provisional', 'false');
+  await expect(verdict).not.toContainText('invocation history is incomplete');
+});
+
 test('the Skills of a library are linked, and one is switched off and on again', async ({ machine, page }) => {
   const library = await makeSkillLibrary(machine.home, PURPOSES);
   const linkOf = (skill: string): Readonly<Record<string, string>> => ({

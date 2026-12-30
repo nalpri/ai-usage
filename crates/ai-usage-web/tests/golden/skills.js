@@ -185,6 +185,7 @@ const configure = (skills) => ask('saveConfig', skills);
 const ofProject = (projectPath, skillName, runtimeDirId = 'claude-project') =>
   ask('projectMarkdown', { projectPath, runtimeDirId, skillName });
 const SHOW = ask('snapshot');
+const OBSERVATIONS = ask('observations');
 const EVERY_LOOK = [
   'snapshot',
   'refreshSnapshot',
@@ -358,6 +359,23 @@ const LOOKS_AT_PROJECTS = [
   ofProject(SHOP, 'of-the-project'),
   ofProject('<root>/project', 'of-the-settings', 'agents-project'),
 ];
+
+const INSTALLED = {
+  sourceRepoPath: LIBRARY,
+  projectPaths: ['<root>/project'],
+  targets: { claude: TARGETS.claude, agents: { ...TARGETS.agents, enabled: false } },
+};
+const OBSERVED = [
+  ...configured(INSTALLED),
+  ...A_LIBRARY,
+  ...PROJECTS,
+  link(`${CLAUDE}/write-notes`, '<root>/library/skills/write-notes'),
+  link(`${CLAUDE}/plan-work`, '<root>/library/skills/plan-work'),
+  // Everywhere and never used, but first of all wrong.
+  link(`${CLAUDE}/misnamed`, '<root>/library/skills/misnamed'),
+  file(`${CLAUDE}/installed/SKILL.md`, markdown('installed', 'be installed')),
+];
+const BROKEN = configured({ sourceRepoPath: 7 });
 
 const COURSES = {
   'a library with all that there can be': {
@@ -582,6 +600,50 @@ const COURSES = {
       (store) => [`projects of a store ${store}`, { store, steps: LOOKS_AT_PROJECTS }],
     ),
   ),
+  'observations of this machine': {
+    store: 'observed',
+    entries: OBSERVED,
+    steps: [
+      OBSERVATIONS,
+      change(json(SETTINGS, { skills: INSTALLED, sourcePolicies: { 'codex.sessions': { enabled: false } } })),
+      OBSERVATIONS,
+      change(json(SETTINGS, { skills: INSTALLED, sourcePolicies: { 'cursor.sessions': { enabled: false } } })),
+      OBSERVATIONS,
+      change(json(SETTINGS, '{')),
+      OBSERVATIONS,
+    ],
+  },
+  // An edit that was interrupted is finished by whoever reads the library next.
+  'observations after an edit': {
+    store: 'observed',
+    entries: [
+      ...configured(INSTALLED),
+      ...edited('announced', 'prepared', { isThere: true }),
+      ...edited('taken', 'claimed', { isTaken: true, isWritten: true }),
+    ],
+    steps: [OBSERVATIONS],
+  },
+  'observations without a store': { steps: [OBSERVATIONS, SHOW] },
+  'a broken inventory': { store: 'sessions', entries: BROKEN, steps: [OBSERVATIONS] },
+  'a broken inventory and no store': { entries: BROKEN, steps: [OBSERVATIONS] },
+  ...Object.fromEntries(
+    [
+      'empty file',
+      'busy',
+      'damaged',
+      'old',
+      'of a later version',
+      'no machine',
+      'no table',
+      'without a revision',
+      'expired before the read',
+      'with a Session that is none',
+      'absent producer',
+      'stale',
+      'incomplete',
+      'short read',
+    ].map((store) => [`observations: ${store}`, { store, steps: [OBSERVATIONS] }]),
+  ),
   'projects without a store': { steps: LOOKS_AT_PROJECTS },
 };
 const FEW_PROJECTS = [
@@ -612,9 +674,35 @@ const MEANWHILE = {
 
 const FOR_EVER = Date.parse('2100-01-01T00:00:00.000Z');
 /** What a store is changed into after its publication. */
+const FRESH = `INSERT INTO skill_observation_collection_state VALUES
+ ('machine-a','claude',0,0,0,0,'2026-07-15T11:56:00.000Z'),
+ ('machine-a','codex',0,0,0,0,'2026-07-15T12:00:00.000Z'),
+ ('machine-a','opencode',0,0,0,0,'2026-07-15T12:00:00.000Z');`;
+const HISTORY = `INSERT INTO skill_observations VALUES
+ (1,'claude','write-notes','declared','machine-a','s','1','2026-07-15',NULL,NULL,1,1,'first','last'),
+ (2,'codex','plan-work','exposed','machine-a','s','2','2026-07-15',NULL,NULL,NULL,NULL,'first','last'),
+ (3,'codex','plan-work','declared','machine-b','s','3','2026-07-15',NULL,NULL,NULL,NULL,'first','last'),
+ (4,'opencode','installed','inferred','machine-a','s','4','2026-07-15',NULL,'<root>/project/a',NULL,NULL,'first','last'),
+ (5,'codex','plugin:read','inferred','machine-a','s','5','2026-07-15',NULL,'<root>/projects/zeta/a',NULL,NULL,'first','last'),
+ (6,'codex','external','exposed','machine-a','s','6','2026-07-15',NULL,'<root>/project-other',NULL,NULL,'first','last'),
+ (7,'codex','in-project','declared','machine-a','s','7','2026-07-15',NULL,'<root>/project',NULL,NULL,'first','last');`;
+
 const STORES = {
   sessions: null,
+  observed: FRESH + HISTORY,
+  old: 'PRAGMA user_version = 4',
+  'no machine': 'DELETE FROM usage_local_machine',
+  'no table': 'DROP TABLE skill_observations',
+  'absent producer': `${FRESH} DELETE FROM skill_observation_collection_state WHERE harness_key='opencode'`,
+  stale: `${FRESH} UPDATE skill_observation_collection_state SET collected_at='2026-07-15T11:55:59.999Z' WHERE harness_key='claude'`,
+  incomplete: `${FRESH} UPDATE skill_observation_collection_state SET invocation_rejected=1 WHERE harness_key='codex'`,
+  'short read': `${FRESH} WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<20001)
+    INSERT INTO skill_observations SELECT i,'codex','one','declared','machine-a','s',i,'2026-07-15',NULL,NULL,NULL,NULL,'first','last' FROM n`,
+  busy: 'PRAGMA journal_mode=DELETE',
+
   'without a revision': 'DELETE FROM served_report_revisions',
+  'expired before the read':
+    'UPDATE served_report_revisions SET published_at=published_at-1000,expires_at=published_at-1',
   expired: 'UPDATE served_report_revisions SET expires_at = published_at + 1',
   'with a Session that is none':
     "UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.calls', 'three') WHERE ordinal = 1",
@@ -712,13 +800,22 @@ const done = async (place, step) => {
     return step;
   }
   const body = expanded(step.body.replaceAll('<root>', place));
+  const host = Date;
+  if (step.ask === 'observations') {
+    globalThis.Date = new Proxy(host, {
+      construct: (date, inputs, newTarget) =>
+        Reflect.construct(date, inputs.length === 0 ? [CLOCK] : inputs, newTarget),
+    });
+  }
   const { answer, ...told } = await answered(step.ask, body);
+  globalThis.Date = host;
   const text = JSON.stringify(await withoutIdentity(answer)).replaceAll(place, '<root>');
   return { ...step, body: shortened(step.body), ...told, answer: JSON.parse(shortened(text)) };
 };
 
 /** Does this with a directory that has these files, and that the application takes for its own until then. */
 const inDirectory = async ({ entries, store }, databases, work) => {
+  let another;
   const place = await realpath(await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-')));
   try {
     await make(place, entries);
@@ -726,8 +823,14 @@ const inDirectory = async ({ entries, store }, databases, work) => {
     process.env.AI_USAGE_ROOT_DIR = path.join(place, 'installation');
     process.env.AI_USAGE_DATABASE_PATH =
       store === null ? path.join(place, 'no-store.sqlite') : await databases(store, place);
+    if (store === 'busy') {
+      // Another program is in the middle of a change.
+      another = new Database(process.env.AI_USAGE_DATABASE_PATH);
+      another.run('BEGIN EXCLUSIVE');
+    }
     return await work(place);
   } finally {
+    another?.close(true);
     await uproot(place);
   }
 };
@@ -804,9 +907,11 @@ try {
   const databaseOf = async (name, place) => {
     const to = path.join(stores, String(Bun.nanoseconds()), 'usage-store.sqlite');
     await damaged({ from: published, row: 0, statement: withRoot(place), to });
-    if (STORES[name] !== null) {
+    if (name === 'damaged' || name === 'empty file') {
+      await Bun.write(to, name === 'damaged' ? 'Not SQLite' : '');
+    } else if (STORES[name] !== null) {
       const copy = new Database(to);
-      copy.run(STORES[name]);
+      copy.exec(STORES[name].replaceAll('<root>', place));
       copy.close(true);
     }
     return to;
@@ -854,7 +959,7 @@ try {
   );
   await Bun.write(
     path.join(import.meta.dir, 'skills.json'),
-    `{\n"long": ${JSON.stringify(LONG)},\n"stores": ${JSON.stringify(STORES)},\n"bounds": ${lines(bounds)},\n"meanwhile": ${meanwhile},\n"rows": ${lines(rows)},\n"courses": [\n${written.join(',\n')}\n]\n}\n`,
+    `{\n"clock": ${CLOCK},\n"long": ${JSON.stringify(LONG)},\n"stores": ${JSON.stringify(STORES)},\n"bounds": ${lines(bounds)},\n"meanwhile": ${meanwhile},\n"rows": ${lines(rows)},\n"courses": [\n${written.join(',\n')}\n]\n}\n`,
   );
   console.log(`${courses.length} courses, ${courses.flatMap(({ steps }) => steps).length} steps`);
 } finally {

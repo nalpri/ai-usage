@@ -147,6 +147,14 @@ impl Run {
         lines[lines.len().saturating_sub(20)..].join("\n")
     }
 
+    /// What a server says of the events that its log had no room for. The comparison misses each of them.
+    fn losses(&self, home: &str) -> Vec<String> {
+        let file = self.root.path().join("homes").join(home).join("errors");
+        let written = fs::read_to_string(file).unwrap();
+        let of_log = written.lines().filter(|line| line.starts_with("[wide-event:file]"));
+        of_log.map(str::to_owned).collect()
+    }
+
     fn script(&self, name: &str, home: &str) -> Command {
         let mut command = self.command(&self.bun, home);
         command
@@ -175,8 +183,13 @@ impl Run {
         let mut reference = self.script("reference.js", typescript);
         let mut candidate = self.command(Path::new(env!("CARGO_BIN_EXE_ai-usage-web")), rust);
         candidate.env("PORT", free_port().to_string());
+        let settings = store.file.with_file_name("config.json");
         let [reference, candidate] = [(&mut reference, typescript), (&mut candidate, rust)].map(|(server, home)| {
             server.env("AI_USAGE_DATABASE_PATH", &store.file);
+            if settings.exists() {
+                let directory = self.root.path().join("homes").join(home).join(".config/ai-usage");
+                fs::copy(&settings, directory.join("config.json")).unwrap();
+            }
             Server::start(server).unwrap_or_else(|| panic!("{home} does not listen: {}", self.errors(home)))
         });
         let output = self
@@ -196,7 +209,11 @@ impl Run {
             self.errors(typescript),
             self.errors(rust)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        let mut report: Report = serde_json::from_slice(&output.stdout).unwrap();
+        if report.different > 0 {
+            report.told.extend(self.losses(rust));
+        }
+        report
     }
 }
 
@@ -346,6 +363,9 @@ fn it_answers_as_the_typescript_application_does() {
         run.count,
         told.join("\n\n")
     );
+    for status in [200, 400, 503] {
+        assert!(answers.contains_key(format!("skills.observations {status}").as_str()));
+    }
     let unseen: Vec<_> = known.iter().filter(|(_, seen)| **seen == 0).collect();
     assert!(
         unseen.is_empty(),

@@ -5,6 +5,9 @@ use ai_usage_contract::answer::to_json;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
 use ai_usage_contract::skills as contract;
+use ai_usage_contract::text::Instant;
+use ai_usage_domain::skill_observation::summary::Tally;
+use ai_usage_reports::skills::{self, Residence};
 use ai_usage_skills::diagnostic::Diagnostic;
 use ai_usage_skills::library::{
     MarkdownDocument, MarkdownWrite, ProjectMarkdownDocument, Reconciliation, Snapshot, Summary,
@@ -323,5 +326,62 @@ fn project_skill(found: ProjectSkill) -> Option<contract::ProjectSkill> {
         skill_md_path: found.skill_md_path,
         token_count: maybe(found.token_count, token_count)?,
         validation_status: found.validation_status.into(),
+    })
+}
+
+pub(super) fn observations(report: skills::Response) -> Option<contract::SkillObservations> {
+    let evidence = report.evidence;
+    let incomplete = evidence.harness_incompleteness;
+    Some(contract::SkillObservations {
+        harness_incompleteness: contract::SkillHarnessIncompleteness {
+            exposure: incomplete.exposure,
+            exposure_unattributed: incomplete.exposure_unattributed,
+            invocation: incomplete.invocation,
+            invocation_unattributed: incomplete.invocation_unattributed,
+        },
+        harnesses: report
+            .harnesses
+            .into_iter()
+            .map(|harness| contract::SkillObservationHarness {
+                harness_key: harness.harness_key,
+                label: harness.label,
+                observability: harness.observability.into(),
+            })
+            .collect(),
+        invocation_lower_bound: evidence.invocation_lower_bound,
+        lower_bound: evidence.lower_bound,
+        producer_completeness_missing: evidence.producer_completeness_missing,
+        producer_proof_valid_until: maybe(report.producer_proof_valid_until, |at| Instant::parse(&at.to_string()))?,
+        skills: all(report.skills, observed)?,
+        skipped: count(evidence.skipped)?,
+    })
+}
+
+fn observed(skill: skills::ObservedSkill) -> Option<contract::ObservedSkill> {
+    let tally = |row: Tally| {
+        Some(contract::SkillObservationTally {
+            count: count(row.count)?,
+            harness_key: row.harness_key,
+            harness_label: row.harness_label,
+            last_observed_at: Instant::parse(&row.last_observed_at)?,
+            tier: row.tier.into(),
+        })
+    };
+    Some(contract::ObservedSkill {
+        deletion_candidate: skill.deletion_candidate,
+        last_observed_at: maybe(skill.last_observed_at.as_deref(), Instant::parse)?,
+        managed: skill.managed,
+        projected_everywhere: skill.projected_everywhere,
+        resolved_paths: skill.resolved_paths,
+        resolved_paths_truncated: skill.resolved_paths_truncated,
+        skill_name: skill.skill_name,
+        tallies: all(skill.tallies, tally)?,
+        unmanaged_residence: skill.unmanaged_residence.map(|place| match place {
+            Residence::RuntimeInstalled => contract::SkillResidence::RuntimeInstalled,
+            Residence::ProjectOwned => contract::SkillResidence::ProjectOwned,
+            Residence::External => contract::SkillResidence::External,
+        }),
+        verdict: skill.verdict.into(),
+        verdict_provisional: skill.verdict_provisional,
     })
 }

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { DAMAGES, damaged, makeSessions, publish, TITLES } from '../golden/sessions.js';
 import { quotaReadings } from './quota.js';
 import { randomOf } from './random.js';
+import { observeSkills, plantSkills } from './skills.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
@@ -99,8 +100,16 @@ const published = async (name, sessions, change = {}) =>
   await publish({ dbPath: fileOf(name), sessions, ...CURRENT, ...change });
 
 const varied = makeSessions({ count: 400, seed: seed + 20_261_224 });
+/** The history of the Skills in a store, and beside it a library with the settings that both servers get. */
+const withSkills = async (name, number) => {
+  const isSound = number === 0;
+  observeSkills(fileOf(name), randomOf(seed, 91 + number), { isSound });
+  await plantSkills(path.dirname(fileOf(name)), randomOf(seed, 191 + number), { isSound });
+};
+
 await published('varied', varied);
-// The stores that are made of this one have them too.
+await withSkills('varied', 0);
+// The stores that are made of this one have the history too.
 for (const item of quotaReadings({ now: NOW, random: randomOf(seed, -1) })) {
   await runPromise(
     importProviderQuotaBatch({
@@ -122,9 +131,11 @@ await published(
     return { ...session, date, endDate: new Date(date.getTime() + 60_000) };
   }),
 );
+await withSkills('clocks', 1);
 add('clocks', 'whole');
 
 await published('empty', []);
+await withSkills('empty', 2);
 add('empty', 'whole');
 
 const few = makeSessions({ count: 60, seed: seed + 7 });
@@ -135,6 +146,7 @@ await published('expired', few.slice(0, 20), {
 });
 await published('expired', few.slice(0, 40), { publishedAt: NOW - HOUR, revision: 'revision-retained' });
 await published('expired', few);
+await withSkills('expired', 3);
 add('expired', 'whole');
 
 // The questions name what was there before the damage.

@@ -87,19 +87,6 @@ test('Quotas follows the provider, the machine and the period of its address', a
   await expect(reading(page, 'Codex · Weekly 48% used')).toBeVisible();
 });
 
-const NOT_ANSWERED = [['/skills', 'This server does not answer skills.observations yet.']] as const;
-
-for (const [address, message] of NOT_ANSWERED) {
-  test(`${address} says in its place what the server does not answer`, async ({ page }) => {
-    const seen = troubles(page);
-    const response = await page.goto(address);
-    expect(response?.status()).toBe(200);
-    await expect(page.getByRole('main').getByText(message).first()).toBeVisible();
-    await expect(quotaRail(page)).toBeVisible();
-    expect(seen).toEqual([]);
-  });
-}
-
 const LEAD_TO_THE_SKILLS = [
   // Pages of earlier versions.
   '/skills/global',
