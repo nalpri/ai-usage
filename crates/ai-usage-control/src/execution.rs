@@ -154,31 +154,37 @@ impl Client {
         require_ready(status, execution.store_schema_version)?;
         *progress = Progress::Sent;
         // The next event is waited for meanwhile. So a connection that is lost now is made again now, and the engine may be
-        // gone by the time that it would be made after the answer.
-        let mut early = None;
-        let result = {
+        // gone by the time that it would be made after the answer. Nor does the answer cut off one that is being made.
+        let (instance_id, mut early) = {
+            let mut next = pin!(changes.next());
             let mut admission = pin!(self.execute(&execution.command, &execution.command_id));
-            loop {
+            let mut early = None;
+            let result = loop {
                 tokio::select! {
                     biased;
                     result = &mut admission => break result?,
-                    event = changes.next(), if early.is_none() => early = Some(event),
+                    event = &mut next, if early.is_none() => early = Some(event),
                 }
+            };
+            if let Err(error) = result.admission {
+                *progress = Progress::Ended;
+                return Err(CompletionError::command(error.code, error.message));
             }
+            if result.instance_id != first.instance_id {
+                return invalid("The usage engine instance changed during command admission.");
+            }
+            let event = match early {
+                Some(event) => event,
+                None => next.await,
+            };
+            (result.instance_id, Some(event))
         };
-        if let Err(error) = result.admission {
-            *progress = Progress::Ended;
-            return Err(CompletionError::command(error.code, error.message));
-        }
-        if result.instance_id != first.instance_id {
-            return invalid("The usage engine instance changed during command admission.");
-        }
         for _ in 0..=UNRELATED_EVENTS {
             let event = match early.take() {
                 Some(event) => event?,
                 None => changes.next().await?,
             };
-            if event.instance_id != result.instance_id {
+            if event.instance_id != instance_id {
                 return invalid("The usage engine instance changed before command completion.");
             }
             let Payload::CommandCompleted(completion) = event.payload else {

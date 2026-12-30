@@ -215,8 +215,16 @@ pub fn events(events: &[Value]) -> Answer {
 
 /// A stream with these events, which then says nothing more and stays open.
 pub fn open_events(events: &[Value]) -> Answer {
+    open_events_after(Duration::ZERO, events)
+}
+
+/// The same, whose first event comes this much later than the stream.
+pub fn open_events_after(wait: Duration, events: &[Value]) -> Answer {
     let frames: String = events.iter().map(frame).collect();
-    let told = futures_util::stream::iter([Ok::<_, std::io::Error>(frames)]);
+    let told = futures_util::stream::once(async move {
+        tokio::time::sleep(wait).await;
+        Ok::<_, std::io::Error>(frames)
+    });
     let body = Body::from_stream(told.chain(futures_util::stream::pending()));
     respond(200, "text/event-stream", body).into()
 }
