@@ -24,7 +24,7 @@ use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use ai_usage_store_writer::quota::retain_observations;
 use ai_usage_store_writer::skills::retain_exposures;
 use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease};
-use tokio::sync::{OnceCell, oneshot};
+use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -63,6 +63,10 @@ const GIVING_UP: Duration = Duration::from_secs(15);
 /// The same for what runs without the commands. A review or a job takes longer to end than a source, and its end is
 /// written then.
 const LAST_ENDS: Duration = LONGEST_END.saturating_add(Duration::from_secs(5));
+/// How long the jobs go on at most while the reviews end. In the TypeScript engine they go on until the last review is over,
+/// however long that takes. Here the end of a job has to be written in time too.
+const HEAD_START: Duration = Duration::from_secs(3);
+const _: () = assert!(HEAD_START.saturating_add(LONGEST_END).as_millis() < LAST_ENDS.as_millis());
 
 /// What an engine is started with.
 pub(crate) struct Settings {
@@ -502,15 +506,9 @@ impl Runtime {
         let told = ending.clone();
         let reviewing = tokio::spawn(async move {
             told.cancelled().await;
-            // All of them are stopped at the same time. What there is to tell keeps the order of the TypeScript engine.
-            let (telling, told) = oneshot::channel();
-            let reviews = async {
-                let ended = reviews.shut_down().await;
-                drop(telling);
-                ended
-            };
-            let (reviews, jobs) = tokio::join!(reviews, delegations.shut_down(told));
-            reviews.is_ok() && jobs.is_ok()
+            let reviews = async { reviews.shut_down().await.is_ok() };
+            let jobs = async { delegations.shut_down().await.is_ok() };
+            end_in_turn(reviews, jobs).await
         });
         board.is_now(Readiness::Ready);
         Ok(Self {
@@ -552,6 +550,22 @@ impl Runtime {
         let (_, _, _, ended) = tokio::join!(self.scheduling, ordinary, overtaking, self.reviewing);
         ended.unwrap_or(false)
     }
+}
+
+/// Stops the reviews, and then the jobs: one that is done while a review still ends was not stopped. They do not wait for
+/// longer than [`HEAD_START`], and are stopped too when the end of a review cannot be written. Says whether the end of
+/// each one is.
+async fn end_in_turn(reviews: impl Future<Output = bool>, jobs: impl Future<Output = bool>) -> bool {
+    let mut reviews = std::pin::pin!(reviews);
+    let in_time = tokio::time::timeout(HEAD_START, &mut reviews).await;
+    let reviews = async {
+        match in_time {
+            Ok(are_written) => are_written,
+            Err(_) => reviews.await,
+        }
+    };
+    let (reviews, jobs) = tokio::join!(reviews, jobs);
+    reviews && jobs
 }
 
 /// What a step on the disk gave. One that is given up may still go on.
@@ -706,9 +720,35 @@ mod tests {
         assert_eq!((runtime.settle().await, over_by), (over_by, Instant::now()));
     }
 
-    /// Its client ignores that it has to end, and whoever that left behind goes on writing. The end is written after that.
     #[tokio::test(start_paused = true)]
-    async fn a_review_is_waited_for_as_long_as_its_client_may_take_to_end() {
+    async fn the_jobs_are_stopped_once_the_reviews_are_over_or_take_too_long() {
+        let none = Duration::ZERO;
+        for (reviews, jobs_begin) in [
+            (none, none),
+            (HEAD_START / 2, HEAD_START / 2),
+            (LONGEST_END, HEAD_START),
+        ] {
+            for (is_review_written, is_job_written) in [(true, true), (false, true), (true, false)] {
+                let told = Instant::now();
+                let mut stopped = None;
+                let reviews = async {
+                    tokio::time::sleep(reviews).await;
+                    is_review_written
+                };
+                let jobs = async {
+                    stopped = Some(told.elapsed());
+                    is_job_written
+                };
+                assert_eq!(end_in_turn(reviews, jobs).await, is_review_written && is_job_written);
+                assert_eq!(stopped, Some(jobs_begin));
+            }
+        }
+    }
+
+    /// Their clients ignore that they have to end, and whoever those left behind goes on writing. The end is written after
+    /// that, and the one of the job last.
+    #[tokio::test(start_paused = true)]
+    async fn a_review_and_a_job_are_waited_for_as_long_as_their_clients_may_take_to_end() {
         let board = board();
         let commands = Arc::new(Commands::new(Arc::clone(&board), clock(), no_files()));
         let ending = CancellationToken::new();
@@ -722,8 +762,11 @@ mod tests {
             halting: CancellationToken::new(),
             reviewing: tokio::spawn(async move {
                 told.cancelled().await;
-                tokio::time::sleep(LONGEST_END + Duration::from_secs(1)).await;
-                true
+                let slowly = async || {
+                    tokio::time::sleep(LONGEST_END + Duration::from_secs(1)).await;
+                    true
+                };
+                end_in_turn(slowly(), slowly()).await
             }),
             scheduling: done(),
             settled: OnceCell::new(),

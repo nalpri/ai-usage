@@ -262,6 +262,22 @@ async fn the_second_signal_does_not_wait() {
     assert_eq!(next.stop().await.0, Some(0));
 }
 
+/// Nobody insists by closing a terminal. Whoever sends two signals afterwards does.
+#[tokio::test]
+async fn an_engine_whose_terminal_was_closed_can_still_be_ended_at_once() {
+    let machine = Machine::new(STUBBORN);
+    let engine = machine.serve().await;
+    machine.has("home/arrived").await;
+    engine.signal(Signal::HUP);
+    machine.has_no("state/rendezvous.json").await;
+    engine.signal(Signal::TERM);
+    engine.signal(Signal::INT);
+    // Which of them it hears of last is not said.
+    let (code, said) = engine.ended().await;
+    let expected = "Usage engine forced shutdown before cleanup was confirmed.\n";
+    assert!(matches!(code, Some(130 | 143)) && said == expected, "{code:?}: {said}");
+}
+
 #[tokio::test]
 async fn an_engine_that_was_killed_is_replaced() {
     let machine = Machine::new(&answering());

@@ -1,12 +1,12 @@
 //! A job in the hands of its client, from the place that it holds until its end is written.
 //!
 //! The order is the one of the reviews: the client is followed from the moment that it is there, the store learns which
-//! process it is, and only then may its end be written. A client that was started can always be stopped, also one that the
-//! store knows nothing of.
+//! process it is, and only then may its end be written, and told after its start. A client that was started can always be
+//! stopped, also one that the store knows nothing of.
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use ai_usage_control::output::{Job, Output};
 use ai_usage_domain::delegation::FileCoverage;
@@ -25,13 +25,12 @@ use ai_usage_work::delegation::request::Request;
 use ai_usage_work::delegation::result::output_schema;
 use ai_usage_work::delegation::revision::{ExecutedFile, ExecutedScope};
 use serde_json::json;
-use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::conclusion::Conclusion;
 use super::policy::scope_of;
 use super::{Answer, Delegations, change};
-use crate::runs::Followed;
+use crate::runs::{Ending, Followed, one_after_the_other};
 
 /// The files that a job names. Their number is kept beside them.
 const MAX_FILES: usize = 256;
@@ -90,8 +89,8 @@ impl Delegations {
         let (pid, scope, guarantee) = (launch.pid, json!(scope), launch.guarantee.clone());
         let cancelled = CancellationToken::new();
         let followed = self.host.jobs.follow(id, pid, cancelled.clone());
-        let (identified, is_identified) = oneshot::channel();
-        tokio::spawn(Arc::clone(self).follow(followed, launch, cancelled, is_identified));
+        let (beginning, ending) = one_after_the_other();
+        tokio::spawn(Arc::clone(self).follow(followed, launch, cancelled, ending));
 
         let (row, at) = (id.to_owned(), self.host.now().to_string());
         let written = self.host.store.write(move |writer| {
@@ -120,26 +119,20 @@ impl Delegations {
             change(writer, &row, &what_it_is(Field::Absent, None))?;
             Ok(false)
         });
-        let written = written.await;
-        let tell = |state: JobState| {
-            self.host.tell(format_args!(
-                "usage-engine delegation={} job={id} harness={} pid={pid}",
-                state.as_str(),
-                job.route.harness.as_str()
-            ));
+        // The client goes on with its work, whatever becomes of this.
+        let state = if written.await? {
+            JobState::Starting
+        } else {
+            beginning.is_written().await;
+            self.state_of(id).await?.unwrap_or(JobState::Starting)
         };
-        let is_starting = matches!(written, Ok(true));
-        if is_starting {
-            tell(JobState::Starting);
-        }
-        // Its end may be written and told from now on. It goes on with its work, whatever became of this.
-        drop(identified);
-        written?;
-        if is_starting {
-            return Ok(answer(id, JobState::Starting));
-        }
-        let state = self.state_of(id).await?.unwrap_or(JobState::Starting);
-        tell(state);
+        self.host.tell(format_args!(
+            "usage-engine delegation={} job={id} harness={} pid={pid}",
+            state.as_str(),
+            job.route.harness.as_str()
+        ));
+        // What is told of its end comes next.
+        drop(beginning);
         Ok(answer(id, state))
     }
 
@@ -193,45 +186,40 @@ impl Delegations {
         followed: Followed,
         launch: Launch,
         cancelled: CancellationToken,
-        identified: oneshot::Receiver<()>,
+        mut ending: Ending,
     ) {
-        let (stop, ending) = (launch.stop.clone(), self.host.jobs.token());
+        let (stop, engine) = (launch.stop.clone(), self.host.jobs.token());
         let stopping = async {
             stop.terminate(tokio::select! {
                 biased;
                 () = cancelled.cancelled() => Termination::Cancel,
-                () = ending.cancelled() => Termination::Shutdown,
+                () = engine.cancelled() => Termination::Shutdown,
             });
             std::future::pending::<Infallible>().await
         };
-        let ended = tokio::select! {
-            biased;
-            ended = launch.outcome() => ended,
-            never = stopping => match never {},
+        let ended = async {
+            let ended = tokio::select! {
+                biased;
+                ended = launch.outcome() => ended,
+                never = stopping => match never {},
+            };
+            // What ends later than the engine is told to was stopped by it, and what ended before keeps its own end.
+            (ended, self.host.jobs.is_stopping())
         };
-        // What ends later than the engine is told to was stopped by it, and what ended before keeps its own end.
-        let is_stopping = self.host.jobs.is_stopping();
-        drop(identified.await);
+        let (ended, is_stopping) = ending.may_be_written(ended).await;
         let id = followed.id();
-        let lines = match ended {
-            Ok(ended) => self.write_end(id, ended, is_stopping).await,
-            // The engine lost sight of the client by a defect of its own. The row stays as it is.
-            Err(_) => vec![write_failed(id, "panicked")],
-        };
-        if is_stopping {
-            let mut untold = self.untold.lock().unwrap_or_else(PoisonError::into_inner);
-            untold.extend(lines);
+        if let Ok(ended) = ended {
+            self.write_end(id, ended, is_stopping, ending).await;
         } else {
-            for line in lines {
-                self.host.tell(format_args!("{line}"));
-            }
+            // The engine lost sight of the client by a defect of its own. The row stays as it is.
+            ending.may_be_told().await;
+            self.is_not_written(id, "panicked");
         }
         self.remove_directory(id).await;
         drop(followed);
     }
 
-    /// Gives what there is to tell of it.
-    async fn write_end(&self, id: &str, ended: workers::Outcome, is_stopping: bool) -> Vec<String> {
+    async fn write_end(&self, id: &str, ended: workers::Outcome, is_stopping: bool, ending: Ending) {
         let number = |number: Option<String>| number.unwrap_or_else(|| "null".to_owned());
         let exit = number(ended.exit_code.map(|code| code.to_string()));
         let turns = number(ended.num_turns.map(|turns| turns.to_string()));
@@ -257,21 +245,31 @@ impl Delegations {
             let released = release_delegation_job_reservation(writer, &job, &at, evidence, Some(&outcome))?;
             Ok((false, released["applied"] == true, None))
         });
-        match written.await {
+        let written = written.await;
+        ending.may_be_told().await;
+        match written {
             Ok((is_applied, is_late, checked)) => {
-                let checked = checked.map(|recorded| {
-                    let verdict = verdict.as_str();
-                    format!("usage-engine delegation=output-check job={id} verdict={verdict} recorded={recorded}")
-                });
-                let ended = format!(
+                if let Some(recorded) = checked {
+                    self.host.tell(format_args!(
+                        "usage-engine delegation=output-check job={id} verdict={} recorded={recorded}",
+                        verdict.as_str()
+                    ));
+                }
+                self.host.tell(format_args!(
                     "usage-engine delegation={word} job={id} result={} exit={exit} turns={turns} applied={is_applied} \
                      late={is_late}",
                     kind.as_str()
-                );
-                checked.into_iter().chain([ended]).collect()
+                ));
             }
-            Err(error) => vec![write_failed(id, error.reason())],
+            Err(error) => self.is_not_written(id, error.reason()),
         }
+    }
+
+    /// `reason` is a closed word.
+    fn is_not_written(&self, id: &str, reason: &str) {
+        self.host.tell(format_args!(
+            "usage-engine delegation=write-failed job={id} reason={reason}"
+        ));
     }
 
     async fn make_directory(&self, id: &str) -> Result<PathBuf, Refusal> {
@@ -296,11 +294,6 @@ fn answer(id: &str, state: JobState) -> Output {
         }),
         refusal: None,
     }
-}
-
-/// `reason` is a closed word.
-fn write_failed(id: &str, reason: &str) -> String {
-    format!("usage-engine delegation=write-failed job={id} reason={reason}")
 }
 
 /// What the client was shown of the change.

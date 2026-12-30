@@ -1,7 +1,8 @@
 /**
  * Writes `delegation-jobs.json`: what the services of the TypeScript engine answer, tell and store when they qualify
  * requests, start jobs, cancel them, begin again after an engine that died, and end. Run it with
- * `bun make-delegation-jobs.js`.
+ * `bun make-delegation-jobs.js`. It also writes `delegation-digests.json`, with the digests of requests that they cannot
+ * read.
  *
  * Each scene has a machine of its own: a checkout, a store, and the processes of this host. Only the two clients are
  * scripts. A step says what was done, how much time had gone by, and what came of it: the answer, the lines, the columns
@@ -264,6 +265,19 @@ const createStage = async () => {
       gone += time;
     },
     command,
+    /** The digest of a request that cannot be read, from its text. That is part of no step. */
+    digest: async (request) => {
+      const parsed = parseUsageEngineCommand({
+        command: 'qualify-delegation',
+        purpose: 'delegation',
+        request: JSON.parse(request),
+      });
+      const { qualification } = await engines.at(-1).qualify(parsed, { source: null, startedAt: now().toISOString() });
+      if (qualification.refusal?.reason !== 'invalid-request') {
+        throw new Error(`${request} can be read`);
+      }
+      return qualification.request.digest;
+    },
     /** Asks git something that is part of no step. */
     ask: (...args) => git(checkout, args),
     git: async (...args) => await step({ git: args }, () => git(checkout, args).then(() => undefined)),
@@ -909,6 +923,36 @@ const scenes = {
   },
 };
 
+/** None holds a path, so the digest of each one is the same everywhere. */
+const unread = [
+  '{}',
+  '{"b":2,"a":1}',
+  // A member of this name is lost at any depth, whatever it holds.
+  '{"__proto__":{"a":1}}',
+  '{"__proto__":null}',
+  '{"__proto__":7}',
+  '{"__proto__":["a"],"b":1}',
+  '{"a":{"__proto__":{"b":1}}}',
+  '{"a":{"__proto__":null,"b":1}}',
+  '{"a":{"b":{"__proto__":7,"c":1}}}',
+  '{"a":[{"__proto__":{"b":1}},{"__proto__":null},[{"__proto__":7,"b":1}]]}',
+  '{"a":{"__proto__":{"__proto__":{"b":1},"c":1}}}',
+  '{"a":"__proto__","b":["__proto__"],"proto":1,"__proto":2,"constructor":3,"prototype":{"a":1}}',
+  // Names that are indexes come first and in their own order, the others in the one of their UTF-16 units.
+  '{"b":1,"10":2,"9":3,"a":4,"0":5}',
+  '{"01":1,"1":2,"-1":3,"1.5":4,"+1":5,"1e3":6," 1":7}',
+  '{"4294967294":1,"4294967295":2,"4294967296":3,"4294967293":4,"5":5}',
+  '{"\u{ffee}":1,"\u{1f600}":2,"\u{e000}":3,"é":4,"Z":5,"a":6,"":7,"\u{10ffff}":8}',
+  '{"a":{"\u{1f600}":1,"\u{ffee}":2,"10":3,"9":4}}',
+  // Numbers are written again as JavaScript writes them.
+  '{"a":[1e21,1e20,-0,0,0.1,1e-7,1e-6,123456789012345680000]}',
+  '{"a":[1.0,1e3,-1.50,5e-324,1.7976931348623157e308,9007199254740993,0.30000000000000004]}',
+  '{"a":[1e400,-1e400]}',
+  '{"a":[]}',
+  '{"a":[3,1,[2,"b"],{"d":1,"c":[]},null,true,false,""]}',
+  '{"a":"\\u0000\\u001f\\"\\\\\\/\\u007f\\u2028é\u{1f600}"}',
+];
+
 const written = {};
 for (const [name, scene] of Object.entries(scenes)) {
   const stage = await createStage();
@@ -925,6 +969,17 @@ const lines = Object.entries(written).map(([name, steps]) => {
   return `  ${JSON.stringify(name)}: [\n${each.join(',\n')}\n  ]`;
 });
 await Bun.write(path.join(import.meta.dir, 'delegation-jobs.json'), `{\n${lines.join(',\n')}\n}\n`);
+const digesting = await createStage();
+const digests = {};
+try {
+  await digesting.places(settings(digesting));
+  for (const request of unread) {
+    digests[request] = await digesting.digest(request);
+  }
+} finally {
+  await digesting.close();
+}
+await Bun.write(path.join(import.meta.dir, 'delegation-digests.json'), `${JSON.stringify(digests, null, 2)}\n`);
 const count = Object.values(written).reduce((sum, steps) => sum + steps.length, 0);
 const fails = Object.entries(written).flatMap(([name, steps]) =>
   steps.flatMap((step, index) => (step.fails ? [`${name} ${index}`] : [])),

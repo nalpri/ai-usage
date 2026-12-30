@@ -16,6 +16,7 @@ use ai_usage_store::reviews::query_review_target_resolution;
 use ai_usage_store_writer::delegations::{RecordQualification, record_delegation_qualification};
 use ai_usage_work::delegation::qualification::Refusal;
 use ai_usage_work::delegation::request::{Request, SCHEMA_VERSION};
+use ai_usage_work::delegation::settings::without_prototypes;
 use ai_usage_work::routing::candidates::Known;
 use ai_usage_work::routing::recommendation::Recommendation;
 use ai_usage_work::routing::{Target, TargetKind};
@@ -99,7 +100,7 @@ impl Delegations {
             "refusal": { "message": cut(&refusal.message, MAX_TEXT), "reason": refusal.reason.as_str() },
             "request": {
                 "action": said("action"),
-                "digest": sha256_hex(&canonical(raw)),
+                "digest": sha256_hex(&canonical(&without_prototypes(raw))),
                 "taskCategory": said("taskCategory"),
             },
             "routes": [],

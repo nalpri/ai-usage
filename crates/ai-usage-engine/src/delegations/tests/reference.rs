@@ -1,6 +1,7 @@
 //! The steps of `tests/golden/delegation-jobs.json`, as the services of the TypeScript engine have taken them, each scene
 //! on a machine of its own: what is answered, what is told, what is stored, whose private directories are left, and what
-//! the clients are given to do.
+//! the clients are given to do. `delegation-digests.json` has the digests of requests that cannot be read, which no path
+//! makes another one on each machine.
 
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -10,7 +11,6 @@ use ai_usage_domain::executor::{AuthState, ExecutorHarness, ExecutorObservation,
 use ai_usage_domain::json_input::ExactJson;
 use ai_usage_store_writer::executors::record_observations;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
-use tokio::sync::oneshot;
 
 use super::delegated::{Names, TABLES, rows};
 use super::*;
@@ -80,9 +80,7 @@ impl Stage {
         } else if step["recovers"] == true {
             self.engine().recover().await?;
         } else if step["stops"] == true {
-            let (reviews, have_told) = oneshot::channel();
-            drop(reviews);
-            self.engine().shut_down(have_told).await?;
+            self.engine().shut_down().await?;
         } else if let Some(state) = text("awaits") {
             within(&state, async || {
                 let jobs = rows(self.fixture.store.database(), TABLES[0]);
@@ -260,7 +258,7 @@ async fn plays(scene: &str) {
             stage.names.plainly(&answered(&command, output))
         });
         assert_eq!(answer.as_ref(), step.get("answer"), "the answer to {place}");
-        let said = std::mem::take(&mut *stage.fixture.said.lock().unwrap());
+        let said = stage.fixture.said();
         let said: Vec<String> = said.iter().map(|line| stage.names.plain(line)).collect();
         assert_eq!(json!(said), step["said"], "what is told at {place}");
         assert!(!said.iter().any(|line| line.contains("private")), "{place}: {said:?}");
@@ -285,6 +283,26 @@ macro_rules! scenes {
             assert_eq!(scenes, [$($scene),*]);
         }
     };
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_read_has_the_digest_of_the_reference() {
+    let digests = include_str!("../../../tests/golden/delegation-digests.json");
+    let digests: Map<String, Value> = json_input::from_str(digests).unwrap();
+    let stage = Stage::new().await;
+    for (request, expected) in &digests {
+        let command = format!(r#"{{"command":"qualify-delegation","purpose":"delegation","request":{request}}}"#);
+        let command = Command::read(&json_input::from_str(&command).unwrap()).unwrap();
+        let Command::QualifyDelegation { purpose, request: read } = command else {
+            panic!("{command:?}");
+        };
+        let answer = stage.engine().qualify(purpose, &read, None).await;
+        let Ok(Output::DelegationQualification { qualification }) = answer else {
+            panic!("{request}: {answer:?}");
+        };
+        assert_eq!(qualification.document()["request"]["digest"], *expected, "{request}");
+    }
+    assert!(digests.len() > 20);
 }
 
 scenes! {

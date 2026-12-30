@@ -9,7 +9,6 @@ use ai_usage_control::output::{AttemptRefusal, Job, JobCancellation};
 use ai_usage_domain::executor::ExecutorHarness;
 use ai_usage_sources::reviews::workers::{Event, Events as _};
 use futures_util::poll;
-use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use super::delegated::{REVIEW, TABLES, both, choice, request, rows};
@@ -17,8 +16,8 @@ use super::*;
 use crate::delegations::worker::Telling;
 use crate::reviews::tests::reviewed::{INIT, answers_late, claude, git, until};
 use crate::reviews::tests::{
-    CLIENTS, Fixture, NOW, PATIENCE, SHORT, has_variable, is_gone, is_patient, is_there, looks_at_the_clock, route,
-    start, time_goes_on, within,
+    CLIENTS, Fixture, NOW, PATIENCE, SHORT, has_variable, is_gone, is_over, is_patient, is_there, looks_at_the_clock,
+    route, start, time_goes_on, within,
 };
 
 const CLAUDE: ExecutorHarness = ExecutorHarness::ClaudeCode;
@@ -106,6 +105,17 @@ fn asking(engine: &Arc<Delegations>, work: Work) -> JoinHandle<Outcome> {
     tokio::spawn(async move { engine.start("caller:one", &work.request, &work.selection).await })
 }
 
+/// The id of a job that was started, and its state in the answer.
+fn started(answer: Outcome) -> (String, JobState) {
+    match answer {
+        Ok(Output::DelegationStart {
+            job: Some(job),
+            refusal: None,
+        }) => (job.job_id, job.state),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The id of a job that has begun.
 async fn begun(engine: &Arc<Delegations>, work: &Work) -> String {
     let (job, refusal) = ask(engine, "one", work).await;
@@ -125,11 +135,8 @@ async fn cancel(engine: &Delegations, id: &str) -> (JobCancellation, Option<JobS
     }
 }
 
-/// Ends the engine, which had no reviews.
 async fn shut_down(engine: &Delegations) {
-    let (reviews, have_told) = oneshot::channel();
-    drop(reviews);
-    let ending = tokio::time::timeout(PATIENCE, engine.shut_down(have_told)).await;
+    let ending = tokio::time::timeout(PATIENCE, engine.shut_down()).await;
     ending.expect("the engine never ends").unwrap();
 }
 
@@ -166,11 +173,6 @@ async fn ended(fixture: &Fixture, engine: &Delegations, id: &str) -> Map<String,
     })
     .await;
     row(fixture, id)
-}
-
-/// What was told since this was asked last.
-fn said(fixture: &Fixture) -> Vec<String> {
-    std::mem::take(&mut *fixture.said.lock().unwrap())
 }
 
 /// How often a client got something to do.
@@ -292,11 +294,7 @@ async fn a_client_that_is_still_asked_what_it_can_do_when_the_engine_ends_does_n
         fixture.lets("answer");
         ending.await.unwrap();
         // It was started, and its end is written.
-        let answer = asking.await.unwrap();
-        assert!(
-            matches!(&answer, Ok(Output::DelegationStart { job: Some(job), refusal: None }) if job.state == JobState::Starting),
-            "{answer:?}"
-        );
+        assert_eq!(started(asking.await.unwrap()).1, JobState::Starting);
         let row = only(&fixture).await;
         assert_eq!(row["state"], "failed");
         let reason = row["failure_reason"].as_str().unwrap();
@@ -318,11 +316,7 @@ async fn a_start_that_the_end_of_the_engine_overtakes_leaves_no_client() {
     within("the end", async || engine.host.jobs.is_stopping().then_some(())).await;
     held.ends().await;
     ending.await.unwrap();
-    let answer = asking.await.unwrap();
-    assert!(
-        matches!(&answer, Ok(Output::DelegationStart { job: Some(job), refusal: None }) if job.state == JobState::Failed),
-        "{answer:?}"
-    );
+    assert_eq!(started(asking.await.unwrap()).1, JobState::Failed);
     let row = only(&fixture).await;
     let reason = "executor-unavailable: the engine is stopping; the worker was not launched";
     assert_eq!(
@@ -343,11 +337,11 @@ async fn a_job_whose_end_could_not_be_written_keeps_its_place_and_is_lost_with_t
         "CREATE TRIGGER refuse BEFORE UPDATE OF ended_at ON delegation_jobs WHEN NEW.ended_at IS NOT NULL
          BEGIN SELECT RAISE(ABORT, 'a fixture refuses'); END",
     );
-    said(&fixture);
+    fixture.said();
     fixture.lets("go");
     assert_eq!(ended(&fixture, &engine, &id).await["state"], "running");
     assert_eq!(
-        said(&fixture),
+        fixture.said(),
         [format!(
             "usage-engine delegation=write-failed job={id} reason=storage-failure"
         )]
@@ -356,7 +350,7 @@ async fn a_job_whose_end_could_not_be_written_keeps_its_place_and_is_lost_with_t
     let (_, refusal) = ask(&engine, "other", &work).await;
     assert_eq!(refusal.unwrap().reason, JobRefusal::TargetReserved);
 
-    said(&fixture);
+    fixture.said();
     shut_down(&engine).await;
     let row = row(&fixture, &id);
     let reason =
@@ -366,7 +360,7 @@ async fn a_job_whose_end_could_not_be_written_keeps_its_place_and_is_lost_with_t
         json!(["lost", reason, null])
     );
     assert_eq!(
-        said(&fixture),
+        fixture.said(),
         ["usage-engine delegation=lost count=1 stopped=0 phase=shutdown"]
     );
     assert_eq!(launches(&fixture), 1);
@@ -421,14 +415,14 @@ async fn a_client_that_runs_or_ends_before_it_is_written_down_is_never_set_back(
              UPDATE delegation_jobs SET {known} WHERE job_id = NEW.job_id; END"
         ));
         let (engine, work) = ready(&fixture, CLAUDE).await;
-        said(&fixture);
+        fixture.said();
         let (job, refusal) = ask(&engine, "one", &work).await;
         let Job { job_id, reused, state } = job.unwrap();
         assert_eq!((state, reused, refusal), (answered, false, None));
         let pid = engine.host.jobs.pid_of(&job_id).unwrap();
         let state = state.as_str();
         let line = format!("usage-engine delegation={state} job={job_id} harness=claude-code pid={pid}");
-        assert_eq!(said(&fixture), [line]);
+        assert_eq!(fixture.said(), [line]);
         let found = row(&fixture, &job_id);
         assert_eq!(found["state"], answered.as_str());
         if answered == JobState::Running {
@@ -453,34 +447,18 @@ async fn a_client_that_runs_or_ends_before_it_is_written_down_is_never_set_back(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_end_of_a_client_is_written_and_told_after_its_start() {
     let fixture = machine(CLAUDE, "exit 3").await;
-    let (told, mut host) = (Arc::clone(&fixture.said), fixture.host());
-    let (reads, is_read) = std::sync::mpsc::channel();
-    let is_read = Mutex::new(is_read);
-    host.report = Box::new(move |line| {
-        let line = line.to_string();
-        if line.contains("=starting ") {
-            is_read.lock().unwrap().recv().unwrap();
-        }
-        told.lock().unwrap().push(line);
-    });
+    let (host, go_on) = fixture.host_whose_reader_waits_at("=starting ");
     let mut engine = Delegations::new(Arc::new(host), &state(&fixture));
     is_patient(&mut engine.limits);
     let engine = Arc::new(engine);
     let work = chosen(&fixture, &engine, CLAUDE, "HEAD").await;
-    said(&fixture);
+    fixture.said();
     let asking = asking(&engine, work);
     fixture.has("reviewers").await;
     tokio::time::sleep(SHORT).await;
     assert_eq!(only(&fixture).await["ended_at"], Value::Null);
-    reads.send(()).unwrap();
-    let answer = asking.await.unwrap();
-    let Ok(Output::DelegationStart {
-        job: Some(Job { job_id, state, .. }),
-        refusal: None,
-    }) = answer
-    else {
-        panic!("{answer:?}");
-    };
+    go_on.send(()).unwrap();
+    let (job_id, state) = started(asking.await.unwrap());
     assert_eq!(state, JobState::Starting);
     let row = ended(&fixture, &engine, &job_id).await;
     assert_eq!((&row["state"], &row["exit_code"]), (&json!("failed"), &json!(3)));
@@ -490,7 +468,39 @@ async fn the_end_of_a_client_is_written_and_told_after_its_start() {
         format!("failed job={job_id} result=error exit=3 turns=null applied=true late=false"),
     ];
     assert_eq!(
-        said(&fixture),
+        fixture.said(),
+        told.map(|told| format!("usage-engine delegation={told}"))
+    );
+}
+
+/// It had said that it runs, and was done, before the store knew its process.
+#[tokio::test]
+async fn a_client_that_is_over_before_it_is_written_down_is_answered_with_its_end() {
+    let fixture = machine(CLAUDE, "").await;
+    does_late(&fixture, "exit 3");
+    fixture.change_rows(
+        "CREATE TRIGGER says AFTER INSERT ON delegation_jobs BEGIN
+         UPDATE delegation_jobs SET state = 'running' WHERE job_id = NEW.job_id; END",
+    );
+    let (engine, work) = ready(&fixture, CLAUDE).await;
+    fixture.said();
+    let asking = asking(&engine, work);
+    fixture.has("asked").await;
+    let (held, holders) = (fixture.holds_the_store(|_| ()).await, Arc::strong_count(&engine));
+    fixture.lets("answer");
+    fixture.has("reviewers").await;
+    is_over(&engine, holders).await;
+    held.ends().await;
+    let (job_id, state) = started(asking.await.unwrap());
+    assert_eq!(state, JobState::Failed);
+    let row = ended(&fixture, &engine, &job_id).await;
+    let told = [
+        format!("failed job={job_id} harness=claude-code pid={}", row["pid"]),
+        format!("output-check job={job_id} verdict=inconclusive recorded=recorded"),
+        format!("failed job={job_id} result=error exit=3 turns=null applied=true late=false"),
+    ];
+    assert_eq!(
+        fixture.said(),
         told.map(|told| format!("usage-engine delegation={told}"))
     );
 }
@@ -502,7 +512,7 @@ async fn a_job_that_was_done_before_the_engine_ends_keeps_its_own_end() {
     let (engine, work) = ready(&fixture, CLAUDE).await;
     let id = begun(&engine, &work).await;
     is(&fixture, &id, "running").await;
-    said(&fixture);
+    fixture.said();
     let held = fixture.holds_the_store(|_| ()).await;
     time_goes_on();
     fixture.lets("go");
@@ -525,35 +535,9 @@ async fn a_job_that_was_done_before_the_engine_ends_keeps_its_own_end() {
         "stopped count=1 phase=shutdown".to_owned(),
     ];
     assert_eq!(
-        said(&fixture),
+        fixture.said(),
         told.map(|told| format!("usage-engine delegation={told}"))
     );
-}
-
-/// They end at the same time, and the TypeScript engine has one after the other.
-#[tokio::test]
-async fn what_there_is_to_tell_of_the_last_jobs_waits_for_the_reviews() {
-    let fixture = machine(CLAUDE, &format!("{INIT}stay")).await;
-    let (engine, work) = ready(&fixture, CLAUDE).await;
-    let id = begun(&engine, &work).await;
-    is(&fixture, &id, "running").await;
-    said(&fixture);
-    let (reviews, have_told) = oneshot::channel();
-    let ending = tokio::spawn({
-        let engine = Arc::clone(&engine);
-        async move { engine.shut_down(have_told).await }
-    });
-    // Its end does not wait for them.
-    is(&fixture, &id, "failed").await;
-    within("the end of the job", async || engine.host.jobs.is_empty().then_some(())).await;
-    tokio::time::sleep(SHORT).await;
-    assert_eq!(said(&fixture), Vec::<String>::new());
-    drop(reviews);
-    ending.await.unwrap().unwrap();
-    let begins = ["output-check", "stopped job=", "stopped count=1 phase=shutdown"];
-    let told = said(&fixture);
-    let as_wanted = |(told, begins): (&String, &str)| told.starts_with(&format!("usage-engine delegation={begins}"));
-    assert!(told.len() == 3 && told.iter().zip(begins).all(as_wanted), "{told:?}");
 }
 
 /// The page is closed, or the engine gave up the command. Half of a start would leave a client that nobody follows.
@@ -635,6 +619,7 @@ async fn what_a_client_says_while_the_engine_ends_is_answered_without_the_store(
     let (engine, work) = ready(&fixture, CLAUDE).await;
     let id = begun(&engine, &work).await;
     is(&fixture, &id, "running").await;
+    fixture.notes_what_is_written(TABLES[0]);
     let (held, telling) = (fixture.holds_the_store(|_| ()).await, telling(&engine, &id));
     let mut said = std::pin::pin!(telling.record(has_begun("native-late")));
     assert!(poll!(&mut said).is_pending());
@@ -649,25 +634,32 @@ async fn what_a_client_says_while_the_engine_ends_is_answered_without_the_store(
     held.ends().await;
     assert!(said.await);
     ending.await.unwrap();
-    assert_eq!(row(&fixture, &id)["state"], "failed");
+    // What waited for the store already is written, and nothing of what came later. The client called its session so itself.
+    let expected = json!([["running", "native-late"], ["failed", "native-engine-1"]]);
+    assert_eq!(fixture.written(), expected);
 }
 
 /// The client says that it has begun, and the store has no time for it before the engine is told to end.
 #[tokio::test]
 async fn the_end_of_the_engine_waits_for_what_a_client_says_and_not_the_other_way_round() {
-    let fixture = machine(CLAUDE, &format!("{INIT}echo > \"$HOME/begun\"\nstay")).await;
+    let fixture = machine(CLAUDE, &format!("{}{INIT}stay", until("go"))).await;
     let (engine, work) = ready(&fixture, CLAUDE).await;
-    let asking = asking(&engine, work);
-    only(&fixture).await;
+    begun(&engine, &work).await;
+    fixture.notes_what_is_written(TABLES[0]);
     let held = fixture.holds_the_store(|_| ()).await;
-    fixture.has("begun").await;
-    tokio::time::sleep(SHORT).await;
+    time_goes_on();
+    fixture.lets("go");
+    // Nobody else asks what time it is, and whoever does so waits for the store at once.
+    within("what the client says", async || {
+        (looks_at_the_clock() > 0).then_some(())
+    })
+    .await;
     let ending = ending(&engine);
     within("the end", async || engine.host.jobs.is_stopping().then_some(())).await;
     held.ends().await;
     ending.await.unwrap();
-    asking.await.unwrap().unwrap();
-    assert_eq!(only(&fixture).await["state"], "failed");
+    let expected = json!([["running", "native-engine-1"], ["failed", "native-engine-1"]]);
+    assert_eq!(fixture.written(), expected);
 }
 
 /// A client can leave its answer there, and nobody else may read it.

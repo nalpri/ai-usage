@@ -296,13 +296,13 @@ async fn the_end_of_a_client_is_written_after_its_start() {
     let stopping = reviews.runs.token();
     let launch = reviews.start_client(OLD, &chosen, &spec, &stopping).await.unwrap();
     let pid = launch.pid;
-    let (identified, is_identified) = oneshot::channel();
+    let (beginning, ending) = one_after_the_other();
     let followed = reviews.runs.follow(OLD, pid, stopping.clone());
-    let following = tokio::spawn(Arc::clone(&reviews).follow(followed, launch, is_identified));
+    let following = tokio::spawn(Arc::clone(&reviews).follow(followed, launch, ending));
     is_gone(pid).await;
     tokio::time::sleep(SHORT).await;
     assert_eq!(fixture.held(), is("running", None, None));
-    drop(identified);
+    drop(beginning);
     following.await.unwrap();
     assert_eq!(fixture.held(), is("finished", None, None));
 
@@ -338,17 +338,21 @@ async fn a_review_that_nobody_saw_the_end_of_keeps_its_place() {
     let fixture = Fixture::new().await;
     fixture.left_running(left(ExecutorHarness::Codex, None), "").await;
     let engine = fixture.engine();
+    // Whoever started it waits for nothing any more.
+    let ending = || one_after_the_other().1;
     // A defect of the engine itself ends no client.
-    engine.write_end(OLD, None, false).await;
+    engine.write_end(OLD, None, false, ending()).await;
     assert_eq!(fixture.held(), is("lost", None, None));
     let row = fixture.columns(OLD, ["failure_reason", "ended_at", "result_kind"]);
     let reason = "executor-unavailable: the process supervisor stopped unexpectedly";
     assert_eq!(row, [Some(reason.to_owned()), Some(NOW.to_owned()), None]);
 
-    engine.write_end(OLD, Some(outcome(Kind::Lost)), false).await;
-    engine.write_end(OLD, None, true).await;
+    engine.write_end(OLD, Some(outcome(Kind::Lost)), false, ending()).await;
+    engine.write_end(OLD, None, true, ending()).await;
     assert_eq!(fixture.held(), is("lost", None, None));
-    engine.write_end(OLD, Some(outcome(Kind::Failed)), false).await;
+    engine
+        .write_end(OLD, Some(outcome(Kind::Failed)), false, ending())
+        .await;
     assert_eq!(fixture.held(), is("lost", Some(NOW), Some("outcome-recorded-late")));
     let row = fixture.columns(OLD, ["result_kind", "result_excerpt"]);
     assert_eq!(row, ["error", "Half of it"].map(|text| Some(text.to_owned())));

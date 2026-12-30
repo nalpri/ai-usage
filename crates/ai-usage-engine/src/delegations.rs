@@ -18,7 +18,7 @@ mod tests;
 mod worker;
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ai_usage_config::update::{HomeDraft, Section};
 use ai_usage_control::command::EvaluationAuthor as Author;
@@ -65,8 +65,6 @@ pub(crate) struct Delegations {
     directories: Directories,
     host: Arc<Host>,
     limits: Limits,
-    /// What there is to tell of the jobs that ended with the engine. The reviews have their turn before.
-    untold: Mutex<Vec<String>>,
 }
 
 impl Delegations {
@@ -76,7 +74,6 @@ impl Delegations {
             directories: Directories::below(state),
             host,
             limits: Limits::default(),
-            untold: Mutex::default(),
         }
     }
 

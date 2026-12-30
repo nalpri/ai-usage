@@ -16,7 +16,6 @@ use serde_json::json;
 use super::decision::refusal;
 use super::{NotStarted, Reviews};
 use crate::commands::CommandFailure;
-use crate::report;
 
 /// What a review is about, wherever its session was.
 const REVISION: &str = "HEAD";
@@ -84,7 +83,7 @@ impl Reviews {
         let (Some(found), Some(revision)) = (assessed.checkout, assessed.revision) else {
             return Err(CommandFailure::NotAnswered.into());
         };
-        report::line(format_args!(
+        self.host.tell(format_args!(
             "usage-engine delegation=admitted-review route={route_id} pool={} head={}",
             route.pool_id, revision.head_sha
         ));

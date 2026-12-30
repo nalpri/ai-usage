@@ -18,6 +18,7 @@ use std::time::{Duration, Instant as Moment};
 use jiff::{SignedDuration, Timestamp};
 use rustix::process::{Pid, test_kill_process};
 use tempfile::TempDir;
+use tokio::sync::oneshot;
 
 use super::*;
 use crate::own_machine::OwnMachine;
@@ -77,8 +78,8 @@ pub(crate) struct Fixture {
     /// What a process that began before the engine carries, once the test starts one. The tests see the processes of each
     /// other, so each one has its own.
     pub(crate) mark: String,
-    /// What was told of jobs.
-    pub(crate) said: Arc<Mutex<Vec<String>>>,
+    /// What was told of reviews and jobs.
+    said: Arc<Mutex<Vec<String>>>,
     pub(crate) store: Store,
     /// What the checkout is in may be reviewed.
     work: PathBuf,
@@ -247,6 +248,27 @@ impl Fixture {
         }
     }
 
+    /// The same, and whoever reads what is told takes no line like this one before they are let go on.
+    pub(crate) fn host_whose_reader_waits_at(&self, line: &'static str) -> (Host, std::sync::mpsc::Sender<()>) {
+        let (go_on, may_go_on) = std::sync::mpsc::channel();
+        let (said, may_go_on) = (Arc::clone(&self.said), Mutex::new(may_go_on));
+        let mut host = self.host();
+        host.report = Box::new(move |told| {
+            let told = told.to_string();
+            if told.contains(line) {
+                // What this thread has let go on before does so elsewhere meanwhile.
+                tokio::task::block_in_place(|| may_go_on.lock().unwrap().recv().unwrap());
+            }
+            said.lock().unwrap().push(told);
+        });
+        (host, go_on)
+    }
+
+    /// What was told since this was asked last.
+    pub(crate) fn said(&self) -> Vec<String> {
+        std::mem::take(&mut *self.said.lock().unwrap())
+    }
+
     fn rows(&self) -> Vec<Value> {
         reviewed::attempts(self.store.database())
     }
@@ -286,6 +308,30 @@ impl Fixture {
         let store = rusqlite::Connection::open(self.store.database()).unwrap();
         store.busy_timeout(PATIENCE).unwrap();
         store.execute_batch(statement).unwrap();
+    }
+
+    /// Has the store note every state and session that a row of this table is given from now on. The row only shows the last
+    /// ones, and the launcher tells the session once more at the end of the client.
+    pub(crate) fn notes_what_is_written(&self, table: &str) {
+        self.change_rows(&format!(
+            "CREATE TABLE noted (state TEXT, session TEXT);
+             CREATE TRIGGER notes AFTER UPDATE ON {table}
+             WHEN NEW.state IS NOT OLD.state OR NEW.native_session_id IS NOT OLD.native_session_id
+             BEGIN INSERT INTO noted VALUES (NEW.state, NEW.native_session_id); END"
+        ));
+    }
+
+    /// The state and the session after each of these changes.
+    pub(crate) fn written(&self) -> Value {
+        let store = rusqlite::Connection::open(self.store.database()).unwrap();
+        let mut noted = store
+            .prepare("SELECT state, session FROM noted ORDER BY rowid")
+            .unwrap();
+        let noted = noted.query_map([], |row| {
+            let (state, session): (String, Option<String>) = row.try_into()?;
+            Ok(json!([state, session]))
+        });
+        noted.unwrap().map(Result::unwrap).collect()
     }
 
     /// Holds the thread of the store, until it is told to go on and has done this first.
@@ -393,6 +439,12 @@ pub(crate) async fn start(reviews: &Arc<Reviews>) -> Told {
     ask(reviews, &route(ExecutorHarness::ClaudeCode)).await
 }
 
+/// Asks from somewhere else.
+fn asking(reviews: &Arc<Reviews>) -> tokio::task::JoinHandle<Told> {
+    let reviews = Arc::clone(reviews);
+    tokio::spawn(async move { start(&reviews).await })
+}
+
 /// The id of a review that has begun. A client can be done with it before the answer is given.
 async fn begun(reviews: &Arc<Reviews>, harness: ExecutorHarness) -> String {
     let (attempt, refusal) = ask(reviews, &route(harness)).await;
@@ -428,6 +480,15 @@ async fn refused(fixture: &Fixture, reviews: &Arc<Reviews>, candidate: &str) -> 
     );
     assert_eq!(fixture.reviewers(), before);
     (reason, message)
+}
+
+/// Waits until the client is over that whoever `holders` counts was about to start. Whoever starts it holds the service, and
+/// so do whoever waits for its end, from the moment that it is there, and whoever watches over it, until it is over.
+pub(crate) async fn is_over<T>(service: &Arc<T>, holders: usize) {
+    within("the end of the client", async || {
+        (Arc::strong_count(service) == holders).then_some(())
+    })
+    .await;
 }
 
 /// The row of a review once its end is written.
@@ -687,6 +748,64 @@ async fn a_client_that_runs_or_ends_before_it_is_written_down_is_never_set_back(
             (&json!("finished"), &json!(kept))
         );
     }
+}
+
+/// It can be done at once, and whoever reads what is told may take their time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_client_is_written_and_told_after_its_start() {
+    let fixture = Fixture::new().await;
+    fixture.does("exit 3");
+    let (host, go_on) = fixture.host_whose_reader_waits_at("=starting ");
+    let mut reviews = Reviews::new(Arc::new(host));
+    is_patient(&mut reviews.limits);
+    let reviews = Arc::new(reviews);
+    let asking = asking(&reviews);
+    let pid = fixture.reviewer().await;
+    tokio::time::sleep(SHORT).await;
+    assert_eq!(fixture.rows()[0]["endedAt"], Value::Null);
+    go_on.send(()).unwrap();
+    let (attempt, refusal) = asking.await.unwrap();
+    assert_eq!((attempt.state, refusal), (AttemptState::Starting, None));
+    let id = &attempt.attempt_id;
+    let row = ended(&fixture, &reviews, id).await;
+    assert_eq!((&row["state"], &row["exitCode"]), (&json!("failed"), &json!(3)));
+    assert_eq!(
+        fixture.said()[1..],
+        [
+            format!("usage-engine review-attempt=starting attempt={id} pid={pid}"),
+            format!("usage-engine review-attempt=failed attempt={id} exit=3 turns=null applied=true late=false"),
+        ]
+    );
+}
+
+/// Codex has said that it runs before anybody knows its process, and can be over by the time that the store does.
+#[tokio::test]
+async fn a_client_that_is_over_before_it_is_written_down_is_answered_with_its_end() {
+    let fixture = Fixture::new().await;
+    fs::write(fixture.home.join("behaviour"), answers_late("exit 3")).unwrap();
+    fixture.change_rows(
+        "CREATE TRIGGER says AFTER INSERT ON review_attempts BEGIN
+         UPDATE review_attempts SET state = 'running' WHERE attempt_id = NEW.attempt_id; END",
+    );
+    let reviews = fixture.engine();
+    let asking = asking(&reviews);
+    fixture.has("asked").await;
+    let (held, holders) = (fixture.holds_the_store(|_| ()).await, Arc::strong_count(&reviews));
+    fixture.lets("answer");
+    let pid = fixture.reviewer().await;
+    is_over(&reviews, holders).await;
+    held.ends().await;
+    let (attempt, refusal) = asking.await.unwrap();
+    assert_eq!((attempt.state, refusal), (AttemptState::Failed, None));
+    let id = &attempt.attempt_id;
+    ended(&fixture, &reviews, id).await;
+    assert_eq!(
+        fixture.said()[1..],
+        [
+            format!("usage-engine review-attempt=failed attempt={id} pid={pid}"),
+            format!("usage-engine review-attempt=failed attempt={id} exit=3 turns=null applied=true late=false"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1087,9 +1206,10 @@ async fn what_a_client_says_while_the_engine_ends_is_answered_without_the_store(
     fixture.does(&format!("{INIT}{}{RESULT}", until("go")));
     let reviews = fixture.engine();
     let id = begun(&reviews, ExecutorHarness::ClaudeCode).await;
-    let running = fixture.is(&id, "running").await;
+    fixture.is(&id, "running").await;
+    fixture.notes_what_is_written("review_attempts");
     let telling = Telling {
-        attempt_id: id.clone(),
+        attempt_id: id,
         reviews: Arc::clone(&reviews),
     };
     let held = fixture.holds_the_store(|_| ()).await;
@@ -1104,11 +1224,9 @@ async fn what_a_client_says_while_the_engine_ends_is_answered_without_the_store(
     held.ends().await;
     assert!(said.await);
     ending.await.unwrap();
-    let row = fixture.row(&id);
-    assert_eq!(
-        (&running["state"], &row["state"]),
-        (&json!("running"), &json!("failed"))
-    );
+    // What waited for the store already is written, and nothing of what came later. The client called its session so itself.
+    let expected = json!([["running", "native-late"], ["failed", "native-engine-1"]]);
+    assert_eq!(fixture.written(), expected);
 }
 
 /// Then the launcher stops the client, for nobody would know which session it has.
@@ -1138,31 +1256,54 @@ async fn what_a_client_says_and_the_store_refuses_is_told_to_the_launcher() {
     assert_eq!(ended(&fixture, &reviews, &id).await["state"], "finished");
 }
 
+/// Codex does in this mode what it does in the other tests, once the test lets it `answer`.
+fn codex_answers_late(fixture: &Fixture, mode: &str) {
+    fs::write(fixture.home.join("mode"), mode).unwrap();
+    let codex = fixture.home.with_file_name("bin").join("codex");
+    fs::remove_file(&codex).unwrap();
+    symlink(Path::new(CLIENTS).join("client"), codex).unwrap();
+    let wait = until("answer");
+    let slowly =
+        format!("if [ \"$1\" = app-server ]; then echo > \"$HOME/asked\"\n{wait}fi\nexec '{CLIENTS}/reviewer' \"$@\"");
+    fs::write(fixture.home.join("behaviour"), slowly).unwrap();
+}
+
 /// The client says that it has begun, and the store has no time for it before the engine is told to end.
 #[tokio::test]
 async fn the_end_of_the_engine_waits_for_what_a_client_says_and_not_the_other_way_round() {
     for harness in ExecutorHarness::ALL {
         let fixture = Fixture::of(harness).await;
-        // Neither ends before it is told to.
-        fixture.does(&format!("{INIT}stay"));
-        fs::write(fixture.home.join("mode"), "wait").unwrap();
+        // Neither says anything before it is let, nor ends before it is told to.
+        match harness {
+            ExecutorHarness::ClaudeCode => fixture.does(&format!("{}{INIT}stay", until("answer"))),
+            ExecutorHarness::Codex => codex_answers_late(&fixture, "wait"),
+        }
         let reviews = fixture.engine();
         let asking = tokio::spawn({
             let reviews = Arc::clone(&reviews);
             async move { reviews.start(&route(harness), &session()).await }
         });
-        within("the review", async || (!fixture.rows().is_empty()).then_some(())).await;
-        let held = fixture.holds_the_store(|_| ()).await;
-        // Codex has begun once it answers this.
-        let (file, last) = match harness {
-            ExecutorHarness::ClaudeCode => ("launches", ""),
-            ExecutorHarness::Codex => ("trace", "mcpServerStatus/list"),
+        // The process of Claude Code is written down before it says anything, and the one of Codex after that.
+        let before = match harness {
+            ExecutorHarness::ClaudeCode => "starting",
+            ExecutorHarness::Codex => {
+                fixture.has("asked").await;
+                "requested"
+            }
         };
-        within("the beginning", async || {
-            fixture.noted(file).iter().any(|line| line.contains(last)).then_some(())
+        within("the review", async || {
+            fixture.rows().iter().any(|row| row["state"] == before).then_some(())
         })
         .await;
-        tokio::time::sleep(SHORT).await;
+        fixture.notes_what_is_written("review_attempts");
+        let held = fixture.holds_the_store(|_| ()).await;
+        time_goes_on();
+        fixture.lets("answer");
+        // Nobody else asks what time it is, and whoever does so waits for the store at once.
+        within("what the client says", async || {
+            (looks_at_the_clock() > 0).then_some(())
+        })
+        .await;
         let ending = tokio::spawn({
             let reviews = Arc::clone(&reviews);
             async move { reviews.shut_down().await }
@@ -1174,7 +1315,9 @@ async fn the_end_of_the_engine_waits_for_what_a_client_says_and_not_the_other_wa
         drop(asking.await.unwrap());
         let rows = fixture.rows();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["state"], "failed", "{}", rows[0]);
+        let session = &rows[0]["nativeSessionId"];
+        assert!(session.is_string(), "{}", rows[0]);
+        assert_eq!(fixture.written(), json!([["running", session], ["failed", session]]));
         // Codex has its session by then, and nothing to do in it yet.
         assert_eq!(turns(&fixture), 0);
     }
@@ -1185,21 +1328,13 @@ async fn the_end_of_the_engine_waits_for_what_a_client_says_and_not_the_other_wa
 async fn a_client_that_is_still_asked_what_it_can_do_gets_nothing_to_do_once_the_engine_ends() {
     for harness in ExecutorHarness::ALL {
         let fixture = Fixture::of(harness).await;
-        let slowly = match harness {
-            ExecutorHarness::ClaudeCode => answers_late(&format!("{INIT}{RESULT}")),
-            ExecutorHarness::Codex => {
-                // It answers as in the other tests once it is let.
-                fs::write(fixture.home.join("mode"), "success").unwrap();
-                let codex = fixture.home.with_file_name("bin").join("codex");
-                fs::remove_file(&codex).unwrap();
-                symlink(Path::new(CLIENTS).join("client"), codex).unwrap();
-                let wait = until("answer");
-                format!(
-                    "if [ \"$1\" = app-server ]; then echo > \"$HOME/asked\"\n{wait}fi\nexec '{CLIENTS}/reviewer' \"$@\""
-                )
+        match harness {
+            ExecutorHarness::ClaudeCode => {
+                let slowly = answers_late(&format!("{INIT}{RESULT}"));
+                fs::write(fixture.home.join("behaviour"), slowly).unwrap();
             }
-        };
-        fs::write(fixture.home.join("behaviour"), slowly).unwrap();
+            ExecutorHarness::Codex => codex_answers_late(&fixture, "success"),
+        }
         let reviews = fixture.engine();
         let asking = tokio::spawn({
             let reviews = Arc::clone(&reviews);
@@ -1268,10 +1403,7 @@ async fn a_start_that_the_end_of_the_engine_overtakes_leaves_no_client() {
     let reviews = fixture.engine();
     // The attempt waits for the store while the engine is told to end.
     let held = fixture.holds_the_store(|_| ()).await;
-    let asking = tokio::spawn({
-        let reviews = Arc::clone(&reviews);
-        async move { start(&reviews).await }
-    });
+    let asking = asking(&reviews);
     tokio::time::sleep(SHORT).await;
     let ending = tokio::spawn({
         let reviews = Arc::clone(&reviews);

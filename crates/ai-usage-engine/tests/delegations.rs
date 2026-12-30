@@ -17,6 +17,8 @@ mod story;
 mod support;
 
 use std::fs;
+use std::process::Stdio;
+use std::time::Duration;
 
 use ai_usage_control::command::{Command, ReviewTarget};
 use ai_usage_control::envelope::Cancellation;
@@ -24,10 +26,13 @@ use ai_usage_control::error::ErrorCode;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::output::{Job, JobCancellation, Output, Refused};
 use ai_usage_domain::executor::ExecutorHarness;
+use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
 use ai_usage_domain::review::{JobRefusal, JobState};
+use ai_usage_platform::clock::Clock;
 use delegated::{REVIEW, UNKNOWN, both, choice};
 use handed::ask;
+use jiff::SignedDuration;
 use jobs::{
     clients, delegable, directories, has_no_directory, is_job, jobs as rows, qualify, request, route_of, settings,
     start,
@@ -42,6 +47,9 @@ use tokio_util::sync::CancellationToken;
 
 const CLAUDE: ExecutorHarness = ExecutorHarness::ClaudeCode;
 const CODEX: ExecutorHarness = ExecutorHarness::Codex;
+/// Says as Codex does that the job has begun.
+const THREAD: &str = r#"say '{"type":"thread.started","thread_id":"native-thread"}'
+"#;
 
 /// Has this work judged, and gives what starts it with this client.
 async fn wanted_of(machine: &Machine, name: &str, harness: ExecutorHarness, request: Map<String, Value>) -> Command {
@@ -394,7 +402,7 @@ async fn a_client_that_ran_when_the_engine_died_keeps_the_place_of_its_job() {
     for harness in ExecutorHarness::ALL {
         let begins = match harness {
             ExecutorHarness::ClaudeCode => INIT,
-            ExecutorHarness::Codex => "say '{\"type\":\"thread.started\",\"thread_id\":\"native-thread\"}'\n",
+            ExecutorHarness::Codex => THREAD,
         };
         let machine = delegable(&alone_until("go", begins));
         let engine = machine.serve().await;
@@ -544,53 +552,135 @@ async fn an_engine_does_not_start_when_the_jobs_of_the_last_one_cannot_be_read()
     assert_eq!(rows(&machine)[0]["state"], "lost");
 }
 
-/// A review and a job that both run end at the same time, and are told of one after the other. So is what the next engine
-/// finds of them.
+/// Starts a review of the last commit by Claude Code, and a job for the one before it by Codex: another target, and
+/// another account. Gives the id of the job once both run.
+async fn both_run(machine: &Machine) -> String {
+    ask(machine, review()).await.unwrap();
+    is(machine, "running").await;
+    let command = wanted_of(machine, "beside", CODEX, request(machine, "HEAD~1")).await;
+    let id = begun(machine, command).await.job_id;
+    is_job(machine, &id, "running").await;
+    id
+}
+
 #[tokio::test]
-async fn an_engine_puts_the_reviews_before_the_jobs() {
-    const ENDED: [&str; 5] = [
+async fn an_engine_tells_of_the_reviews_that_it_finds_before_the_jobs() {
+    let machine = delegable(&alone_until("go", &format!("{INIT}{THREAD}")));
+    let engine = machine.serve().await;
+    both_run(&machine).await;
+    dies(engine).await;
+    let engine = machine.serve().await;
+    assert_eq!(
+        first_lines(&engine, 2),
+        [
+            "usage-engine review-attempt=lost count=1 held=1 phase=startup",
+            "usage-engine delegation=lost count=1 held=1 phase=startup",
+        ]
+    );
+    lets(&machine, "go");
+    for pid in machine.noted("reviewers") {
+        is_gone(pid.parse().unwrap()).await;
+    }
+    assert_eq!((reviews(&machine).len(), rows(&machine).len()), (1, 1));
+}
+
+/// The engine tells the reviews to end first. The jobs go on meanwhile, for a few seconds at most.
+#[tokio::test]
+async fn a_job_that_is_done_while_a_review_still_ends_was_not_stopped() {
+    const TOLD: [&str; 4] = [
+        "delegation=output-check job=",
+        "delegation=finished job=",
         "review-attempt=stopped attempt=",
         "review-attempt=stopped count=1 phase=shutdown",
-        "delegation=output-check job=",
-        "delegation=stopped job=",
-        "delegation=stopped count=1 phase=shutdown",
     ];
-    const FOUND: [&str; 2] = [
-        "review-attempt=lost count=1 held=1 phase=startup",
-        "delegation=lost count=1 held=1 phase=startup",
-    ];
-    let thread = r#"say '{"type":"thread.started","thread_id":"native"}'"#;
-    // The review takes longer to end than the job.
-    let slowly = r#"case "$(basename "$0")" in claude) trap 'sleep 1; exit 1' TERM ;; esac"#;
-    for is_killed in [false, true] {
-        let works = alone_until("go", &format!("{INIT}{thread}\n"));
-        let machine = delegable(&format!("{slowly}\n{works}"));
-        let engine = machine.serve().await;
-        ask(&machine, review()).await.unwrap();
-        is(&machine, "running").await;
-        // Another commit is another target, and Codex has another account.
-        let before = request(&machine, "HEAD~1");
-        let command = wanted_of(&machine, "beside", CODEX, before).await;
-        let id = begun(&machine, command).await.job_id;
-        is_job(&machine, &id, "running").await;
-        let (said, expected) = if is_killed {
-            dies(engine).await;
-            let engine = machine.serve().await;
-            (first_lines(&engine, FOUND.len()), FOUND.to_vec())
+    // The review hears that it has to end, and waits for the test. The job is done as soon as the review has heard it.
+    let answer = r#"say '{"type":"item.completed","item":{"type":"agent_message","text":"It looks fine to me."}}'
+say '{"type":"turn.completed","usage":{"cached_input_tokens":50,"input_tokens":100,"output_tokens":20}}'"#;
+    let work = format!(
+        "case \"$(basename \"$0\")\" in
+claude) trap 'echo > \"$HOME/told\"
+{}exit 1' TERM
+{INIT}stay ;;
+codex) {THREAD}{}{answer} ;;
+esac",
+        until("go"),
+        until("told")
+    );
+    let machine = delegable(&work);
+    let engine = machine.serve().await;
+    both_run(&machine).await;
+    let told_at = Clock::from_environment().unwrap().now();
+    engine.signal(Signal::TERM);
+    has_no_directory(&machine).await;
+    lets(&machine, "go");
+    let (code, said) = engine.ended().await;
+    assert_eq!(code, Some(0), "{said}");
+    let row = &rows(&machine)[0];
+    if row["state"] != "finished" {
+        // This machine is so slow that the time of the job was over before.
+        let earliest = Instant::from(told_at + SignedDuration::from_secs(3)).to_string();
+        assert!(
+            row["ended_at"].as_str() >= Some(&*earliest),
+            "told at {told_at}, and at {}: {}",
+            row["ended_at"],
+            row["failure_reason"]
+        );
+        return;
+    }
+    let places = TOLD.map(|told| {
+        said.lines()
+            .position(|line| line.starts_with(&format!("usage-engine {told}")))
+    });
+    assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{said}");
+}
+
+/// Somebody closes the window that the engine runs in. The host tells it, and so does the shell. The clients have no part in
+/// that, and what the engine says goes nowhere.
+#[tokio::test]
+async fn an_engine_whose_terminal_is_closed_ends_what_it_has_started() {
+    // Neither ends before it is let, so the engine is still at it when it is told again.
+    let ends = format!("trap 'echo > \"$HOME/told\"\n{}exit 1' TERM\n", until("go"));
+    let work = format!("{ends}{INIT}{THREAD}stay");
+    for is_read in [true, false] {
+        let machine = delegable(&work);
+        let mut engine = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        engine.args(["serve", "--port", "0"]).stdout(Stdio::null());
+        let (reader, errors) = std::io::pipe().unwrap();
+        let engine = if is_read {
+            machine.start_program(engine)
         } else {
-            let (code, said) = engine.stop().await;
-            assert_eq!(code, Some(0), "{said}");
-            // What it said before was of their start.
-            let said: Vec<String> = said.lines().map(str::to_owned).collect();
-            (said[said.len() - ENDED.len()..].to_vec(), ENDED.to_vec())
+            machine.start_program_with(engine, errors)
         };
-        let mut both = said.iter().zip(&expected);
-        let is_told = |(said, expected): (&String, &&str)| said.starts_with(&format!("usage-engine {expected}"));
-        assert!(said.len() == expected.len() && both.all(is_told), "{said:#?}");
+        let engine = machine.ready(engine).await;
+        both_run(&machine).await;
+        drop(reader);
+        engine.signal(Signal::HUP);
+        engine.signal(Signal::HUP);
+        machine.has("home/told").await;
+        engine.signal(Signal::HUP);
+        tokio::time::sleep(Duration::from_millis(100)).await;
         lets(&machine, "go");
+        let (code, said) = engine.ended().await;
+        assert_eq!(code, Some(0), "{said}");
         for pid in machine.noted("reviewers") {
             is_gone(pid.parse().unwrap()).await;
         }
-        assert_eq!((reviews(&machine).len(), rows(&machine).len()), (1, 1));
+        let (review, job) = (&reviews(&machine)[0], &rows(&machine)[0]);
+        for (state, reason) in [
+            (&review["state"], &review["failureReason"]),
+            (&job["state"], &job["failure_reason"]),
+        ] {
+            assert_eq!(state, "failed");
+            let reason = reason.as_str().unwrap();
+            assert!(reason.starts_with("stopped at engine shutdown: "), "{reason}");
+        }
+        for line in ["review-attempt=stopped count=1", "delegation=stopped count=1"] {
+            assert_eq!(
+                said.contains(&format!("usage-engine {line} phase=shutdown")),
+                is_read,
+                "{said}"
+            );
+        }
+        assert!(!said.contains("forced shutdown"), "{said}");
     }
 }

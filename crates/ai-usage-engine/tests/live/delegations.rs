@@ -1,5 +1,7 @@
-//! The same work handed out by an engine of either language: what it answers, what it keeps and what it says of the jobs.
+//! The same work handed out by an engine of either language, and by one after the other on the same store: what they
+//! answer, what they keep and what they say of the jobs.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use ai_usage_control::command::{Command, QualificationPurpose, ReviewTarget};
@@ -77,24 +79,23 @@ impl Teller<'_> {
         id.unwrap_or_else(|| panic!("{answer}")).to_owned()
     }
 
-    /// Asks one account for a job and gives its id. The client does `what`, once this is answered and it is let go: so no
-    /// answer depends on who is faster.
-    async fn starts(&mut self, name: &str, harness: ExecutorHarness, what: &str) -> String {
+    /// Asks one account for a job. Gives its id, and what was chosen for it. The client does `what`, once this is answered
+    /// and it is let go: so no answer depends on who is faster.
+    async fn starts(&mut self, name: &str, harness: ExecutorHarness, what: &str) -> (String, Map<String, Value>) {
         self.machine
             .behaves_always(&clients(&format!("{}{what}", until(&format!("go-{name}")))));
         let request = request(self.machine, "HEAD");
-        let good = self.qualifies(request.clone()).await;
-        let answer = self.asks(start(name, request, choice(&good, &route_of(harness)))).await;
+        let chosen = choice(&self.qualifies(request.clone()).await, &route_of(harness));
+        let answer = self.asks(start(name, request, chosen.clone())).await;
         let id = answer["job"]["jobId"].as_str();
-        id.unwrap_or_else(|| panic!("{answer}")).to_owned()
+        (id.unwrap_or_else(|| panic!("{answer}")).to_owned(), chosen)
     }
 
     /// The same one until its end, and until everything is told of it.
-    async fn ends(&mut self, name: &str, harness: ExecutorHarness, what: &str) -> String {
-        let id = self.starts(name, harness, what).await;
+    async fn ends(&mut self, name: &str, harness: ExecutorHarness, what: &str) {
+        self.starts(name, harness, what).await;
         lets(self.machine, &format!("go-{name}"));
         has_no_directory(self.machine).await;
-        id
     }
 
     async fn cancels(&mut self, id: &str) {
@@ -238,7 +239,7 @@ async fn tell(machine: &Machine, start_engine: &dyn Fn() -> Engine) -> Told {
     let answer = r#"say '{"type":"item.completed","item":{"type":"agent_message","text":"It looks fine to me."}}'
 say '{"type":"turn.completed","usage":{"cached_input_tokens":50,"input_tokens":100,"output_tokens":20}}'"#;
     teller.ends("codex-prose", CODEX, &format!("{THREAD}{answer}")).await;
-    let running = teller.starts("cancelled", CLAUDE, &format!("{INIT}stay")).await;
+    let (running, _) = teller.starts("cancelled", CLAUDE, &format!("{INIT}stay")).await;
     lets(machine, "go-cancelled");
     is_job(machine, &running, "running").await;
     teller.cancels(&running).await;
@@ -288,13 +289,22 @@ say '{"type":"turn.completed","usage":{"cached_input_tokens":50,"input_tokens":1
     drop(store);
 
     // The engine dies, and its client goes on.
-    let left = teller.starts("left", CLAUDE, &alone_until("end", INIT)).await;
+    let (left, chosen) = teller.starts("left", CLAUDE, &alone_until("end", INIT)).await;
     lets(machine, "go-left");
     is_job(machine, &left, "running").await;
     engine.signal(Signal::KILL);
     teller.said += &engine.ended().await.1;
     let engine = teller.serve().await;
     assert_eq!(directories(machine), Vec::<String>::new());
+    // Whoever asked for it never heard whether it was started, and asks the next engine. By the same name it is the same job,
+    // and nothing else.
+    let again = teller.asks(start("left", head.clone(), chosen.clone())).await;
+    assert_eq!(
+        (&again["job"]["jobId"], &again["job"]["reused"]),
+        (&json!(left), &json!(true))
+    );
+    let another = teller.asks(start("left", before.clone(), chosen)).await;
+    assert_eq!(another["refusal"]["reason"], "idempotency-conflict");
     teller
         .asks(start("its-place", head.clone(), choice(&good, &codex)))
         .await;
@@ -318,7 +328,13 @@ say '{"type":"turn.completed","usage":{"cached_input_tokens":50,"input_tokens":1
     is_job(machine, &last, "running").await;
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0), "{said}");
-    teller.said += &said;
+    // What comes after the start of the last job is about the end. The jobs of this engine are stopped after a few seconds
+    // though a review still ends, and on a slow machine they may then be told of first.
+    let mut said: Vec<&str> = said.lines().collect();
+    let begins = format!("usage-engine delegation=starting job={last} ");
+    let began = said.iter().position(|line| line.starts_with(&begins)).unwrap();
+    said[began + 1..].sort_by_key(|line| !line.starts_with("usage-engine review-attempt="));
+    teller.said.extend(said.iter().flat_map(|line| [*line, "\n"]));
 
     // From now on the clients are looked at for each qualification.
     changed(&|settings| settings["sourcePolicies"]["executors.capabilities"] = json!({ "enabled": true }));
@@ -336,29 +352,53 @@ say '{"type":"turn.completed","usage":{"cached_input_tokens":50,"input_tokens":1
     teller.told()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Language {
+    Rust,
+    TypeScript,
+}
+
+/// What the engines told that were started one after the other in these languages, again and again from the first one.
+async fn told_by(machine: &Machine, languages: &[Language]) -> Told {
+    let serve = ["serve", "--port", "0"];
+    let starts = Cell::new(0);
+    let start = || {
+        let language = languages[starts.replace(starts.get() + 1) % languages.len()];
+        match language {
+            Language::Rust => machine.start(&serve),
+            Language::TypeScript => machine.start_program(typescript(machine, "apps/usage-engine/src/main.ts", &serve)),
+        }
+    };
+    let told = tell(machine, &start).await;
+    assert_eq!(starts.get(), 3);
+    told
+}
+
 #[tokio::test]
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
-async fn a_job_is_answered_kept_and_told_as_by_the_typescript_engine() {
-    let (one, other) = (delegable(""), delegable(""));
-    let serve = ["serve", "--port", "0"];
-    let start = || other.start_program(typescript(&other, "apps/usage-engine/src/main.ts", &serve));
-    let expected = tell(&other, &start).await;
-    let found = tell(&one, &|| one.start(&serve)).await;
-    let both = found.answers.iter().zip(&expected.answers);
-    let both = both.chain(found.kept.iter().zip(&expected.kept));
-    let others = both.filter(|(found, expected)| found != expected);
-    let others: Vec<_> = others
-        .map(|(found, expected)| format!("{found}\nand not\n{expected}"))
-        .collect();
-    assert!(others.is_empty(), "{}", others.join("\n\n"));
-    assert_eq!(found, expected);
-    // The comparison would hold for two engines that do nothing.
-    let states = jobs(&one)
+async fn a_job_is_answered_kept_and_told_as_by_the_typescript_engine_whichever_one_was_there_before() {
+    use Language::{Rust, TypeScript};
+    let machine = delegable("");
+    let expected = told_by(&machine, &[TypeScript]).await;
+    // The comparison would hold for engines that do nothing.
+    let states = jobs(&machine)
         .into_iter()
         .map(|job| job["state"].as_str().unwrap().to_owned());
     let states: std::collections::BTreeSet<String> = states.collect();
-    let expected = ["cancelled", "failed", "finished", "lost", "refused"];
-    assert_eq!(states, expected.map(str::to_owned).into());
-    let said = found.said.join("\n");
+    let all = ["cancelled", "failed", "finished", "lost", "refused"];
+    assert_eq!(states, all.map(str::to_owned).into());
+    let said = expected.said.join("\n");
     assert!(!said.contains("rivate"), "{said}");
+
+    for languages in [&[Rust][..], &[Rust, TypeScript], &[TypeScript, Rust]] {
+        let found = told_by(&delegable(""), languages).await;
+        let both = found.answers.iter().zip(&expected.answers);
+        let both = both.chain(found.kept.iter().zip(&expected.kept));
+        let others = both.filter(|(found, expected)| found != expected);
+        let others: Vec<_> = others
+            .map(|(found, expected)| format!("{found}\nand not\n{expected}"))
+            .collect();
+        assert!(others.is_empty(), "{languages:?}: {}", others.join("\n\n"));
+        assert_eq!(found, expected, "{languages:?}");
+    }
 }

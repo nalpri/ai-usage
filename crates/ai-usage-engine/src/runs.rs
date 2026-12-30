@@ -2,9 +2,10 @@
 //! delegated jobs are followed apart, in the same way.
 
 use std::collections::HashMap;
+use std::pin::pin;
 use std::sync::Arc;
 
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Default)]
@@ -116,8 +117,62 @@ impl Drop for Followed {
     }
 }
 
+/// Puts what is written and told of the start of a client before what is written and told of its end. One side is for whoever
+/// starts it, and the other one for whoever waits for its end. Neither waits for the other once that one is gone.
+pub(crate) fn one_after_the_other() -> (Beginning, Ending) {
+    let ((written, is_begun), (told, is_told)) = (mpsc::channel(1), oneshot::channel());
+    (Beginning { written, _told: told }, Ending { is_begun, is_told })
+}
+
+/// Dropped once the start is told, or when it never will be.
+pub(crate) struct Beginning {
+    written: mpsc::Sender<()>,
+    _told: oneshot::Sender<()>,
+}
+
+pub(crate) struct Ending {
+    is_begun: mpsc::Receiver<()>,
+    is_told: oneshot::Receiver<()>,
+}
+
+impl Beginning {
+    /// The store knows the client. If it is over already, this returns once its end is written too.
+    pub(crate) async fn is_written(&self) {
+        if self.written.send(()).await.is_ok() {
+            self.written.closed().await;
+        }
+    }
+}
+
+impl Ending {
+    /// Waits for the end of the client, and then until the store knows the client.
+    pub(crate) async fn may_be_written<T>(&mut self, end: impl Future<Output = T>) -> T {
+        let mut end = pin!(end);
+        tokio::select! {
+            biased;
+            ended = &mut end => {
+                self.is_begun.recv().await;
+                ended
+            }
+            _ = self.is_begun.recv() => {
+                // It still runs, and whoever started it does not wait for that.
+                self.is_begun.close();
+                end.await
+            }
+        }
+    }
+
+    /// The end is written, or never will be. Waits until the start is told.
+    pub(crate) async fn may_be_told(self) {
+        drop(self.is_begun);
+        drop(self.is_told.await);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::task::Poll;
+
     use futures_util::poll;
 
     use super::*;
@@ -148,6 +203,57 @@ mod tests {
         drop(followed);
         assert_eq!(stopping.await, 2);
         assert_eq!(runs.pid_of("starting"), None);
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_client_is_told_after_its_start_which_waits_for_one_that_is_there() {
+        for is_over in [true, false] {
+            let (beginning, mut ending) = one_after_the_other();
+            let (end, has_ended) = oneshot::channel();
+            let mut end = Some(end);
+            if is_over {
+                end.take().unwrap().send("over").unwrap();
+            }
+            let mut may_be_written = Box::pin(ending.may_be_written(has_ended));
+            assert!(poll!(&mut may_be_written).is_pending());
+            let mut is_written = Box::pin(beginning.is_written());
+            assert!(poll!(&mut is_written).is_pending());
+            let mut found = poll!(&mut may_be_written);
+            assert_eq!(found.is_ready(), is_over);
+            // Whoever started a client that still runs goes on at once.
+            assert_eq!(poll!(&mut is_written).is_ready(), !is_over);
+            if let Some(end) = end {
+                end.send("over").unwrap();
+                found = poll!(&mut may_be_written);
+            }
+            assert_eq!(found, Poll::Ready(Ok("over")));
+            drop(may_be_written);
+
+            let mut may_be_told = Box::pin(ending.may_be_told());
+            assert!(poll!(&mut may_be_told).is_pending());
+            if is_over {
+                // The end is written now.
+                assert!(poll!(&mut is_written).is_ready());
+            }
+            drop(is_written);
+            assert!(poll!(&mut may_be_told).is_pending());
+            drop(beginning);
+            assert!(poll!(&mut may_be_told).is_ready());
+        }
+    }
+
+    #[tokio::test]
+    async fn neither_side_of_a_client_waits_for_one_that_is_gone() {
+        let (beginning, ending) = one_after_the_other();
+        drop(ending);
+        beginning.is_written().await;
+
+        let (beginning, mut ending) = one_after_the_other();
+        let mut may_be_written = Box::pin(ending.may_be_written(async { "over" }));
+        assert!(poll!(&mut may_be_written).is_pending());
+        drop(beginning);
+        assert_eq!(may_be_written.await, "over");
+        ending.may_be_told().await;
     }
 
     #[test]

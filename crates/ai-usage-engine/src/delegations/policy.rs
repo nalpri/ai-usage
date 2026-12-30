@@ -69,7 +69,7 @@ pub(crate) struct Host {
     /// The jobs that this engine follows.
     pub(crate) jobs: Runs,
     pub(crate) machine: OwnMachine,
-    /// Where it is said what became of a job.
+    /// Where it is said what became of a review or a job.
     pub(crate) report: Report,
     pub(crate) store: Store,
 }
@@ -328,7 +328,7 @@ impl Host {
         Instant::from(now)
     }
 
-    pub(super) fn tell(&self, line: fmt::Arguments<'_>) {
+    pub(crate) fn tell(&self, line: fmt::Arguments<'_>) {
         (self.report)(line);
     }
 

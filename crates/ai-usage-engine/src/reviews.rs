@@ -42,14 +42,12 @@ use ai_usage_work::routing::candidates::{Known, candidates};
 use ai_usage_work::routing::declarations::Declaration;
 use ai_usage_work::routing::{Target, TargetKind};
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::commands::CommandFailure;
 use crate::delegations::policy::{Host, Rules, is_machine_id, quotas, told};
-use crate::report;
-use crate::runs::{Followed, Runs};
+use crate::runs::{Ending, Followed, Runs, one_after_the_other};
 use crate::store::WriteError;
 use decision::{Chosen, NamedCheckout, Question, Refusal, Unresolved, decide, idempotency_key, refusal};
 use policy::Admission;
@@ -379,7 +377,7 @@ impl Reviews {
             return Err(CommandFailure::NotAnswered);
         };
         let id = text(&attempt["attemptId"]).ok_or(CommandFailure::NotAnswered)?;
-        report::line(format_args!(
+        self.host.tell(format_args!(
             "usage-engine review-attempt=refused attempt={id} reason={reason}"
         ));
         Ok(Output::ReviewAttempt {
@@ -434,7 +432,7 @@ impl Reviews {
                     ..Patch::default()
                 };
                 self.change(id, failed).await?;
-                report::line(format_args!(
+                self.host.tell(format_args!(
                     "usage-engine review-attempt=failed attempt={id} reason={kind}"
                 ));
                 return Ok(answer(id, false, AttemptState::Failed));
@@ -442,8 +440,8 @@ impl Reviews {
         };
         let (pid, scope, guarantee) = (launch.pid, json!(launch.scope), launch.guarantee.clone());
         let followed = self.runs.follow(id, pid, stopping.clone());
-        let (identified, is_identified) = oneshot::channel();
-        tokio::spawn(Arc::clone(self).follow(followed, launch, is_identified));
+        let (beginning, ending) = one_after_the_other();
+        tokio::spawn(Arc::clone(self).follow(followed, launch, ending));
 
         let (attempt, at) = (id.to_owned(), self.host.now().to_string());
         let written = self.host.store.write(move |writer| {
@@ -473,17 +471,18 @@ impl Reviews {
             // The store does not know which process it is, and nobody else would.
             stopping.cancel();
         }
-        // Its end may be written from now on.
-        drop(identified);
         let state = if written? {
             AttemptState::Starting
         } else {
+            beginning.is_written().await;
             self.state_of(id).await?
         };
-        report::line(format_args!(
+        self.host.tell(format_args!(
             "usage-engine review-attempt={} attempt={id} pid={pid}",
             state.as_str()
         ));
+        // What is told of its end comes next.
+        drop(beginning);
         Ok(answer(id, false, state))
     }
 
@@ -520,17 +519,19 @@ impl Reviews {
     }
 
     /// Waits for the end of a client, and writes it down once the store knows which process it was.
-    async fn follow(self: Arc<Self>, followed: Followed, launch: Launch, identified: oneshot::Receiver<()>) {
-        let ended = launch.outcome().await;
-        // What ends later than the engine is told to was stopped by it, and what ended before keeps its own end.
-        let is_stopping = self.runs.is_stopping();
-        drop(identified.await);
-        self.write_end(followed.id(), ended.ok(), is_stopping).await;
+    async fn follow(self: Arc<Self>, followed: Followed, launch: Launch, mut ending: Ending) {
+        let ended = async {
+            let ended = launch.outcome().await;
+            // What ends later than the engine is told to was stopped by it, and what ended before keeps its own end.
+            (ended.ok(), self.runs.is_stopping())
+        };
+        let (ended, is_stopping) = ending.may_be_written(ended).await;
+        self.write_end(followed.id(), ended, is_stopping, ending).await;
         drop(followed);
     }
 
     /// `None` when the engine lost sight of the client by a defect of its own.
-    async fn write_end(&self, id: &str, ended: Option<clients::Outcome>, is_stopping: bool) {
+    async fn write_end(&self, id: &str, ended: Option<clients::Outcome>, is_stopping: bool, ending: Ending) {
         let (attempt, at) = (id.to_owned(), self.host.now().to_string());
         let is_stopped_here = is_stopping && ended.as_ref().is_some_and(|ended| ended.kind == Kind::Failed);
         let word = match &ended {
@@ -592,12 +593,14 @@ impl Reviews {
             };
             Ok((is_applied, is_late))
         });
-        match written.await {
-            Ok((is_applied, is_late)) => report::line(format_args!(
+        let written = written.await;
+        ending.may_be_told().await;
+        match written {
+            Ok((is_applied, is_late)) => self.host.tell(format_args!(
                 "usage-engine review-attempt={word} attempt={id} exit={exit} turns={turns} applied={is_applied} \
                  late={is_late}"
             )),
-            Err(error) => report::line(format_args!(
+            Err(error) => self.host.tell(format_args!(
                 "usage-engine review-attempt=write-failed attempt={id} reason={}",
                 error.reason()
             )),
@@ -629,7 +632,7 @@ impl Reviews {
             .store
             .write(move |writer| release_review_attempt_reservation(writer, &id, &at, Evidence::ProcessAbsent, None));
         release.await?;
-        report::line(format_args!(
+        self.host.tell(format_args!(
             "usage-engine review-attempt=released attempt={} evidence=process-absent",
             lost.id
         ));
@@ -724,7 +727,7 @@ impl Reviews {
         let Some(Ok(released_at)) = released_at.filter(|_| released["releaseEvidence"] == evidence.as_str()) else {
             return Err(CommandFailure::NotAnswered);
         };
-        report::line(format_args!(
+        self.host.tell(format_args!(
             "usage-engine review-attempt=released attempt={id} evidence={}",
             evidence.as_str()
         ));
@@ -761,7 +764,7 @@ impl Reviews {
         });
         let (lost, held) = recovery.await?;
         if lost > 0 {
-            report::line(format_args!(
+            self.host.tell(format_args!(
                 "usage-engine review-attempt=lost count={lost} held={held} phase=startup"
             ));
         }
@@ -775,7 +778,7 @@ impl Reviews {
         let left = self.attempts(live()).await?.attempts.len();
         if left == 0 {
             if stopped > 0 {
-                report::line(format_args!(
+                self.host.tell(format_args!(
                     "usage-engine review-attempt=stopped count={stopped} phase=shutdown"
                 ));
             }
@@ -787,7 +790,7 @@ impl Reviews {
             .store
             .write(move |writer| mark_review_attempts_lost(writer, &machine_id, &at, |_| WITHOUT_PROCESS.to_owned()));
         lose.await?;
-        report::line(format_args!(
+        self.host.tell(format_args!(
             "usage-engine review-attempt=lost count={left} stopped={stopped} phase=shutdown"
         ));
         Ok(())

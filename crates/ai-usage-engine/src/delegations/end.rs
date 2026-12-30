@@ -3,7 +3,6 @@
 //! its place until nothing carries its mark any more.
 
 use std::collections::HashMap;
-use std::sync::PoisonError;
 
 use ai_usage_control::output::{JobCancellation, Output};
 use ai_usage_domain::review::{JobState, ReleaseEvidence};
@@ -12,7 +11,6 @@ use ai_usage_store::delegations::{Jobs, Query, query_delegation_jobs};
 use ai_usage_store_writer::delegations::{
     mark_delegation_jobs_lost, release_delegation_job_reservation, request_delegation_cancel,
 };
-use tokio::sync::oneshot;
 
 use super::policy::{MAX_JOBS, told};
 use super::{Answer, Delegations};
@@ -114,18 +112,9 @@ impl Delegations {
 
     /// Stops the clients, and returns once the end of each one is written. A job that still has none is lost then. Nothing
     /// starts any more.
-    ///
-    /// It does not wait for the reviews, which end at the same time. What it tells comes after what they tell, as in the
-    /// TypeScript engine: `reviews` closes once they have told it.
-    pub(crate) async fn shut_down(&self, reviews: oneshot::Receiver<()>) -> Result<(), WriteError> {
+    pub(crate) async fn shut_down(&self) -> Result<(), WriteError> {
         let stopped = self.host.jobs.stop_all().await;
-        let left = self.lose_what_is_left().await;
-        drop(reviews.await);
-        let untold = std::mem::take(&mut *self.untold.lock().unwrap_or_else(PoisonError::into_inner));
-        for line in untold {
-            self.host.tell(format_args!("{line}"));
-        }
-        let left = left?;
+        let left = self.lose_what_is_left().await?;
         if left > 0 {
             self.host.tell(format_args!(
                 "usage-engine delegation=lost count={left} stopped={stopped} phase=shutdown"
