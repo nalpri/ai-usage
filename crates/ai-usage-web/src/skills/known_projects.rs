@@ -23,11 +23,11 @@ pub(super) fn known_projects(found: Vec<LocalProject>, home: &str, order: &TextO
     let mut places = HashMap::new();
     for project in found {
         let path = from_the_root(&project.source_path)?;
-        if let Some(known) = places.get(&path).and_then(|place: &usize| projects.get_mut(*place)) {
-            known.sessions += project.sessions;
+        if is_of_tools(&path, home) || !is_project(&path) {
             continue;
         }
-        if is_of_tools(&path, home) || !is_project(&path) {
+        if let Some(known) = places.get(&path).and_then(|place: &usize| projects.get_mut(*place)) {
+            known.sessions += project.sessions;
             continue;
         }
         places.insert(path.clone(), projects.len());

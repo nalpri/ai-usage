@@ -3,6 +3,7 @@
  * `SKILL.md`, and recover one from everything that an edit leaves when the disk fails or the process ends. Before each
  * call that this code makes to the disk, by its number, one thing happens: the call fails, the process ends, or somebody
  * changes one of the files. A write also breaks off half way. At three moments of an edit somebody changes two files.
+ * When the new text breaks off, each call that follows fails too, with another error.
  *
  * An end is the calls that were made, the answer, and the state of the files. With every state goes the end of a recovery
  * from it, and so those of all recoveries after that. A row has one end for each call, as `[end, how often]`.
@@ -354,6 +355,17 @@ const inPairs = {
   markdown: ['text', 'typed', 'delete'],
 };
 const usualCalls = callsOf(table.usual);
+
+/** The text cannot be written, and what takes the edit back fails as well. */
+const writing = usualCalls.indexOf('write .SKILL.md.ai-usage.<operation>.tmp');
+const [, , brokenOff] = table.cuts.find(([index, what]) => index === writing && what === 'half fails');
+const failures = [];
+for (const index of callsOf(brokenOff).keys()) {
+  if (index > writing) {
+    const both = { [writing]: 'half fails', [index]: 'fails' };
+    failures.push([index, await caseOf(first, edit, (number) => both[number])]);
+  }
+}
 const claimed = usualCalls.findIndex((call) => call.startsWith('rename ') && call.endsWith(claimName)) + 1;
 const published = usualCalls.findIndex((call) => call.startsWith('link '));
 const moments = [
@@ -410,6 +422,7 @@ const written = {
   states: lines(states.all.map((state, index) => [recoveries[index], state])),
   ends: lines(ends.all),
   edit: JSON.stringify(table),
+  failures: JSON.stringify({ at: writing, ends: failures }),
   pairs: lines(pairs),
   recoveries: lines(tables),
 };

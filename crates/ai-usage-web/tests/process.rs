@@ -792,7 +792,8 @@ fn wait_for_a_look(pipe: &Path, longest: Duration) {
 }
 
 /// Tries this, which has a lock for a while. On a slow machine that may be longer than the server waits for it. A failure
-/// after that time says nothing of the server, and then it is tried again.
+/// after that time says nothing of the server, and then it is tried again, also when something was waited for in vain
+/// meanwhile.
 fn in_time(attempt: impl Fn()) {
     let begun = Instant::now();
     loop {
@@ -800,7 +801,7 @@ fn in_time(attempt: impl Fn()) {
         let Err(failure) = catch_unwind(AssertUnwindSafe(&attempt)) else {
             return;
         };
-        if tried.elapsed() < OF_A_LOCK || begun.elapsed() > LONGEST {
+        if tried.elapsed() < OF_A_LOCK || begun.elapsed() > 3 * LONGEST {
             resume_unwind(failure);
         }
     }

@@ -10,6 +10,7 @@ use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::Command;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ use reqwest::RequestBuilder;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
+use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
 
@@ -313,8 +315,15 @@ async fn answer_without_connection(router: &Router, procedure: &str, body: Strin
 }
 
 /// Somebody saves other settings while it is looked up where Sessions ran.
-#[tokio::test]
-async fn projects_are_shown_by_the_settings_that_the_typescript_application_goes_by() {
+#[test]
+fn projects_are_shown_by_the_settings_that_the_typescript_application_goes_by() {
+    // There is one thread that reads the disk, so a test can keep it from doing so.
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().max_blocking_threads(1).build().unwrap();
+    runtime.block_on(projects_with_settings_that_change());
+}
+
+async fn projects_with_settings_that_change() {
     let golden = golden();
     let course = &golden["meanwhile"];
     let steps = course["steps"].as_array().unwrap();
@@ -332,9 +341,13 @@ async fn projects_are_shown_by_the_settings_that_the_typescript_application_goes
             answer_without_connection(&router, procedure, body)
         };
         let procedure = step["ask"].as_str().unwrap();
+        let (until, ends) = mpsc::channel::<()>();
+        let taken = spawn_blocking(move || ends.recv_timeout(LONGEST));
         let mut first = pin!(ask(procedure, &step["body"]));
-        // The first that it does is to read the settings. Then it waits until somebody looks again.
+        // The first that it does is to read the settings, once the thread is free. Then it waits until somebody looks again.
         assert!(first.as_mut().now_or_never().is_none());
+        drop(until);
+        assert_eq!(taken.await.unwrap(), Err(RecvTimeoutError::Disconnected));
         work.close();
         timeout(LONGEST, work.wait()).await.unwrap();
         let (status, saved) = ask("saveConfig", &course["settings"]).await;
@@ -405,7 +418,8 @@ impl Taken {
 }
 
 /// Tries this, which makes a home of its own and has a lock in it for a while. On a slow machine that may be longer than the
-/// server waits for the lock. A failure after that time says nothing of the server, and then it is tried again.
+/// server waits for the lock. A failure after that time says nothing of the server, and then it is tried again, also when
+/// something was waited for in vain meanwhile.
 async fn in_time(attempt: impl AsyncFn()) {
     let begun = Instant::now();
     loop {
@@ -413,7 +427,7 @@ async fn in_time(attempt: impl AsyncFn()) {
         let Err(failure) = AssertUnwindSafe(attempt()).catch_unwind().await else {
             return;
         };
-        if tried.elapsed() < OF_A_LOCK || begun.elapsed() > LONGEST {
+        if tried.elapsed() < OF_A_LOCK || begun.elapsed() > 3 * LONGEST {
             resume_unwind(failure);
         }
     }

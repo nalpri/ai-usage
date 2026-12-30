@@ -178,15 +178,18 @@ impl<'a> Held<'a> {
         self.file.sync_all()
     }
 
-    /// Gives it up, and says whether it was kept until now.
+    /// Gives it up, and says whether it was kept until now. What becomes of a line that is being written says nothing any
+    /// more, as in the TypeScript application: the work is done.
     fn release(mut self) -> io::Result<()> {
-        self.heartbeat.take().map_or(Ok(()), Heartbeat::end)
+        // It ends by itself only when it cannot say any longer that somebody holds the lock.
+        let broken = self.heartbeat.take_if(|heartbeat| heartbeat.thread.is_finished());
+        broken.map_or(Ok(()), Heartbeat::end)
     }
 }
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        // Nobody signs a lock that is gone. What kept it from being signed is told by `release`, or the work failed.
+        // Nobody signs a lock that is gone. What kept it from being signed was told by `release`, or the work failed.
         if let Some(heartbeat) = self.heartbeat.take() {
             drop(heartbeat.end());
         }
@@ -323,6 +326,8 @@ mod tests {
     use super::*;
 
     const NAME: &str = "file.ai-usage.lock";
+    /// Longer than a test ever waits for something that comes.
+    const LONGEST: Duration = Duration::from_secs(60);
 
     struct Place {
         path: std::path::PathBuf,
@@ -448,7 +453,7 @@ mod tests {
         assert!(HEARTBEAT * 4 <= Duration::from_millis(LEASE_MS.unsigned_abs()));
         let place = Place::new();
         // However long a slow machine takes for them, one line comes after the other.
-        let deadline = Moment::now() + Duration::from_secs(60);
+        let deadline = Moment::now() + LONGEST;
         let lines = alone(&place.directory(), NAME, &clock(), || {
             let mut lines = vec![fs::read_to_string(place.lock())?];
             while lines.len() < 4 && Moment::now() < deadline {
@@ -549,6 +554,29 @@ mod tests {
         assert!(held.sync().is_err());
     }
 
+    /// The disk fails before the work is done, or while the lock is given up.
+    #[test]
+    fn only_what_went_wrong_before_the_end_is_told() {
+        let place = Place::new();
+        let directory = place.directory();
+        for is_late in [false, true] {
+            let mut held = Held::acquire(&directory, NAME, clock()).unwrap();
+            let (until, ended) = mpsc::channel::<()>();
+            let thread = thread::spawn(move || {
+                if is_late {
+                    ended.recv().unwrap_err();
+                }
+                Err(io::Error::other("the disk failed"))
+            });
+            while !is_late && !thread.is_finished() {
+                thread::sleep(POLL);
+            }
+            held.heartbeat = Some(Heartbeat { _until: until, thread });
+            assert_eq!(held.release().is_ok(), is_late);
+            assert!(!place.lock().exists());
+        }
+    }
+
     /// Whoever waits for ever does so in a thread of its own here, so that the test ends.
     #[test]
     fn a_turn_is_one_for_each_directory_and_all_who_wait_are_told_of_its_end() {
@@ -576,7 +604,7 @@ mod tests {
                 }),
             );
             // The other one is not over yet.
-            assert_eq!(tell.recv_timeout(Duration::from_secs(5)), Ok("begun"));
+            assert_eq!(tell.recv_timeout(LONGEST), Ok("begun"));
             ends.push(end);
         }
         // Those who wait for the first one come last: whoever is woken in the order of their coming is not one of them.
@@ -590,7 +618,7 @@ mod tests {
         for end in ends {
             drop(end);
             for _ in 0..4 {
-                assert_eq!(tell.recv_timeout(Duration::from_secs(5)), Ok("done"));
+                assert_eq!(tell.recv_timeout(LONGEST), Ok("done"));
             }
         }
     }

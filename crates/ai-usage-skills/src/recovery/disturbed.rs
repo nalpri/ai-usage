@@ -36,6 +36,7 @@ struct Golden {
     /// The calls, the answer and the state.
     ends: Vec<(String, String, usize)>,
     edit: Table,
+    failures: Failures,
     pairs: Vec<Pairs>,
     recoveries: Vec<Table>,
 }
@@ -64,6 +65,13 @@ struct Table {
     rows: BTreeMap<String, Vec<(usize, usize)>>,
 }
 
+/// The text of an edit breaks off, and then a call of this number fails too.
+#[derive(Deserialize)]
+struct Failures {
+    at: usize,
+    ends: Vec<(usize, usize)>,
+}
+
 #[derive(Deserialize)]
 struct Pairs {
     at: usize,
@@ -83,6 +91,8 @@ struct Case<'a> {
     state: usize,
     at: usize,
     what: &'a str,
+    /// The call that fails as well.
+    also: Option<usize>,
     end: usize,
 }
 
@@ -143,9 +153,18 @@ impl Golden {
                 state: self.edit.state,
                 at: pairs.at,
                 what,
+                also: None,
                 end: *end,
             }));
         }
+        cases.extend(self.failures.ends.iter().map(|(also, end)| Case {
+            work: Work::Edit,
+            state: self.edit.state,
+            at: self.failures.at,
+            what: "half fails",
+            also: Some(*also),
+            end: *end,
+        }));
         cases.extend(self.recoveries.iter().flat_map(|table| table.cases(Work::Recovery)));
         cases
     }
@@ -159,6 +178,7 @@ impl Table {
             state,
             at,
             what,
+            also: None,
             end,
         };
         let mut cases = vec![
@@ -212,8 +232,8 @@ impl Place {
         }
     }
 
-    /// Works on the files, and has this happen before the call of this number.
-    fn end(&self, work: Work, at: usize, what: &str) -> End {
+    /// Works on the files, and has this happen before the call of this number. Another one may fail as well.
+    fn end(&self, work: Work, at: usize, what: &str, also: Option<usize>) -> End {
         let made = Rc::new(RefCell::new(Vec::new()));
         let is_dead = Rc::new(Cell::new(false));
         let hook = {
@@ -225,7 +245,7 @@ impl Place {
             );
             move |call: &str, names: &[&str]| {
                 let mut made = made.borrow_mut();
-                let is_now = made.len() == at;
+                let (is_now, is_other) = (made.len() == at, also == Some(made.len()));
                 if is_dead.get() || (is_now && what == "dies") {
                     is_dead.set(true);
                     return Err(Errno::IO);
@@ -236,6 +256,7 @@ impl Place {
                 let names = names.iter().copied();
                 made.push(iter::once(call).chain(names).collect::<Vec<_>>().join(" "));
                 match what.as_str() {
+                    _ if is_other => Err(Errno::IO),
                     "is refused" if call == "link" => Err(Errno::OPNOTSUPP),
                     "fails" if is_now => Err(Errno::IO),
                     "half fails" | "half dies" if is_now => {
@@ -457,7 +478,7 @@ fn difference(golden: &Golden, case: &Case<'_>) -> Option<String> {
         ))
     };
     let place = Place::of(golden, case.state);
-    let end = place.end(case.work, case.at, case.what);
+    let end = place.end(case.work, case.at, case.what, case.also);
     let expected = golden.end(case.end);
     if end != expected {
         return differs("", &end, &expected);
@@ -466,7 +487,7 @@ fn difference(golden: &Golden, case: &Case<'_>) -> Option<String> {
     let mut state = golden.ends[case.end].2;
     loop {
         let number = golden.states[state].0;
-        let (end, expected) = (place.end(Work::Recovery, 0, "nothing"), golden.end(number));
+        let (end, expected) = (place.end(Work::Recovery, 0, "nothing", None), golden.end(number));
         if end != expected {
             return differs("a recovery after ", &end, &expected);
         }
@@ -482,7 +503,8 @@ fn difference(golden: &Golden, case: &Case<'_>) -> Option<String> {
 fn every_call_is_the_one_of_typescript_whatever_happens() {
     let golden = Golden::read();
     let cases = golden.cases();
-    assert!(cases.len() > 10_000, "{}", cases.len());
+    // As many as the generator plays, so that no row goes unnoticed.
+    assert_eq!(cases.len(), 17_372);
     let next = AtomicUsize::new(0);
     let differences = Mutex::new(Vec::new());
     let are_enough = || differences.lock().unwrap().len() > 4;
