@@ -8,7 +8,8 @@
 //!    name `SKILL.md` as well. A link replaces nothing: a file that somebody put there meanwhile stays.
 //! 3. `published`: the new text has its name. The claim, the temporary name and the journal go.
 //!
-//! A partially written `.pending` stays because its bytes cannot prove that the file is ours.
+//! A partially written `.pending` stays because its bytes cannot prove that the file is ours. A journal that somebody else
+//! put in the place of ours gets another name, which ends in `.kept`. No reader looks at it.
 //!
 //! What is there afterwards is whole and either the old text or the new one. What does not fit together is left as it is,
 //! all of it, for a person to look at: it is their file, and nobody else has a copy.
@@ -19,6 +20,8 @@
 
 #[cfg(test)]
 mod cross;
+#[cfg(test)]
+mod disturbed;
 mod edit;
 pub(crate) use edit::{discard_pending, edit};
 
@@ -136,8 +139,9 @@ pub(crate) fn recover(directory: &Directory, sync: Sync<'_>) -> io::Result<Recov
     } else {
         Recovery::Blocked
     };
-    // Neither reader needs a directory listing to recover the document.
-    if state == Recovery::Ready {
+    // Neither reader needs a directory listing to recover the document. While nothing has its name, a leftover may be all
+    // that there is of it.
+    if state == Recovery::Ready && directory.entry(MARKDOWN).is_ok_and(|there| there.is_some()) {
         drop(edit::discard_leftovers(directory));
     }
     Ok(state)
@@ -207,21 +211,23 @@ fn restore(directory: &Directory, seen: &Seen, claim: Identity, sync: Sync<'_>) 
     match directory.link_if(CLAIM, MARKDOWN, unchanged) {
         Ok(true) => take_back(directory, seen, claim, sync),
         Ok(false) => Ok(Recovery::Blocked),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported | io::ErrorKind::TooManyLinks
-            ) || error.raw_os_error().is_some_and(|code| {
-                matches!(
-                    rustix::io::Errno::from_raw_os_error(code),
-                    rustix::io::Errno::NOTSUP | rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL
-                )
-            }) =>
-        {
-            edit::restore_by_rename(directory, seen, claim, sync)
-        }
+        Err(error) if is_refused(&error) => edit::restore_by_rename(directory, seen, claim, sync),
         Err(error) => Err(error),
     }
+}
+
+/// Whether the volume or the file takes no hard link.
+fn is_refused(error: &io::Error) -> bool {
+    use rustix::io::Errno;
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported | io::ErrorKind::TooManyLinks
+    ) || error.raw_os_error().is_some_and(|code| {
+        matches!(
+            Errno::from_raw_os_error(code),
+            Errno::NOTSUP | Errno::NOSYS | Errno::INVAL
+        )
+    })
 }
 
 /// The file has its name again. The claim is a second one, and goes last: without the journal it says nothing else.

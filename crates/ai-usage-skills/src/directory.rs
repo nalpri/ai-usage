@@ -218,6 +218,8 @@ impl Directory {
 
     /// What a name stands for, itself and not what it leads to.
     pub(crate) fn entry(&self, name: &str) -> io::Result<Option<Stat>> {
+        #[cfg(test)]
+        moment::at_call("look up", name)?;
         match rustix::fs::statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Ok(Some(stat)),
             Err(Errno::NOENT) => Ok(None),
@@ -235,12 +237,6 @@ impl Directory {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let readable = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
         Ok(rustix::fs::Dir::new(readable)?)
-    }
-
-    /// Only for a fixed-size correction to a journal we just published.
-    pub(crate) fn writable(&self, name: &str) -> io::Result<File> {
-        let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        Ok(rustix::fs::openat(&self.handle, name, flags, Mode::empty())?.into())
     }
 
     /// Makes a file that nobody else can read, where there is nothing.
@@ -283,6 +279,8 @@ impl Directory {
         if !is_right()? {
             return Ok(false);
         }
+        #[cfg(test)]
+        moment::at_call("remove", name)?;
         match rustix::fs::unlinkat(&self.handle, name, AtFlags::empty()) {
             Ok(()) => Ok(true),
             Err(Errno::NOENT) => Ok(false),
@@ -295,8 +293,22 @@ impl Directory {
         before_change()?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let readable = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
+        #[cfg(test)]
+        if moment::is_quick() {
+            return Ok(());
+        }
         Ok(rustix::fs::fsync(readable)?)
     }
+}
+
+/// What a file holds now stays after a power loss.
+pub(crate) fn sync_file(file: &File) -> io::Result<()> {
+    before_change()?;
+    #[cfg(test)]
+    if moment::is_quick() {
+        return Ok(());
+    }
+    file.sync_all()
 }
 
 pub(crate) fn before_change() -> io::Result<()> {
@@ -332,6 +344,22 @@ pub(crate) mod moment {
         let result = work();
         CALL.set(None);
         result
+    }
+
+    thread_local! {
+        static IS_QUICK: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Runs `work` without waiting for the disk, for a test that does it thousands of times.
+    pub(crate) fn quickly<T>(work: impl FnOnce() -> T) -> T {
+        IS_QUICK.set(true);
+        let result = work();
+        IS_QUICK.set(false);
+        result
+    }
+
+    pub(crate) fn is_quick() -> bool {
+        IS_QUICK.get()
     }
 
     type Act = Box<dyn FnMut(usize) -> io::Result<()>>;

@@ -6,7 +6,6 @@ use std::io::{BufRead as _, BufReader};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
 
 use ai_usage_platform::clock::Clock;
 use rustix::process::{Signal, getpid, kill_process};
@@ -174,6 +173,56 @@ fn typescript_after_a_kill() {
     }
 }
 
+const RECOVER: &str = r#"
+import { lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { plant } from './crates/ai-usage-skills/tests/golden/disk.js';
+import { recoverSkillMarkdownWrite, recoveryPathsForMarkdown } from './packages/skills/src/skill-markdown-io.ts';
+const home = process.env.HOME;
+const place = home + '/one';
+const stateOf = async () => {
+  const first = new Map();
+  const state = [];
+  for (const name of (await readdir(place)).sort()) {
+    const file = place + '/' + name;
+    const stat = await lstat(file);
+    if (first.has(stat.ino)) state.push({ path: name, same: first.get(stat.ino) });
+    else if (stat.isDirectory()) state.push({ path: name });
+    else state.push({ path: name, text: await readFile(file, 'utf8') });
+    if (!first.has(stat.ino)) first.set(stat.ino, name);
+  }
+  return state;
+};
+const ends = [];
+for (const state of await Bun.file(home + '/states.json').json()) {
+  await rm(place, { force: true, recursive: true });
+  await mkdir(place);
+  await plant(place, state);
+  const found = await recoverSkillMarkdownWrite(recoveryPathsForMarkdown(place + '/SKILL.md')).catch(() => 'failed');
+  ends.push([found === 'ready', await stateOf()]);
+}
+await Bun.write(home + '/ends.json', JSON.stringify(ends));
+"#;
+
+/// What a disturbed or a broken off edit leaves. `disturbed` compares how such edits end, and this what a reader of the
+/// other application makes of it.
+#[test]
+#[ignore = "runs the TypeScript reader with Bun"]
+fn both_readers_make_the_same_of_everything_that_an_edit_leaves() {
+    let states = disturbed::every_state();
+    assert!(states.len() > 200, "{}", states.len());
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    fs::write(home.join("states.json"), Value::from(states.clone()).to_string()).unwrap();
+    assert!(bun(&home, RECOVER).status().unwrap().success());
+    let ends: Vec<(bool, Value)> = serde_json::from_slice(&fs::read(home.join("ends.json")).unwrap()).unwrap();
+    assert_eq!(ends.len(), states.len());
+    for (state, expected) in states.iter().zip(ends) {
+        let place = disturbed::Place::of(state);
+        let is_ready = place.is_ready();
+        assert_eq!((is_ready, place.state()), expected, "{state}");
+    }
+}
+
 const WRITE: &str = r#"
 import { writeSkillMarkdownWithHooks } from './packages/skills/src/skill-markdown-io.ts';
 import { existsSync } from 'node:fs';
@@ -184,11 +233,17 @@ const input = {
   baseSha256: new Bun.CryptoHasher('sha256').update(first ? 'before' : 'rust').digest('hex'),
   content: first ? 'typescript' : 'rust and typescript',
 };
-if (!first) console.log('waiting');
+const now = Date.now;
+let looks = 0;
+Date.now = () => {
+  looks += 1; // A look at a lock that somebody holds asks for the time.
+  if (!first && looks === 20) console.log('waiting');
+  return now();
+};
 const result = await writeSkillMarkdownWithHooks(input, {afterClaim: async () => {
   if (!first) return;
   console.log('holding');
-  for (let i = 0; i < 500 && !existsSync(home + '/release'); i++) await Bun.sleep(10);
+  for (let i = 0; i < 6000 && !existsSync(home + '/release'); i++) await Bun.sleep(10);
 }});
 if (!result.ok) throw Error(JSON.stringify(result));
 "#;
@@ -235,7 +290,6 @@ fn each_writer_waits_for_the_other() {
     let mut child = lock::alone_to_look(&directory, LOCK, &clock, |held| {
         held.sync()?;
         let mut child = start(&home, false);
-        std::thread::sleep(Duration::from_millis(150));
         assert!(child.try_wait().unwrap().is_none());
         assert_eq!(edit(&directory, held.owner, &Digest::of(b"both"), b"rust")?, None);
         Ok::<_, SkillsError>(child)

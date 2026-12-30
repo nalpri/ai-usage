@@ -1,21 +1,29 @@
-//! An edit under the Markdown lock. At each step the journal and the names already suffice for either reader.
+//! An edit under the Markdown lock, in the order in which the TypeScript application makes it. At each step the journal and
+//! the names already suffice for either reader.
+//!
+//! Whatever somebody else does meanwhile, and whatever the disk refuses:
+//!
+//! - As long as nothing is named `SKILL.md`, neither the claim nor the temporary file goes, nor the journal that tells of
+//!   them.
+//! - A file is ours by the operation and by both digests. What is not ours stays.
+//! - No step leads from what [`recover`] can take up again to what it cannot.
 
 use std::io;
-use std::os::unix::fs::FileExt as _;
 
-use rustix::fs::{FileType, Mode};
+use rustix::fs::{FileType, Mode, Stat};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{
-    CLAIM, JOURNAL, Journal, MARKDOWN, Phase, Recovery, Rest, Seen, clean, is_unchanged, recover, rest, with_both,
-};
+use super::{CLAIM, JOURNAL, Journal, MARKDOWN, Phase, Recovery, Rest, Seen, clean, is_unchanged, recover, rest};
 use crate::digest::Digest;
 use crate::directory::Directory;
 use crate::files::{Contents, Identity, kind_of};
 use crate::library::Refusal;
 use crate::markdown::MOST_BYTES;
 use crate::write;
+
+/// How often the journal is tried when somebody else is at it at the same time.
+const TRIES: usize = 3;
 
 impl Journal {
     fn line(&self) -> String {
@@ -47,59 +55,6 @@ impl Journal {
     }
 }
 
-impl Seen {
-    /// What was read, if it is the journal of this edit. A tool may have copied it to another file or put an older line
-    /// of it back. The operation tells all the same.
-    fn own(&self, record: &Contents) -> Option<(Journal, Identity)> {
-        super::journal_in(record).filter(|(journal, _)| journal.operation == self.journal.operation)
-    }
-
-    fn is_own(&self, directory: &Directory) -> bool {
-        self.own(&directory.read(JOURNAL, super::MOST_JOURNAL_BYTES)).is_some()
-    }
-
-    /// Whether nobody else wrote what was read: it is our journal, or a copy of it that was cut off.
-    fn is_ours(&self, record: &Contents) -> bool {
-        let line = self.journal.line();
-        matches!(record, Contents::Whole { bytes, .. } if line.as_bytes().starts_with(bytes))
-            || self.own(record).is_some()
-    }
-
-    fn remove_journal(&self, directory: &Directory) -> io::Result<bool> {
-        let is_ours = || Ok(self.is_ours(&directory.read(JOURNAL, super::MOST_JOURNAL_BYTES)));
-        directory.remove_if(JOURNAL, is_ours)
-    }
-
-    /// The answer is `false` when the journal is no longer that of this edit.
-    fn advance(&mut self, directory: &Directory, phase: Phase) -> io::Result<bool> {
-        let next = Journal {
-            phase,
-            ..self.journal.clone()
-        };
-        // Somebody may copy or remove the journal while the next line is written, so there is a second try.
-        for _ in 0..2 {
-            let record = directory.read(JOURNAL, super::MOST_JOURNAL_BYTES);
-            let previous = match &record {
-                Contents::Whole { bytes, identity } if self.is_ours(&record) => Some((*identity, bytes.as_slice())),
-                // Once the text has its name, a missing journal is written again.
-                Contents::Missing if phase == Phase::Published => None,
-                Contents::Whole { .. }
-                | Contents::Longer(_)
-                | Contents::Missing
-                | Contents::NoFile
-                | Contents::Unreadable => return Ok(false),
-            };
-            if let Some(identity) = next.record(directory, previous)? {
-                self.identity = identity;
-                self.journal = next;
-                directory.sync()?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-}
-
 /// The new text has its name, and yet the edit did not end as it should. The next reader puts the rest in order.
 fn changed() -> io::Error {
     io::Error::other("skill markdown recovery artifacts changed before cleanup")
@@ -119,29 +74,30 @@ pub(crate) fn edit(directory: &Directory, owner: Uuid, base: &Digest, text: &[u8
         }
         Contents::Missing | Contents::Unreadable | Contents::NoFile => return Ok(Some(Refusal::NotFound)),
     };
-    let journal = Journal {
-        base: base.clone(),
-        new: Digest::of(text),
-        operation: owner.to_string(),
-        phase: Phase::Prepared,
+    let mut edit = Edit {
+        directory,
+        base,
+        journal: Journal {
+            base: base.clone(),
+            new: Digest::of(text),
+            operation: owner.to_string(),
+            phase: Phase::Prepared,
+        },
+        new: None,
     };
-    let Some(identity) = journal.record(directory, None)? else {
-        return Ok(Some(Refusal::Conflict));
+    edit.record(Phase::Prepared)?;
+    let is_as_before = || {
+        // Without the journal no reader could give the claim its name back.
+        edit.record(Phase::Prepared)?;
+        Ok(rest(directory, MARKDOWN, base) == Rest::Known(old))
     };
-    let mut seen = Seen {
-        journal,
-        identity,
-        temporary: Rest::Missing,
-    };
-    directory.sync()?;
-    let unchanged = || Ok(rest(directory, MARKDOWN, base) == Rest::Known(old) && seen.is_own(directory));
-    match directory.publish_if(MARKDOWN, CLAIM, false, unchanged) {
+    match directory.publish_if(MARKDOWN, CLAIM, false, is_as_before) {
         Ok(true) => {}
         Err(error) if !matches!(error.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound) => {
-            return Err(after_failure(directory, &mut seen, error));
+            return Err(edit.after_failure(error));
         }
         Ok(false) | Err(_) => {
-            let is_clean = seen.remove_journal(directory)?;
+            let is_clean = edit.clean()?;
             return Ok(Some(if is_clean && directory.entry(MARKDOWN)?.is_none() {
                 Refusal::NotFound
             } else {
@@ -149,205 +105,264 @@ pub(crate) fn edit(directory: &Directory, owner: Uuid, base: &Digest, text: &[u8
             }));
         }
     }
-
-    let temporary = seen.journal.temporary();
-    // What somebody wrote into the claim gets the name back. When the claim is gone, only the new text is left.
-    let is_free = || [Rest::Known(old), Rest::Missing].contains(&rest(directory, CLAIM, base));
-    let mut publish = || {
-        if !is_free() {
-            return Ok(None);
-        }
-        directory.sync()?;
-        if !(seen.advance(directory, Phase::Claimed)? && is_free()) {
-            return Ok(None);
-        }
-        let mode = directory.entry(CLAIM)?.map_or(Mode::RUSR | Mode::WUSR, |stat| {
-            Mode::from_raw_mode(stat.st_mode) & Mode::from_bits_truncate(0o777)
-        });
-        let scratch = scratch(directory, &seen.journal.new)?;
-        let Some(new) = write::publish(directory, &temporary, &scratch, text, mode, None)? else {
-            return Ok(None);
-        };
-        seen.temporary = Rest::Known(new);
-        directory.sync()?;
-        let unchanged = || {
-            seen.is_own(directory)
-                && rest(directory, CLAIM, base) == Rest::Known(old)
-                && rest(directory, &temporary, &seen.journal.new) == Rest::Known(new)
-        };
-        Ok(directory.link_if(&temporary, MARKDOWN, unchanged)?.then_some(new))
-    };
-    let new = match publish() {
-        Ok(Some(new)) => new,
-        Ok(None) => {
-            rollback(directory, &mut seen)?;
-            return Ok(Some(Refusal::Conflict));
-        }
-        Err(error) => return Err(after_failure(directory, &mut seen, error)),
-    };
+    match edit.publish(text) {
+        Ok(true) => {}
+        Ok(false) => return edit.give_back().map(|()| Some(Refusal::Conflict)),
+        Err(error) => return Err(edit.after_failure(error)),
+    }
     directory.sync()?;
-    if !seen.advance(directory, Phase::Published)?
-        || with_both(directory, &seen, old, (text, new), &Directory::sync)? == Recovery::Blocked
-    {
-        return Err(changed());
+    let recorded = edit.record(Phase::Published);
+    let is_clean = edit.clean()?;
+    if !is_clean {
+        // Somebody may have deleted the document. A reader gives the name to the claim only, and that may be gone.
+        edit.give_back()?;
     }
-    Ok(None)
+    recorded?;
+    if is_clean { Ok(None) } else { Err(changed()) }
 }
 
-/// A failed rename or link may have taken effect. Only the names on disk tell which text was published.
-fn after_failure(directory: &Directory, seen: &mut Seen, error: io::Error) -> io::Error {
-    match finish_own_edit(directory, seen) {
-        Ok(()) => error,
-        Err(restore) => io::Error::new(
-            error.kind(),
-            format!("{error}. Restoring SKILL.md also failed: {restore}"),
-        ),
-    }
+/// An edit that is under way.
+struct Edit<'a> {
+    directory: &'a Directory,
+    /// The digest of the text that is replaced.
+    base: &'a Digest,
+    /// As it was last written, or was to be. Its base is what the claim holds.
+    journal: Journal,
+    /// The file with the new text, once there is one.
+    new: Option<Identity>,
 }
 
-/// A journal rename may have succeeded. A different operation may even have taken over the lock.
-fn finish_own_edit(directory: &Directory, seen: &mut Seen) -> io::Result<()> {
-    let record = directory.read(JOURNAL, super::MOST_JOURNAL_BYTES);
-    if let Some((journal, identity)) = seen.own(&record) {
-        *seen = Seen::on_disk(directory, journal, identity);
-        if super::recover_seen(directory, seen, &Directory::sync)? == Recovery::Ready || seen.temporary == Rest::Foreign
-        {
-            return Ok(());
-        }
-    } else if matches!(record, Contents::Unreadable) || super::journal_in(&record).is_some() {
-        // An unreadable journal may still be valid, and a valid one is that of another writer. The next reader will try
-        // again.
-        return Ok(());
+impl Edit<'_> {
+    /// Whether this is the journal of this edit, in whatever file a tool has put it and with whatever phase. One that was
+    /// cut off has to say the whole operation: anything shorter may be the beginning of another one.
+    fn is_ours(&self, line: &[u8]) -> bool {
+        let line = String::from_utf8_lossy(line);
+        let whole = Journal::parse(&line);
+        [self.base, &self.journal.base].into_iter().any(|base| {
+            [Phase::Prepared, Phase::Claimed, Phase::Published]
+                .into_iter()
+                .any(|phase| {
+                    let own = Journal {
+                        base: base.clone(),
+                        phase,
+                        ..self.journal.clone()
+                    };
+                    let is_cut_off = line.contains(&own.operation) && own.line().starts_with(&*line);
+                    is_cut_off || whole.as_ref() == Some(&own)
+                })
+        })
     }
-    // A save or deletion just before a failed claim leaves only our prepared journal.
-    let is_unclaimed =
-        seen.journal.phase == Phase::Prepared && seen.temporary == Rest::Missing && directory.entry(CLAIM)?.is_none();
-    if is_unclaimed || directory.entry(MARKDOWN)?.is_none() {
-        rollback(directory, seen)?;
-    }
-    Ok(())
-}
 
-/// A writer holding the old file can change it even after the rename. Both readers need its actual digest
-/// before they can finish a rollback. Correct just the fixed-width digest in our own journal in one write.
-fn correct_base(directory: &Directory, seen: &mut Seen, base: Digest) -> io::Result<()> {
-    let line = seen.journal.line();
-    let offset = line
-        .find(seen.journal.base.as_str())
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let file = directory.writable(JOURNAL)?;
-    crate::directory::before_change()?;
-    let stat = rustix::fs::fstat(&file)?;
-    if Identity::of(&stat) != seen.identity
-        || stat.st_nlink != 1
-        || !write::unchanged(directory, JOURNAL, seen.identity, line.as_bytes())
-    {
-        return Err(io::Error::other("skill markdown journal changed"));
-    }
-    let bytes = base.as_str().as_bytes();
-    if file.write_at(bytes, offset as u64)? != bytes.len() {
-        return Err(io::ErrorKind::WriteZero.into());
-    }
-    seen.journal.base = base;
-    crate::directory::before_change()?;
-    file.sync_all()
-}
-
-/// Gives a file the name `SKILL.md`, where there is nothing. The answer is `false` too when somebody took the name or the
-/// file at the last moment.
-fn take_name(directory: &Directory, file: &str, check: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
-    match directory.publish_if(file, MARKDOWN, false, check) {
-        Err(error) if matches!(error.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound) => Ok(false),
-        taken => taken,
-    }
-}
-
-/// Only the live editor knows it moved the claim. A later reader must still refuse an unknown claim.
-fn rollback(directory: &Directory, seen: &mut Seen) -> io::Result<()> {
-    let mut correction = Ok(());
-    let record = directory.read(JOURNAL, super::MOST_JOURNAL_BYTES);
-    if seen.is_ours(&record) {
-        // A copy of our temporary file is ours too. What somebody else wrote in its place is not.
-        let temporary = rest(directory, &seen.journal.temporary(), &seen.journal.new);
-        if temporary != Rest::Foreign {
-            seen.temporary = temporary;
-        }
-    }
-    if let Some((journal, identity)) = seen.own(&record) {
-        (seen.journal, seen.identity) = (journal, identity);
-        if directory.entry(MARKDOWN)?.is_none()
-            && let Contents::Whole { bytes, identity } = directory.read(CLAIM, MOST_BYTES)
-        {
-            let digest = Digest::of(&bytes);
-            if digest != seen.journal.base {
-                correction = correct_base(directory, seen, digest);
-            }
-            if correction.is_ok() {
-                match super::restore(directory, seen, identity, &Directory::sync) {
-                    Ok(Recovery::Ready) => return Ok(()),
-                    // Somebody changed something, so what is there now decides.
-                    Ok(Recovery::Blocked) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
+    /// Has the journal say this phase, whatever became of its last line. TypeScript writes over what somebody else put
+    /// there. Here that keeps another name.
+    fn record(&mut self, phase: Phase) -> io::Result<()> {
+        self.journal.phase = phase;
+        let directory = self.directory;
+        for _ in 0..TRIES {
+            let there = directory.read(JOURNAL, MOST_BYTES);
+            let previous = match &there {
+                Contents::Missing => None,
+                Contents::Whole { bytes, identity } => Some((*identity, bytes.as_slice())),
+                Contents::Longer(_) | Contents::NoFile | Contents::Unreadable => break,
+            };
+            if let Some((_, line)) = previous {
+                if line == self.journal.line().as_bytes() {
+                    return Ok(());
+                }
+                if !line.is_empty() && !self.is_ours(line) {
+                    match directory.link_if(JOURNAL, &format!("{JOURNAL}.{}.kept", Uuid::new_v4()), || true) {
+                        // It has just gone.
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                        kept => kept?,
+                    };
                 }
             }
+            if self.journal.record(directory, previous)?.is_some() {
+                return directory.sync();
+            }
         }
+        Err(io::Error::other("the journal of a skill markdown cannot be written"))
     }
-    let temporary = seen.journal.temporary();
-    // A missing or invalid journal must not strand the only copy. A valid one may belong to another writer.
-    let may_act = || {
-        let record = directory.read(JOURNAL, super::MOST_JOURNAL_BYTES);
-        if matches!(record, Contents::Unreadable) {
-            return Err(io::Error::other("cannot read the skill markdown journal"));
-        }
-        Ok(super::journal_in(&record).is_none() || seen.own(&record).is_some())
-    };
-    let is_claimed = || {
-        let claim = directory.entry(CLAIM)?;
-        Ok::<_, io::Error>(claim.is_some_and(|stat| kind_of(&stat) == FileType::RegularFile))
-    };
-    let is_restored = take_name(directory, CLAIM, || Ok(is_claimed()? && may_act()?))?;
-    // Once the claim is gone, the new text is the last one. A whole one is better than none, whatever the journal says.
-    let is_new = || matches!(rest(directory, &temporary, &seen.journal.new), Rest::Known(_));
-    let is_published = !is_restored && take_name(directory, &temporary, || Ok(!is_claimed()? && is_new()))?;
-    if is_restored || is_published {
+
+    /// Gives the new text the name. The answer is `false` when something else has it or is to get it back.
+    fn publish(&mut self, text: &[u8]) -> io::Result<bool> {
+        let (directory, base) = (self.directory, self.base);
         directory.sync()?;
+        self.record(Phase::Claimed)?;
+        let claim = directory.entry(CLAIM)?.filter(is_file);
+        let mode = claim.map_or(Mode::RUSR | Mode::WUSR, |stat| {
+            Mode::from_raw_mode(stat.st_mode) & Mode::from_bits_truncate(0o777)
+        });
+        let temporary = self.journal.temporary();
+        let scratch = scratch(directory, &self.journal.new)?;
+        self.new = write::publish(directory, &temporary, &scratch, text, mode, None)?;
+        directory.sync()?;
+        // What somebody wrote into the claim gets the name back. When the claim is gone, the new text is the last one.
+        let is_free = || match directory.read(CLAIM, MOST_BYTES) {
+            Contents::Whole { bytes, .. } => Digest::of(&bytes) == *base,
+            Contents::Missing | Contents::NoFile => true,
+            Contents::Longer(_) | Contents::Unreadable => false,
+        };
+        // A link replaces nothing. So the journal does not matter here, and a failed read is no reason to stop.
+        let is_ours = || match directory.read(&temporary, MOST_BYTES) {
+            Contents::Whole { bytes, .. } => Digest::of(&bytes) == self.journal.new,
+            Contents::Unreadable => true,
+            Contents::Missing | Contents::NoFile | Contents::Longer(_) => false,
+        };
+        directory.link_if(&temporary, MARKDOWN, || is_free() && is_ours())
     }
-    // Only the live writer still knows the temporary file's identity if the journal is gone.
-    if let Rest::Known(_) = seen.temporary {
-        directory.remove_if(&temporary, || {
-            Ok(rest(directory, &temporary, &seen.journal.new) == seen.temporary && may_act()?)
-        })?;
+
+    /// A call that failed may have taken effect. Only the names on disk tell.
+    fn after_failure(&mut self, error: io::Error) -> io::Error {
+        match self.give_back() {
+            Ok(()) => error,
+            Err(second) => io::Error::new(
+                error.kind(),
+                format!("{error}. Restoring SKILL.md also failed: {second}"),
+            ),
+        }
     }
-    // What somebody else has put there is for a person to look at, and the journal tells of it.
-    if directory.entry(&temporary)?.is_none() {
-        seen.remove_journal(directory)?;
+
+    /// Gives the claim its name back, whatever it holds by now. A link replaces nothing, so a look that fails is no reason
+    /// to stop.
+    fn give_back(&mut self) -> io::Result<()> {
+        let directory = self.directory;
+        let mut given = Ok(());
+        let markdown = directory.entry(MARKDOWN);
+        if !matches!(markdown, Ok(Some(_))) {
+            if self.is_taken_over() {
+                return Ok(());
+            }
+            if markdown.is_ok()
+                && let Contents::Whole { bytes, .. } = directory.read(CLAIM, MOST_BYTES)
+            {
+                // For the next reader, if this process ends here. The link does without it.
+                self.journal.base = Digest::of(&bytes);
+                drop(self.record(self.journal.phase));
+            }
+            // When the claim is gone, the temporary file is all that is left.
+            for name in [CLAIM, &self.journal.temporary()] {
+                // A directory refuses a link as a volume without any does, so a look that fails is taken again.
+                let stat = directory.entry(name).or_else(|_| directory.entry(name));
+                if matches!(stat, Ok(stat) if !stat.as_ref().is_some_and(is_file)) {
+                    continue;
+                }
+                match directory.link_if(name, MARKDOWN, || true) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    // Without hard links it takes more steps, and the reader knows them.
+                    Err(error) if super::is_refused(&error) => {
+                        return match recover(directory, &Directory::sync)? {
+                            Recovery::Ready => Ok(()),
+                            Recovery::Blocked => Err(error),
+                        };
+                    }
+                    linked => {
+                        if linked? && name != CLAIM {
+                            given = Err(changed());
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        directory.sync()?;
+        self.clean()?;
+        given
     }
-    if is_published { Err(changed()) } else { correction }
+
+    /// Whether another writer has taken over, whose journal tells what the claim holds. That one gives the name back, or
+    /// the next reader does.
+    fn is_taken_over(&self) -> bool {
+        let record = self.directory.read(JOURNAL, super::MOST_JOURNAL_BYTES);
+        super::journal_in(&record).is_some_and(|(journal, _)| {
+            journal.operation != self.journal.operation
+                && matches!(rest(self.directory, CLAIM, &journal.base), Rest::Known(_))
+        })
+    }
+
+    /// Takes away what is left of this edit, once a text has the name. The answer is `false` when somebody else was at it.
+    fn clean(&self) -> io::Result<bool> {
+        let directory = self.directory;
+        let temporary = self.journal.temporary();
+        let file = |name: &str| Ok::<_, io::Error>(directory.entry(name)?.map(|stat| Identity::of(&stat)));
+        let has = |name: &str, digest: &Digest| matches!(rest(directory, name, digest), Rest::Known(_));
+        let named = file(MARKDOWN)?;
+        let mut has_claim = true;
+        if named.is_some() && (named == self.new || named == file(&temporary)?) {
+            // The old text goes first: as long as the journal is there, it tells what the claim was.
+            let is_old = || Ok(has(MARKDOWN, &self.journal.new) && has(CLAIM, self.base));
+            has_claim = file(CLAIM)?.is_some();
+            if has_claim && !directory.remove_if(CLAIM, is_old)? {
+                return Ok(false);
+            }
+        } else if self.journal.phase == Phase::Published {
+            return Ok(false);
+        }
+        let remove = |name: &str, is_ours: &dyn Fn() -> io::Result<bool>| {
+            // Somebody may delete the document before it is claimed, or once this edit has taken the rest away. The journal is
+            // all that is left then, and would only be in the way. In between, whoever took the rest may bring it back.
+            let is_alone = || {
+                let has_no_rest = self.journal.phase != Phase::Claimed;
+                Ok::<_, io::Error>(
+                    has_no_rest && name == JOURNAL && file(CLAIM)?.is_none() && file(&temporary)?.is_none(),
+                )
+            };
+            let is_right = || Ok((file(MARKDOWN)?.is_some() || is_alone()?) && is_ours()?);
+            Ok::<_, io::Error>(file(name)?.is_none() || directory.remove_if(name, is_right)?)
+        };
+        let is_own_journal = || {
+            let record = directory.read(JOURNAL, MOST_BYTES);
+            Ok(matches!(record, Contents::Whole { bytes, .. } if self.is_ours(&bytes)))
+        };
+        // What somebody put in the place of the temporary file stays, and with the journal it would block every reader. One
+        // that cannot be read may be ours.
+        let is_theirs = match directory.read(&temporary, MOST_BYTES) {
+            Contents::Whole { bytes, .. } => Digest::of(&bytes) != self.journal.new,
+            Contents::Longer(_) | Contents::NoFile => true,
+            Contents::Missing | Contents::Unreadable => false,
+        };
+        Ok(
+            (is_theirs || remove(&temporary, &|| Ok(has(&temporary, &self.journal.new)))?)
+                && remove(JOURNAL, &is_own_journal)?
+                // Once it has its name back, this is one too many.
+                && remove(CLAIM, &|| Ok(file(CLAIM)? == file(MARKDOWN)?))?
+                && has_claim
+                && !is_theirs,
+        )
+    }
 }
 
-/// Without hard links the rename removes the claim. Only a prepared journal accepts that state with the old text.
+fn is_file(stat: &Stat) -> bool {
+    kind_of(stat) == FileType::RegularFile
+}
+
+/// Without hard links the rename takes the claim away. Only a prepared journal accepts the old text without its claim, and
+/// only without a temporary file.
 pub(super) fn restore_by_rename(
     directory: &Directory,
     seen: &Seen,
     claim: Identity,
     sync: super::Sync<'_>,
 ) -> io::Result<Recovery> {
-    let mut prepared = Seen {
-        journal: seen.journal.clone(),
-        identity: seen.identity,
-        temporary: Rest::Missing,
-    };
-    if let Rest::Known(id) = seen.temporary {
+    let is_as_seen =
+        |seen: &Seen| is_unchanged(directory, seen) && rest(directory, CLAIM, &seen.journal.base) == Rest::Known(claim);
+    if let Rest::Known(new) = seen.temporary {
+        // Nothing has the name yet, so the new text only makes way. It goes with the other scratch files in the end.
         let temporary = seen.journal.temporary();
-        if !directory.remove_if(&temporary, || {
-            Ok(is_unchanged(directory, seen)
-                && rest(directory, CLAIM, &seen.journal.base) == Rest::Known(claim)
-                && rest(directory, &temporary, &seen.journal.new) == Rest::Known(id))
-        })? {
+        let aside = scratch(directory, &seen.journal.new)?;
+        let is_right = || Ok(is_as_seen(seen) && rest(directory, &temporary, &seen.journal.new) == Rest::Known(new));
+        if !directory.publish_if(&temporary, &aside, false, is_right)? {
             return Ok(Recovery::Blocked);
         }
     }
+    let mut prepared = Seen {
+        journal: Journal {
+            phase: Phase::Prepared,
+            ..seen.journal.clone()
+        },
+        identity: seen.identity,
+        temporary: Rest::Missing,
+    };
     if seen.journal.phase != Phase::Prepared {
         let Contents::Whole { bytes, .. } = directory.read(JOURNAL, super::MOST_JOURNAL_BYTES) else {
             return Ok(Recovery::Blocked);
@@ -355,18 +370,19 @@ pub(super) fn restore_by_rename(
         if !is_unchanged(directory, seen) {
             return Ok(Recovery::Blocked);
         }
-        prepared.journal.phase = Phase::Prepared;
         let Some(identity) = prepared.journal.record(directory, Some((seen.identity, &bytes)))? else {
             return Ok(Recovery::Blocked);
         };
         prepared.identity = identity;
         sync(directory)?;
     }
-    let unchanged = || {
-        Ok(is_unchanged(directory, &prepared) && rest(directory, CLAIM, &prepared.journal.base) == Rest::Known(claim))
-    };
-    if !take_name(directory, CLAIM, unchanged)? {
-        return Ok(Recovery::Blocked);
+    match directory.publish_if(CLAIM, MARKDOWN, false, || Ok(is_as_seen(&prepared))) {
+        Ok(true) => {}
+        // Somebody took the name or the claim at the last moment.
+        Err(error) if !matches!(error.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound) => {
+            return Err(error);
+        }
+        Ok(false) | Err(_) => return Ok(Recovery::Blocked),
     }
     sync(directory)?;
     Ok(Recovery::ready_if(clean(directory, &prepared)?))
@@ -530,6 +546,21 @@ mod tests {
             assert_eq!(fs::read_dir(&self.path).unwrap().count(), 1);
         }
 
+        /// What the files hold whose names end like this.
+        fn texts(&self, end: &str) -> Vec<Vec<u8>> {
+            let files = fs::read_dir(&self.path).unwrap().map(|entry| entry.unwrap().path());
+            files
+                .filter(|file| file.extension().is_some_and(|extension| extension == end))
+                .map(|file| fs::read(file).unwrap())
+                .collect()
+        }
+
+        /// The journals of others that made way.
+        fn kept(&self) -> Vec<String> {
+            let texts = self.texts("kept").into_iter();
+            texts.map(|text| String::from_utf8(text).unwrap()).collect()
+        }
+
         fn read_again(&self) -> Vec<u8> {
             // Even a writer killed before signing its lock can now be replaced.
             let now = Clock::from_environment().unwrap().now();
@@ -559,9 +590,15 @@ mod tests {
 
     #[test]
     fn the_next_reader_finishes_an_edit_killed_after_any_change() {
-        for changes in 0..=changes_in_a_save() {
+        // Somebody may also have deleted the journal before the file was claimed.
+        for (changes, is_deleted) in (0..=changes_in_a_save()).flat_map(|changes| [(changes, false), (changes, true)]) {
             let place = Place::new();
-            let result = moment::killed_after(changes, || place.save());
+            let delete = move |path: &Path, _: &str| {
+                if is_deleted {
+                    fs::remove_file(path.join(JOURNAL)).unwrap();
+                }
+            };
+            let result = moment::killed_after(changes, || place.intervene_after(JOURNAL, delete));
             let text = place.read_again();
             assert!(text == OLD || text == NEW, "after {changes}");
             let left: Vec<_> = fs::read_dir(&place.path)
@@ -573,6 +610,40 @@ mod tests {
                 assert_eq!(text, NEW);
             }
         }
+    }
+
+    /// The files are, in this order, the journal, the journal once the file is claimed, the new text and the journal once
+    /// this one is published.
+    #[test]
+    fn a_file_that_fails_right_after_its_creation_does_not_stay() {
+        for (nth, text) in [(1, OLD), (2, OLD), (3, OLD), (4, NEW)] {
+            let place = Place::new();
+            let mut created = 0;
+            place.failed_save(move |call, _| {
+                created += usize::from(call == "fstat");
+                if call == "fstat" && created == nth {
+                    return Err(Errno::IO);
+                }
+                Ok(())
+            });
+            place.only_text(text);
+        }
+    }
+
+    #[test]
+    fn what_somebody_wrote_into_a_file_that_fails_right_after_its_creation_stays() {
+        let place = Place::new();
+        let path = place.path.clone();
+        let mut is_first = true;
+        place.failed_save(move |call, name| {
+            if call == "fstat" && std::mem::take(&mut is_first) {
+                fs::write(path.join(name), THEIRS).unwrap();
+                return Err(Errno::IO);
+            }
+            Ok(())
+        });
+        assert_eq!(place.read_again(), OLD);
+        assert_eq!(place.texts("pending"), [THEIRS]);
     }
 
     #[test]
@@ -621,10 +692,15 @@ mod tests {
 
     fn failure_with_changed_claim(destination: &'static str) {
         let place = Place::new();
-        let mut open = fs::File::options().write(true).open(place.path.join(MARKDOWN)).unwrap();
+        let open = fs::File::options().write(true).open(place.path.join(MARKDOWN)).unwrap();
+        let mut open = Some(open);
         let path = place.path.clone();
         place.failed_save(move |call, name| {
-            if call == "renamed" && name.ends_with(destination) && path.join(CLAIM).exists() {
+            if call == "renamed"
+                && name.ends_with(destination)
+                && path.join(CLAIM).exists()
+                && let Some(mut open) = open.take()
+            {
                 open.set_len(0).unwrap();
                 open.write_all(THEIRS).unwrap();
                 return Err(Errno::IO);
@@ -640,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn failure_while_reading_the_journal_leaves_the_claim_for_the_next_reader() {
+    fn a_journal_that_cannot_be_read_does_not_keep_the_old_text_from_its_name() {
         let place = Place::new();
         let mut failed = false;
         place.failed_save(move |call, name| {
@@ -653,10 +729,11 @@ mod tests {
             }
             Ok(())
         });
-        assert!(!place.path.join(MARKDOWN).exists());
-        assert_eq!(fs::read(place.path.join(CLAIM)).unwrap(), OLD);
+        assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), OLD);
+        // It may be somebody else's by then, so it stays, and with it what it tells of.
+        assert!(place.path.join(JOURNAL).exists() && place.path.join(CLAIM).exists());
         assert_eq!(place.read_again(), OLD);
-        assert_eq!(fs::read_dir(place.path).unwrap().count(), 1);
+        place.only_text(OLD);
     }
 
     #[test]
@@ -665,137 +742,241 @@ mod tests {
     }
 
     #[test]
-    fn deleting_the_journal_before_publication_leaves_only_the_old_text() {
-        for destination in [CLAIM, ".tmp"] {
+    fn a_deleted_journal_is_written_again() {
+        for destination in [CLAIM, ".tmp", MARKDOWN] {
             let place = Place::new();
             let result = place.intervene_after(destination, |path, _| fs::remove_file(path.join(JOURNAL)).unwrap());
-            assert_eq!(result.unwrap(), Some(Refusal::Conflict), "{destination}");
-            place.only_text(OLD);
+            assert_eq!(result.unwrap(), None, "{destination}");
+            place.only_text(NEW);
         }
     }
 
     #[test]
-    fn deleting_the_journal_after_publication_leaves_only_the_new_text() {
-        let place = Place::new();
-        let result = place.intervene_after(MARKDOWN, |path, _| fs::remove_file(path.join(JOURNAL)).unwrap());
-        place.only_text(NEW);
-        assert_eq!(result.unwrap(), None);
-    }
-
-    #[test]
-    fn without_a_journal_the_temporary_must_still_be_our_file() {
-        let place = Place::new();
-        let result = place.intervene_after(".tmp", |path, name| {
-            fs::remove_file(path.join(JOURNAL)).unwrap();
-            fs::write(path.join("other"), NEW).unwrap();
-            fs::rename(path.join("other"), path.join(name)).unwrap();
-        });
-        assert_eq!(result.unwrap(), Some(Refusal::Conflict));
-        assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), OLD);
-        assert!(contains(&place.path, NEW));
-        assert_eq!(place.read_again(), OLD);
-        assert!(contains(&place.path, NEW));
+    fn a_copy_of_the_new_text_is_as_good_as_our_file() {
+        for destination in [".tmp", MARKDOWN] {
+            let place = Place::new();
+            let result = place.intervene_after(destination, |path, _| {
+                fs::remove_file(path.join(JOURNAL)).unwrap();
+                replace(&temporary_in(path).unwrap(), NEW);
+            });
+            assert_eq!(result.unwrap(), None, "{destination}");
+            place.only_text(NEW);
+        }
     }
 
     #[test]
     fn a_directory_in_place_of_the_journal_keeps_its_contents() {
-        for destination in [CLAIM, ".tmp"] {
+        for (destination, is_deleted, left) in [
+            (CLAIM, false, OLD),
+            (".tmp", false, NEW),
+            (MARKDOWN, false, NEW),
+            (MARKDOWN, true, OLD),
+        ] {
             let place = Place::new();
-            let result = place.intervene_after(destination, |path, _| {
+            let result = place.intervene_after(destination, move |path, _| {
                 let journal = path.join(JOURNAL);
                 fs::remove_file(&journal).unwrap();
                 fs::create_dir(&journal).unwrap();
                 fs::write(journal.join("keep"), THEIRS).unwrap();
+                if is_deleted {
+                    fs::remove_file(path.join(MARKDOWN)).unwrap();
+                }
             });
-            assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), OLD);
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("journal"), "{destination}: {error}");
+            assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), left, "{destination}");
             let journal = place.path.join(JOURNAL);
             assert_eq!(fs::read(journal.join("keep")).unwrap(), THEIRS);
-            assert_eq!(fs::read_dir(&place.path).unwrap().count(), 2);
             assert_eq!(recover(&place.directory, &Directory::sync).unwrap(), Recovery::Blocked);
+            // Nothing else is in the way.
             fs::remove_file(journal.join("keep")).unwrap();
             fs::remove_dir(journal).unwrap();
-            place.only_text(OLD);
-            assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+            assert_eq!(place.read_again(), left, "{destination}");
+            assert_eq!(fs::read_dir(&place.path).unwrap().count(), 1 + usize::from(is_deleted));
         }
     }
 
     #[test]
+    fn a_claim_that_another_writer_made_keeps_the_journal_that_tells_of_it() {
+        let place = Place::new();
+        let result = place.intervene_after(JOURNAL, |path, _| {
+            fs::rename(path.join(MARKDOWN), path.join(CLAIM)).unwrap();
+        });
+        assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+        assert_eq!(place.read_again(), OLD);
+        place.only_text(OLD);
+    }
+
+    #[test]
+    fn what_a_tool_takes_away_and_brings_back_is_taken_up_again() {
+        let place = Place::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let away = elsewhere.path().to_owned();
+        let result = place.intervene_after(".tmp", move |path, name| {
+            for name in [CLAIM, name] {
+                fs::rename(path.join(name), away.join(name)).unwrap();
+            }
+        });
+        assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+        for file in fs::read_dir(elsewhere.path()).unwrap() {
+            let file = file.unwrap();
+            fs::rename(file.path(), place.path.join(file.file_name())).unwrap();
+        }
+        assert_eq!(place.read_again(), OLD);
+        place.only_text(OLD);
+    }
+
+    #[test]
     fn once_the_claim_is_gone_the_new_text_has_the_name() {
-        for (destination, without_journal) in [(CLAIM, false), (".tmp", false), (".tmp", true)] {
+        for (destination, is_directory) in [(CLAIM, false), (".tmp", false), (CLAIM, true), (".tmp", true)] {
             let place = Place::new();
             let result = place.intervene_after(destination, move |path, _| {
                 fs::remove_file(path.join(CLAIM)).unwrap();
-                if without_journal {
-                    fs::remove_file(path.join(JOURNAL)).unwrap();
+                if is_directory {
+                    fs::create_dir(path.join(CLAIM)).unwrap();
                 }
             });
             assert_eq!(result.unwrap_err().to_string(), changed().to_string());
+            assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), NEW, "{destination}");
+            if is_directory {
+                // Nothing else is in the way.
+                assert_eq!(recover(&place.directory, &Directory::sync).unwrap(), Recovery::Blocked);
+                fs::remove_dir(place.path.join(CLAIM)).unwrap();
+            }
+            assert_eq!(place.read_again(), NEW, "{destination}");
             place.only_text(NEW);
         }
     }
 
     #[test]
     fn a_claim_that_goes_at_the_last_moment_leaves_the_new_text_too() {
-        // The claim had another file by then, or the journal was gone, so the name was about to be given back.
-        for (call, copied) in [("link", CLAIM), ("rename", JOURNAL)] {
-            let place = Place::new();
-            let path = place.path.clone();
-            let intervene = move |operation: &str, name: &str| {
-                if operation == "renamed" && name.ends_with(".tmp") {
-                    if copied == CLAIM {
-                        replace(&path.join(CLAIM), OLD);
-                    } else {
-                        fs::remove_file(path.join(JOURNAL)).unwrap();
-                    }
-                } else if operation == call && name == CLAIM {
-                    fs::remove_file(path.join(CLAIM)).unwrap();
-                }
-                Ok(())
-            };
-            let result = moment::intercept(intervene, || place.save());
-            assert_eq!(result.unwrap_err().to_string(), changed().to_string());
-            place.only_text(NEW);
-        }
-    }
-
-    #[test]
-    fn what_somebody_wrote_in_place_of_the_new_text_does_not_get_its_name() {
-        for (claim, left) in [(Act::Leave, Some(OLD)), (Act::Delete, None)] {
-            let place = Place::new();
-            let result = place.intervene_after(".tmp", move |path, name| {
-                claim.on(&path.join(CLAIM));
-                replace(&path.join(name), THEIRS);
-            });
-            assert_eq!(result.unwrap(), Some(Refusal::Conflict), "{claim:?}");
-            assert_eq!(fs::read(place.path.join(MARKDOWN)).ok().as_deref(), left, "{claim:?}");
-            assert_eq!(
-                fs::read(temporary_in(&place.path).unwrap()).unwrap(),
-                THEIRS,
-                "{claim:?}"
-            );
-            // Somebody has to look at it, so the next reader still learns of it.
-            let recovery = recover(&place.directory, &Directory::sync).unwrap();
-            assert_eq!(recovery, Recovery::Blocked, "{claim:?}");
-        }
-    }
-
-    #[test]
-    fn a_text_saved_right_before_the_name_is_given_back_is_a_conflict() {
         let place = Place::new();
         let path = place.path.clone();
         let intervene = move |call: &str, name: &str| {
             if call == "renamed" && name.ends_with(".tmp") {
-                fs::remove_file(path.join(JOURNAL)).unwrap();
-            } else if call == "rename" && name == CLAIM {
-                fs::write(path.join(MARKDOWN), THEIRS).unwrap();
+                fs::write(path.join(CLAIM), THEIRS).unwrap();
+            } else if call == "link" && name == CLAIM {
+                fs::remove_file(path.join(CLAIM)).unwrap();
             }
             Ok(())
         };
         let result = moment::intercept(intervene, || place.save());
+        assert_eq!(result.unwrap_err().to_string(), changed().to_string());
+        assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), NEW);
+        assert_eq!(place.read_again(), NEW);
+        place.only_text(NEW);
+    }
+
+    #[test]
+    fn a_look_that_fails_once_decides_nothing() {
+        for (after, unread, expected) in [
+            (("renamed", ".tmp"), CLAIM, THEIRS),
+            (("renamed", ".tmp"), ".tmp", NEW),
+            (("remove", CLAIM), ".tmp", NEW),
+        ] {
+            let place = Place::new();
+            let path = place.path.clone();
+            let mut is_next = false;
+            let intervene = move |call: &str, name: &str| {
+                if call == after.0 && name.ends_with(after.1) {
+                    is_next = true;
+                    if unread == CLAIM {
+                        fs::write(path.join(CLAIM), THEIRS).unwrap();
+                    }
+                } else if is_next && call == "read" && name.ends_with(unread) {
+                    is_next = false;
+                    return Err(Errno::IO);
+                }
+                Ok(())
+            };
+            let result = moment::intercept(intervene, || place.save()).unwrap();
+            assert_eq!(result, (unread == CLAIM).then_some(Refusal::Conflict));
+            place.only_text(expected);
+        }
+    }
+
+    #[test]
+    fn what_somebody_wrote_into_the_claim_stays_when_nobody_can_tell_whether_a_text_has_the_name() {
+        let place = Place::new();
+        let path = place.path.clone();
+        let mut is_next = false;
+        place.failed_save(move |call, name| {
+            let is_document = name == MARKDOWN;
+            if call == "linked" && is_document {
+                is_next = true;
+                fs::write(path.join(CLAIM), THEIRS).unwrap();
+                return Err(Errno::IO);
+            }
+            if is_next && call == "look up" && is_document {
+                is_next = false;
+                return Err(Errno::IO);
+            }
+            Ok(())
+        });
+        // Two texts are there, and a person has to choose.
+        assert_eq!(recover(&place.directory, &Directory::sync).unwrap(), Recovery::Blocked);
+        assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), NEW);
+        assert_eq!(fs::read(place.path.join(CLAIM)).unwrap(), THEIRS);
+    }
+
+    #[test]
+    fn what_somebody_wrote_in_place_of_the_new_text_only_gets_the_name_when_nothing_else_is_left() {
+        for is_claim_gone in [false, true] {
+            let place = Place::new();
+            let result = place.intervene_after(".tmp", move |path, name| {
+                if is_claim_gone {
+                    fs::remove_file(path.join(CLAIM)).unwrap();
+                }
+                replace(&path.join(name), THEIRS);
+            });
+            let text = fs::read(place.path.join(MARKDOWN)).unwrap();
+            if is_claim_gone {
+                assert_eq!(result.unwrap_err().to_string(), changed().to_string());
+                assert_eq!(text, THEIRS);
+            } else {
+                assert_eq!(result.unwrap(), Some(Refusal::Conflict));
+                assert_eq!(text, OLD);
+            }
+            // It stays, and yet keeps nobody from the document.
+            assert_eq!(place.read_again(), text);
+            assert_eq!(fs::read(temporary_in(&place.path).unwrap()).unwrap(), THEIRS);
+        }
+    }
+
+    #[test]
+    fn what_somebody_did_to_the_rest_after_the_publication_blocks_nobody() {
+        for (is_claim_gone, temporary) in [(false, THEIRS), (true, THEIRS), (true, NEW)] {
+            let place = Place::new();
+            let result = place.intervene_after(MARKDOWN, move |path, _| {
+                if is_claim_gone {
+                    fs::remove_file(path.join(CLAIM)).unwrap();
+                }
+                replace(&temporary_in(path).unwrap(), temporary);
+            });
+            assert_eq!(result.unwrap_err().to_string(), changed().to_string());
+            assert_eq!(place.read_again(), NEW);
+            let left = temporary_in(&place.path).map(|file| fs::read(file).unwrap());
+            assert_eq!(left.as_deref(), (temporary == THEIRS).then_some(THEIRS));
+        }
+    }
+
+    #[test]
+    fn a_new_text_that_somebody_changed_together_with_the_journal_stays() {
+        let place = Place::new();
+        let result = place.intervene_after(".tmp", |path, name| {
+            let journal = path.join(JOURNAL);
+            let line = fs::read_to_string(&journal).unwrap();
+            let [new, theirs] = [NEW, THEIRS].map(Digest::of);
+            fs::write(&journal, line.replace(new.as_str(), theirs.as_str())).unwrap();
+            fs::write(path.join(name), THEIRS).unwrap();
+            fs::write(path.join(MARKDOWN), "another").unwrap();
+        });
         assert_eq!(result.unwrap(), Some(Refusal::Conflict));
-        assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), THEIRS);
+        assert_eq!(fs::read(temporary_in(&place.path).unwrap()).unwrap(), THEIRS);
+        assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), b"another");
         assert_eq!(fs::read(place.path.join(CLAIM)).unwrap(), OLD);
-        assert_eq!(fs::read_dir(&place.path).unwrap().count(), 2);
+        let line = fs::read_to_string(place.path.join(JOURNAL)).unwrap();
+        assert!(line.contains(Digest::of(THEIRS).as_str()), "{line}");
     }
 
     #[test]
@@ -827,13 +1008,11 @@ mod tests {
         fs::rename(other, file).unwrap();
     }
 
-    /// What a tool that cleans, copies or restores files does to one, if it is there.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    /// What a tool that copies or restores files does to the journal.
+    #[derive(Clone, Copy, Debug)]
     enum Act {
-        Leave,
-        Delete,
         Copy,
-        /// Puts the first line of the journal back.
+        /// Puts the first line back.
         Restore,
         /// Leaves only so many bytes.
         Cut(usize),
@@ -841,12 +1020,8 @@ mod tests {
 
     impl Act {
         fn on(self, file: &Path) {
-            let Ok(text) = fs::read_to_string(file) else {
-                return;
-            };
+            let text = fs::read_to_string(file).unwrap();
             match self {
-                Self::Leave => {}
-                Self::Delete => fs::remove_file(file).unwrap(),
                 Self::Copy => replace(file, text.as_bytes()),
                 Self::Restore => replace(file, text.replace("claimed", "prepared").as_bytes()),
                 Self::Cut(bytes) => replace(file, &text.as_bytes()[..bytes]),
@@ -872,27 +1047,41 @@ mod tests {
     }
 
     #[test]
-    fn a_journal_that_was_cut_off_is_nobodys_text() {
-        for (destination, left) in [(CLAIM, NEW), (".tmp", OLD), (MARKDOWN, NEW)] {
-            for bytes in [0, 200] {
+    fn a_journal_that_was_cut_off_is_ours_once_it_says_the_operation() {
+        // Up to the last letter of the operation.
+        const OPERATION: usize = 211;
+        for destination in [CLAIM, ".tmp", MARKDOWN] {
+            for bytes in [0, 1, 200, OPERATION - 1, OPERATION, OPERATION + 20] {
                 let place = Place::new();
                 let result = place.intervene_after(destination, move |path, _| Act::Cut(bytes).on(&path.join(JOURNAL)));
-                assert_eq!(result.unwrap().is_none(), left == NEW, "{destination}, {bytes}");
-                place.only_text(left);
+                assert_eq!(result.unwrap(), None, "{destination}, {bytes}");
+                assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), NEW);
+                let kept = place.kept().into_iter().map(|text| text.len());
+                let is_theirs = (1..OPERATION).contains(&bytes);
+                assert!(kept.eq(is_theirs.then_some(bytes)), "{destination}, {bytes}");
+                assert_eq!(place.read_again(), NEW);
             }
         }
-        // The file could not get the name of the claim, so the edit ends before it began.
-        let place = Place::new();
-        let path = place.path.clone();
-        let intervene = move |call: &str, name: &str| {
-            if call == "renamed" && name == JOURNAL {
-                fs::write(path.join(JOURNAL), "").unwrap();
-            }
-            Ok(())
-        };
-        let result = moment::intercept(intervene, || place.save());
-        assert_eq!(result.unwrap(), Some(Refusal::Conflict));
-        place.only_text(OLD);
+        // When nothing is left to write, it is in the way.
+        for (bytes, is_ours) in [(1, false), (OPERATION - 1, false), (OPERATION, true)] {
+            let place = Place::new();
+            let path = place.path.clone();
+            let cut = move |call: &str, name: &str| {
+                let is_published = || {
+                    let line = fs::read_to_string(path.join(JOURNAL)).unwrap();
+                    line.contains("published")
+                };
+                if call == "look up" && name == MARKDOWN && path.join(JOURNAL).exists() && is_published() {
+                    Act::Cut(bytes).on(&path.join(JOURNAL));
+                }
+                Ok(())
+            };
+            let result = moment::intercept(cut, || place.save());
+            assert_eq!(result.is_ok(), is_ours, "{bytes}");
+            assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), NEW);
+            let journal = fs::read(place.path.join(JOURNAL)).ok().map(|line| line.len());
+            assert_eq!(journal, (!is_ours).then_some(bytes));
+        }
     }
 
     #[test]
@@ -938,38 +1127,25 @@ mod tests {
     }
 
     #[test]
-    fn another_journal_before_publication_is_a_conflict() {
-        for destination in [CLAIM, ".tmp"] {
-            let place = Place::new();
-            let other = another_journal();
-            let line = other.line();
-            let result = place.intervene_after(destination, move |path, _| {
-                replace(&path.join(JOURNAL), line.as_bytes());
-            });
-            assert_eq!(result.unwrap(), Some(Refusal::Conflict), "{destination}");
-            assert!(!place.path.join(MARKDOWN).exists());
-            assert_eq!(fs::read(place.path.join(CLAIM)).unwrap(), OLD);
-            assert_eq!(fs::read_to_string(place.path.join(JOURNAL)).unwrap(), other.line());
-            assert_eq!(place.read_again(), OLD);
+    fn another_journal_keeps_another_name_and_does_not_stop_the_edit() {
+        for destination in [CLAIM, ".tmp", MARKDOWN] {
+            for base in [OLD, THEIRS] {
+                let place = Place::new();
+                let line = Journal {
+                    base: Digest::of(base),
+                    ..another_journal()
+                }
+                .line();
+                let theirs = line.clone();
+                let result = place.intervene_after(destination, move |path, _| {
+                    replace(&path.join(JOURNAL), theirs.as_bytes());
+                });
+                assert_eq!(result.unwrap(), None, "{destination}");
+                assert_eq!(place.kept(), [line], "{destination}");
+                assert_eq!(fs::read_dir(&place.path).unwrap().count(), 2);
+                assert_eq!(place.read_again(), NEW);
+            }
         }
-    }
-
-    #[test]
-    fn another_journal_does_not_keep_the_last_text_from_its_name() {
-        let place = Place::new();
-        let other = Journal {
-            base: Digest::of(THEIRS),
-            ..another_journal()
-        };
-        let line = other.line();
-        let result = place.intervene_after(".tmp", move |path, _| {
-            replace(&path.join(JOURNAL), line.as_bytes());
-            fs::remove_file(path.join(CLAIM)).unwrap();
-        });
-        assert_eq!(result.unwrap_err().to_string(), changed().to_string());
-        assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), NEW);
-        assert_eq!(fs::read_to_string(place.path.join(JOURNAL)).unwrap(), other.line());
-        assert_eq!(fs::read_dir(&place.path).unwrap().count(), 2);
     }
 
     #[test]
@@ -1022,9 +1198,9 @@ mod tests {
                 .to_string()
                 .contains(&io::Error::from(Errno::IO).to_string())
         );
-        assert_eq!(fs::read_to_string(place.path.join(JOURNAL)).unwrap(), other.line());
-        assert_eq!(fs::read(place.path.join(CLAIM)).unwrap(), OLD);
-        assert!(!place.path.join(MARKDOWN).exists());
+        assert!(place.kept().contains(&other.line()));
+        assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), OLD);
+        assert!(!place.path.join(CLAIM).exists());
         assert_eq!(place.read_again(), OLD);
     }
 
@@ -1074,11 +1250,12 @@ mod tests {
             let result = moment::before_each(intervene, || place.save());
             let text = fs::read(place.path.join(MARKDOWN)).unwrap();
             assert!(!place.path.join(CLAIM).exists());
-            assert_eq!(result.unwrap(), Some(Refusal::Conflict));
             if replace_journal {
-                assert_eq!(text, OLD);
-                assert_eq!(fs::read(place.path.join(JOURNAL)).unwrap(), THEIRS);
+                assert_eq!(result.unwrap(), None);
+                assert_eq!(text, NEW);
+                assert_eq!(place.kept(), [std::str::from_utf8(THEIRS).unwrap()]);
             } else {
+                assert_eq!(result.unwrap(), Some(Refusal::Conflict));
                 assert_eq!(text, vec![b'x'; MOST_BYTES + 1]);
                 assert_eq!(fs::read_dir(place.path).unwrap().count(), 1);
             }
@@ -1136,104 +1313,6 @@ mod tests {
             );
             assert_eq!(place.read_again(), text);
             assert_eq!(fs::read_dir(&place.path).unwrap().count(), 1);
-        }
-    }
-
-    /// `SKILL.md` has a whole text afterwards, and nothing blocks the next reader, wherever TypeScript gets there too.
-    #[test]
-    fn a_tool_that_cleans_copies_or_restores_hidden_files_does_not_cost_the_text() {
-        use Act::{Copy, Cut, Delete, Leave, Restore};
-        let journals = [Leave, Delete, Copy, Restore, Cut(0), Cut(200)];
-        for destination in [CLAIM, ".tmp", MARKDOWN] {
-            for (journal, claim, temporary) in journals.into_iter().flat_map(|journal| {
-                [Leave, Delete, Copy].into_iter().flat_map(move |claim| {
-                    let temporaries = if destination == CLAIM {
-                        &[Leave][..]
-                    } else {
-                        &[Leave, Delete, Copy]
-                    };
-                    temporaries.iter().map(move |temporary| (journal, claim, *temporary))
-                })
-            }) {
-                let case = format!("{destination}: journal {journal:?}, claim {claim:?}, temporary {temporary:?}");
-                let place = Place::new();
-                let result = place.intervene_after(destination, move |path, _| {
-                    if let Some(file) = temporary_in(path) {
-                        temporary.on(&file);
-                    }
-                    journal.on(&path.join(JOURNAL));
-                    claim.on(&path.join(CLAIM));
-                });
-                let text = fs::read(place.path.join(MARKDOWN)).ok();
-                let nothing_is_left = match destination {
-                    CLAIM => claim == Delete && journal == Delete,
-                    MARKDOWN => false,
-                    _ => claim == Delete && temporary == Delete,
-                };
-                if nothing_is_left {
-                    assert_eq!(text, None, "{case}");
-                } else if matches!(result, Ok(Some(_))) {
-                    assert_eq!(text.as_deref(), Some(OLD), "{case}");
-                } else {
-                    assert_eq!(text.as_deref(), Some(NEW), "{case}");
-                }
-                // TypeScript is blocked there as well: nothing tells any more that the published file was the temporary one.
-                let is_untold = temporary == Copy || (temporary == Delete && claim == Copy);
-                let is_blocked = destination == MARKDOWN && is_untold;
-                let recovery = recover(&place.directory, &Directory::sync).unwrap();
-                assert_eq!(recovery == Recovery::Blocked, is_blocked, "{case}");
-                assert_eq!(fs::read(place.path.join(MARKDOWN)).ok(), text, "{case}");
-            }
-        }
-    }
-
-    /// Between any two changes, one of the files goes or gets a copy.
-    #[test]
-    fn at_no_moment_does_a_file_that_goes_or_is_copied_cost_the_text() {
-        use Act::{Copy, Delete, Restore};
-        for (name, act) in [
-            (JOURNAL, Delete),
-            (JOURNAL, Copy),
-            (JOURNAL, Restore),
-            (CLAIM, Delete),
-            (CLAIM, Copy),
-            (".tmp", Delete),
-        ] {
-            for changes in 0.. {
-                let case = format!("{act:?} {name} at {changes}");
-                let place = Place::new();
-                let path = place.path.clone();
-                let is_ending = std::rc::Rc::new(std::cell::Cell::new(false));
-                let found = is_ending.clone();
-                let intervene = move || {
-                    let line = fs::read_to_string(path.join(JOURNAL)).unwrap_or_default();
-                    found.set(line.contains("published"));
-                    match name {
-                        ".tmp" => temporary_in(&path).iter().for_each(|file| act.on(file)),
-                        _ => act.on(&path.join(name)),
-                    }
-                };
-                let (result, has_acted) = moment::meanwhile(changes, intervene, || place.save());
-                if !has_acted {
-                    break;
-                }
-                let text = fs::read(place.path.join(MARKDOWN)).unwrap();
-                match result {
-                    Ok(None) => assert_eq!(text, NEW, "{case}"),
-                    Ok(Some(refusal)) => {
-                        assert_eq!(refusal, Refusal::Conflict, "{case}");
-                        assert_eq!(text, OLD, "{case}");
-                    }
-                    Err(error) => {
-                        assert_eq!(error.to_string(), changed().to_string(), "{case}");
-                        assert_eq!(text, NEW, "{case}");
-                    }
-                }
-                let recovery = recover(&place.directory, &Directory::sync).unwrap();
-                // Without the journal nobody can tell what the last removals were. TypeScript is blocked there as well.
-                assert!(recovery == Recovery::Ready || is_ending.get(), "{case}");
-                assert_eq!(fs::read(place.path.join(MARKDOWN)).unwrap(), text, "{case}");
-            }
         }
     }
 
@@ -1438,6 +1517,19 @@ mod tests {
         for name in [changed, copied] {
             assert_eq!(fs::read(place.path.join(name)).unwrap(), THEIRS);
         }
+    }
+
+    #[test]
+    fn a_scratch_file_stays_while_nothing_has_the_name() {
+        let place = Place::new();
+        let left = place.path.join(scratch(&place.directory, &Digest::of(NEW)).unwrap());
+        fs::write(&left, NEW).unwrap();
+        fs::remove_file(place.path.join(MARKDOWN)).unwrap();
+        assert_eq!(recover(&place.directory, &Directory::sync).unwrap(), Recovery::Ready);
+        assert_eq!(fs::read(&left).unwrap(), NEW);
+        fs::write(place.path.join(MARKDOWN), OLD).unwrap();
+        assert_eq!(place.read_again(), OLD);
+        assert!(!left.exists());
     }
 
     #[test]
