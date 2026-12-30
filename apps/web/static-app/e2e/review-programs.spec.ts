@@ -34,6 +34,17 @@ const open = async (page: Page): Promise<void> => {
   await answersReader(page);
 };
 
+/** The page comes to say this without being loaded again, and says it to whoever opens it only now. */
+const says = async (page: Page, review: Locator, ...verdicts: readonly string[]): Promise<void> => {
+  for (const verdict of verdicts) {
+    await expect(review).toContainText(verdict, SOON_ENOUGH);
+  }
+  await open(page);
+  for (const verdict of verdicts) {
+    await expect(review).toContainText(verdict);
+  }
+};
+
 /** The person asks on the command line who may review, and takes the one account that may. */
 const choose = async (machine: Machine, request: DelegationRequest) => {
   const qualified = await commandLine<DelegationQualification>(machine, ['qualify'], request);
@@ -141,9 +152,8 @@ for (const kind of IS_CURRENT_APPLICATION ? [] : ENGINES) {
         evaluationId: expect.any(String),
         refusal: null,
       });
-      // The page is not loaded again, and nobody has accepted anything.
-      await expect(review).toContainText(VERIFIED, SOON_ENOUGH);
-      await expect(review).toContainText('Accepted: pending — not recorded by you.');
+      // Nobody has accepted anything.
+      await says(page, review, VERIFIED, 'Accepted: pending — not recorded by you.');
       const verifications = [{ author: 'calling-model', authorLabel: ASSISTANT, ...evaluation }];
       expect(await toldOf(assistant, machine, jobId)).toMatchObject({
         evaluations: { acceptance: null, acceptances: [], verifications },
@@ -153,8 +163,7 @@ for (const kind of IS_CURRENT_APPLICATION ? [] : ENGINES) {
       await review.getByLabel('Note (optional)').fill('The next commit explains it.');
       await press(page, button(review, 'Accept'));
       await expect(status(review, 'Recorded as accepted by you ')).toBeVisible(SOON_ENOUGH);
-      await expect(review).toContainText('Accepted: accepted (recorded ', SOON_ENOUGH);
-      await expect(review).toContainText(VERIFIED);
+      await says(page, review, 'Accepted: accepted (recorded ', VERIFIED);
 
       const acceptance = { author: 'operator', authorLabel: 'web', note: 'The next commit explains it.' };
       expect(await toldOf(assistant, machine, jobId)).toMatchObject({
