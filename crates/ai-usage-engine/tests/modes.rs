@@ -147,7 +147,7 @@ async fn one_command_that_has_changed_something_is_interrupted_after_its_source(
         (&[Signal::TERM, Signal::HUP][..], 143),
         (&[Signal::HUP, Signal::HUP, Signal::TERM], 129),
     ] {
-        let waits = "arrive; while [ ! -e \"$HOME/go\" ]; do sleep 0.01; done";
+        let waits = "arrive; until [ -e \"$HOME/go\" ]; do [ -d \"$HOME\" ] || exit 9; sleep 0.01; done";
         let machine = Machine::new(&format!("{waits}\n{}", answering()));
         let policy = |enabled| {
             let command = "set-source-enabled";
