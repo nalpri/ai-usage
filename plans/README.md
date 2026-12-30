@@ -137,7 +137,7 @@ Linux x64 and nobody here waits for it.
 | C4 | Changing the Skills on the disk, from #372 | Reviewed, draft #390 |
 | C3 | Review attempts and delegation jobs in the store | Reviewed, draft #388 |
 | C3 | Starting a review with Claude or Codex | Reviewed, draft #396 |
-| C3 | The engine starts, follows and stops the reviews, on top of #388 and #396 | In progress |
+| C3 | The engine starts, follows and stops the reviews, on top of #396 and #400 | In progress |
 | C3 | The work of a delegation in a program of its own, on top of #396 | Reviewed, draft #399 |
 | C3 | The view of a delegation and the strict reading of a qualification, on top of #385 and #388 | Reviewed, draft #392 |
 | C3 | The attention of the work and the context of a directory, on top of #385 | Reviewed, draft #391 |
@@ -147,7 +147,7 @@ Linux x64 and nobody here waits for it.
 | C1 | The course of a Session, read from the local histories | Reviewed, draft #394 |
 | C1 | A Codex Session called whole when a part is missing, a defect of main | Reviewed, draft #393 |
 | C4 | The page of the Skills, through the web server | In progress |
-| C3 | What the pages of Work, routing and delegation read, through the web server | In progress |
+| C3 | What the pages of Work, routing and delegation read, through the web server, on top of #381, #386 and #389 to #392 | Reviewed, draft #400 |
 | C4 | Which Skills the Sessions of this machine used | Reviewed, draft #397 |
 
 ### December 14 report maintenance
