@@ -43,6 +43,8 @@ pub struct Timing {
     pub event_idle: Duration,
     /// Before it connects again.
     pub reconnect: Duration,
+    /// For the engine to take a command back that nobody waits for any more.
+    pub cancellation: Duration,
 }
 
 impl Default for Timing {
@@ -51,6 +53,7 @@ impl Default for Timing {
             request: Duration::from_secs(15),
             event_idle: Duration::from_secs(15),
             reconnect: Duration::from_millis(250),
+            cancellation: Duration::from_secs(1),
         }
     }
 }

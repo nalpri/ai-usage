@@ -34,6 +34,7 @@ pub const QUICK: Timing = Timing {
     request: Duration::from_secs(5),
     event_idle: Duration::from_secs(5),
     reconnect: Duration::from_millis(1),
+    cancellation: Duration::from_secs(1),
 };
 
 pub struct Seen {
@@ -57,6 +58,8 @@ pub enum Answer {
     Never,
     /// The answer, after the engine was started again.
     AsAnotherInstance(Response),
+    /// The answer to a command, once somebody asked for the events again. Any other request gets the next answer.
+    OnceFollowedAgain(Response),
 }
 
 impl From<Response> for Answer {
@@ -139,6 +142,7 @@ async fn answer(State(script): State<Script>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let ConnectInfo(from) = parts.extensions.get::<ConnectInfo<SocketAddr>>().unwrap();
     let body = to_bytes(body, usize::MAX).await.unwrap();
+    let is_command = parts.method == Method::POST;
     script.seen.lock().unwrap().push(Seen {
         from: from.port(),
         method: parts.method,
@@ -146,7 +150,12 @@ async fn answer(State(script): State<Script>, request: Request) -> Response {
         headers: parts.headers,
         body: String::from_utf8(body.to_vec()).unwrap(),
     });
-    let answer = script.answers.lock().unwrap().pop_front();
+    let answer = {
+        let mut answers = script.answers.lock().unwrap();
+        let is_for_it = |answer: &Answer| is_command || !matches!(answer, Answer::OnceFollowedAgain(_));
+        let place = answers.iter().position(is_for_it);
+        place.and_then(|place| answers.remove(place))
+    };
     match answer {
         Some(Answer::Give(response)) => response,
         Some(Answer::AsAnotherInstance(response)) => {
@@ -154,6 +163,16 @@ async fn answer(State(script): State<Script>, request: Request) -> Response {
             response
         }
         Some(Answer::Never) => std::future::pending().await,
+        Some(Answer::OnceFollowedAgain(response)) => {
+            let times = || {
+                let seen = script.seen.lock().unwrap();
+                seen.iter().filter(|seen| seen.path == "/v1/events").count()
+            };
+            while times() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            response
+        }
         None => respond(418, "text/plain", "nothing was written down for this request"),
     }
 }
@@ -197,8 +216,16 @@ pub fn events(events: &[Value]) -> Answer {
 
 /// A stream with these events, which then says nothing more and stays open.
 pub fn open_events(events: &[Value]) -> Answer {
+    open_events_after(Duration::ZERO, events)
+}
+
+/// The same, whose first event comes this much later than the stream.
+pub fn open_events_after(wait: Duration, events: &[Value]) -> Answer {
     let frames: String = events.iter().map(frame).collect();
-    let told = futures_util::stream::iter([Ok::<_, std::io::Error>(frames)]);
+    let told = futures_util::stream::once(async move {
+        tokio::time::sleep(wait).await;
+        Ok::<_, std::io::Error>(frames)
+    });
     let body = Body::from_stream(told.chain(futures_util::stream::pending()));
     respond(200, "text/event-stream", body).into()
 }
