@@ -31,6 +31,13 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+/// How long a client has to end before it is killed.
+const GRACE: Duration = Duration::from_secs(5);
+/// How long whoever a client left behind may go on writing to its output.
+const LAST_OUTPUT: Duration = Duration::from_secs(10);
+/// How long a client that is told to end takes at most.
+pub const LONGEST_END: Duration = GRACE.saturating_add(LAST_OUTPUT);
+
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub timeout: Duration,
@@ -49,7 +56,7 @@ impl Default for Limits {
             output_bytes: 2 * 1024 * 1024,
             turns: 8,
             request: Duration::from_secs(15),
-            stop_grace: Duration::from_secs(5),
+            stop_grace: GRACE,
             patch: PatchLimits::default(),
         }
     }
