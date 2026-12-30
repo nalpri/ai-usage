@@ -248,6 +248,7 @@ jobs:
           cargo test --locked --package ai-usage-sources --lib checkouts -- --ignored
           cargo test --locked --package ai-usage-store-writer --test checkouts -- --ignored
           cargo test --locked --package ai-usage-store-writer --test codex_work -- --ignored
+          HOMES=100 cargo test --locked --package ai-usage-reports --test skills -- --ignored
           cargo test --locked --package ai-usage-sources --lib pull_requests -- --ignored
           cargo test --locked --package ai-usage-store-writer --test pull_requests -- --ignored
           cargo test --locked --package ai-usage-store-writer --test pull_request_tasks -- --ignored

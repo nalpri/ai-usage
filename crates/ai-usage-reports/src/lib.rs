@@ -13,4 +13,5 @@ pub mod quota;
 pub mod report;
 pub mod scope;
 pub mod sessions;
+pub mod skills;
 pub mod support;
