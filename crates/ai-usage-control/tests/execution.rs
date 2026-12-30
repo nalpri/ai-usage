@@ -13,8 +13,8 @@ use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
 use serde_json::{Value, json};
 use support::{
-    Answer, Engine, NEXT_INSTANCE, QUICK, accepted, cancelled, completed_event, json, open_events, published_event,
-    status, status_event,
+    Answer, Engine, NEXT_INSTANCE, QUICK, accepted, cancelled, completed_event, events, json, open_events,
+    published_event, respond, status, status_event,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -62,6 +62,29 @@ async fn the_events_are_open_before_the_command_is_sent() {
     assert_eq!(engine.requests(), FOLLOWED);
 }
 
+/// The engine closes the events before it answers, as the current client allows it to.
+#[tokio::test]
+async fn the_events_are_followed_while_the_engine_admits_the_command() {
+    let first = status_event("status-1", 0, &status());
+    let engine = Engine::start([
+        json(&status()),
+        events(std::slice::from_ref(&first)),
+        Answer::OnceFollowedAgain(respond(200, "application/json", accepted("command-1").to_string())),
+        json(&status()),
+        open_events(&[first, completed_event("detect-all", "command-1", 1)]),
+    ])
+    .await;
+    let client = engine.client(QUICK);
+    let completed = client.complete(&detect_all(), &CancellationToken::new()).await.unwrap();
+    assert_eq!(completed.output, Output::None);
+    let asked = engine.requests();
+    assert_eq!(
+        asked.iter().filter(|request| *request == "POST /v1/commands").count(),
+        1
+    );
+    assert_eq!(asked.len(), 5);
+}
+
 #[tokio::test]
 async fn a_command_that_takes_too_long_is_cancelled() {
     let engine = engine([], [json(&cancelled("command-1"))]).await;
@@ -83,7 +106,7 @@ async fn a_command_that_takes_too_long_is_cancelled() {
 /// Neither an engine that refuses to cancel nor one that says nothing hides why the wait ended.
 #[tokio::test]
 async fn a_cancelled_command_is_told_as_cancelled() {
-    for answer in [support::respond(500, "text/plain", "").into(), Answer::Never] {
+    for answer in [respond(500, "text/plain", "").into(), Answer::Never] {
         let engine = engine([], [answer]).await;
         let client = engine.client(QUICK);
         let cancelled = CancellationToken::new();

@@ -1,6 +1,7 @@
 //! A command from the moment it is sent to the moment it ended.
 
 use std::borrow::Cow;
+use std::pin::pin;
 use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
@@ -152,7 +153,19 @@ impl Client {
         };
         require_ready(status, execution.store_schema_version)?;
         *progress = Progress::Sent;
-        let result = self.execute(&execution.command, &execution.command_id).await?;
+        // The next event is waited for meanwhile. So a connection that is lost now is made again now, and the engine may be
+        // gone by the time that it would be made after the answer.
+        let mut early = None;
+        let result = {
+            let mut admission = pin!(self.execute(&execution.command, &execution.command_id));
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut admission => break result?,
+                    event = changes.next(), if early.is_none() => early = Some(event),
+                }
+            }
+        };
         if let Err(error) = result.admission {
             *progress = Progress::Ended;
             return Err(CompletionError::command(error.code, error.message));
@@ -161,7 +174,10 @@ impl Client {
             return invalid("The usage engine instance changed during command admission.");
         }
         for _ in 0..=UNRELATED_EVENTS {
-            let event = changes.next().await?;
+            let event = match early.take() {
+                Some(event) => event?,
+                None => changes.next().await?,
+            };
             if event.instance_id != result.instance_id {
                 return invalid("The usage engine instance changed before command completion.");
             }

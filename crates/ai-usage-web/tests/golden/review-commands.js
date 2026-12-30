@@ -645,7 +645,11 @@ const played = async (engines) => {
     for (const [name, engine] of Object.entries(engines)) {
       const heard = nothingHeard();
       const told = await answered(operation, engine, JSON.stringify(request), heard);
-      items.push({ operation, name, engine, isAsked: heard.commands.length === 1, ...told });
+      const isAsked = heard.commands.length === 1;
+      if (engine.isGone && !isAsked) {
+        throw new Error(`${operation} was not asked in time. Run this again when the machine is less busy.`);
+      }
+      items.push({ operation, name, engine, isAsked, ...told });
     }
   }
   return items;
@@ -656,8 +660,16 @@ const left = async () => {
     toldEvents();
     const heard = nothingHeard();
     const page = new AbortController();
-    const response = responseOf(operation, PENDING, JSON.stringify(request), heard, page.signal).catch(() => null);
+    let isOver = false;
+    const response = responseOf(operation, PENDING, JSON.stringify(request), heard, page.signal)
+      .catch(() => null)
+      .finally(() => {
+        isOver = true;
+      });
     while (heard.commands.length === 0) {
+      if (isOver) {
+        throw new Error(`${operation} was answered without a command`);
+      }
       await sleep(1);
     }
     page.abort();

@@ -19,7 +19,7 @@ pub trait Operation {
     /// Why the operation may refuse, and the status it does it with, besides what any request may be refused for.
     const FAMILIES: &'static [(Family, u16)];
     /// Whether something is done with what the request names. Half of a character reads as U+FFFD, so with one in it another
-    /// thing could be named, and the request is refused.
+    /// thing could be named, and the request is refused. An identifier is no such name: the engine draws it, and has neither.
     const ACTS_ON_NAMES: bool = false;
     /// An answer past this is a defect of the operation.
     const MAXIMUM_ANSWER_BYTES: usize = MAXIMUM_BODY_BYTES;
