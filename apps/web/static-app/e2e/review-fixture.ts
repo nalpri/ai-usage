@@ -30,7 +30,8 @@ export const FINDING = 'A comment at the end is read as code.';
 /** The name that the settings give to the account that reviews. */
 export const ROUTE = 'Claude at work';
 
-const DECLARED = {
+/** The account that reviews, as its owner declares it. */
+export const DECLARED = {
   accountScope: ACCOUNT,
   authorization: 'allowed',
   capabilities: [ACTION],
