@@ -19,6 +19,7 @@ use ai_usage_platform::event_log::EventLog;
 use ai_usage_platform::event_log::settings::DIRECTORY as LOG_DIRECTORY;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
+use ai_usage_sources::reviews::LONGEST_END;
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use ai_usage_store_writer::quota::retain_observations;
 use ai_usage_store_writer::skills::retain_exposures;
@@ -42,6 +43,7 @@ use crate::publication::demand::Publications;
 use crate::recovery::InUse;
 use crate::rendezvous_file::{PublishedRendezvous, RendezvousFileError};
 use crate::report::{self, Cleanup, Phase, StartupFailure};
+use crate::reviews::Reviews;
 use crate::schedule::state::State;
 use crate::schedule::{Collecting, Schedule, Setup};
 use crate::store::{Store, WriteError};
@@ -55,6 +57,8 @@ const QUOTA_HELPERS: &str = "quota-helpers";
 /// Once it serves, there are five at most: the rendezvous file, the commands with the sources, what runs without them, the
 /// store and the lease. With the open requests they take less than the 90 seconds after which systemd kills a service.
 const GIVING_UP: Duration = Duration::from_secs(15);
+/// The same for what runs without the commands. A review takes longer to end than a source, and its end is written then.
+const LAST_ENDS: Duration = LONGEST_END.saturating_add(Duration::from_secs(5));
 
 /// What an engine is started with.
 pub(crate) struct Settings {
@@ -231,8 +235,8 @@ async fn hold_store<Done>(
         Ok(runtime) => {
             let (done, left) = work(&runtime).await;
             let over_by = runtime.settle().await;
-            // What still runs then can still write.
-            let is_over = tokio::time::timeout_at(over_by, runtime.stop()).await.is_ok();
+            // What still runs then can still write, and a review without an end is for the next start to put right.
+            let is_over = tokio::time::timeout_at(over_by, runtime.stop()).await == Ok(true);
             (done, if is_over { left } else { Left::Work })
         }
         Err(Unstarted { failure, left }) => (Err(failure), left),
@@ -311,9 +315,13 @@ async fn be_found(
 struct Runtime {
     board: Arc<Board>,
     commands: Arc<Commands>,
+    /// Ends the reviews.
+    ending: CancellationToken,
     executing: [JoinHandle<()>; 2],
     /// Ends the schedule.
     halting: CancellationToken,
+    /// Says whether the end of every review is written.
+    reviewing: JoinHandle<bool>,
     scheduling: JoinHandle<()>,
     /// When whatever runs has to be over. Set once the commands have ended, or were given up.
     settled: OnceCell<Instant>,
@@ -369,6 +377,14 @@ impl Runtime {
             observations
         });
         let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
+        recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
+
+        go_on()?;
+        let files = ConfigFiles::of(paths);
+        let reviews = Reviews::new(*clock, environment.clone(), files, machine.clone(), store.clone());
+        let reviews = Arc::new(reviews);
+        let recovered = unless_stuck(stopping, reviews.recover()).await;
+        let recovered = recovered.ok_or(StartupFailure::Unnamed)?;
         recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
         // They may have come with the rights that a backup or another machine gave them.
         let kept = KeptExports::of(&paths.installation);
@@ -460,25 +476,34 @@ impl Runtime {
             machine,
             store: store.clone(),
             log: log.clone(),
+            reviews: Arc::clone(&reviews),
             schedule,
             halting: halting.clone(),
         });
         let executing = [Queue::Ordinary, Queue::Overtaking]
             .map(|queue| tokio::spawn(Arc::clone(&executor).serve(Arc::clone(&commands), queue)));
+        let ending = CancellationToken::new();
+        let told = ending.clone();
+        let reviewing = tokio::spawn(async move {
+            told.cancelled().await;
+            reviews.shut_down().await.is_ok()
+        });
         board.is_now(Readiness::Ready);
         Ok(Self {
             board,
             commands,
+            ending,
             executing,
             halting,
+            reviewing,
             scheduling,
             settled: OnceCell::new(),
         })
     }
 
-    /// Takes no more commands, starts nothing by itself any more, and stops the sources. Returns once the commands that ran
-    /// were told to have ended, or were given up, and says when whatever still runs has to be over. Who comes second waits
-    /// for nothing again.
+    /// Takes no more commands, starts nothing by itself any more, and stops the sources and the reviews. Returns once the
+    /// commands that ran were told to have ended, or were given up, and says when whatever still runs has to be over. Who
+    /// comes second waits for nothing again.
     ///
     /// A command that has changed something may still wait for a source, or for the report that shows the change. So the
     /// sources are stopped after it.
@@ -487,18 +512,21 @@ impl Runtime {
             self.commands.close();
             drop(tokio::time::timeout(GIVING_UP, self.commands.settled()).await);
             self.halting.cancel();
-            let over_by = Instant::now() + GIVING_UP;
+            self.ending.cancel();
+            let over_by = Instant::now() + LAST_ENDS;
             drop(tokio::time::timeout_at(over_by, self.commands.settled()).await);
             over_by
         };
         *self.settled.get_or_init(settling).await
     }
 
-    /// Waits for the programs the sources started, and for the commands that cannot be stopped.
-    async fn stop(self) {
+    /// Waits for the programs the sources started, for the commands that cannot be stopped, and for the reviews. Says
+    /// whether the end of each review is written.
+    async fn stop(self) -> bool {
         let [ordinary, overtaking] = self.executing;
-        // None of them fails: what a command or a source does wrong ends with it.
-        drop(tokio::join!(self.scheduling, ordinary, overtaking));
+        // Of the others none fails: what a command or a source does wrong ends with it.
+        let (_, _, _, ended) = tokio::join!(self.scheduling, ordinary, overtaking, self.reviewing);
+        ended.unwrap_or(false)
     }
 }
 
@@ -636,20 +664,48 @@ mod tests {
         let runtime = Runtime {
             board,
             commands,
+            ending: CancellationToken::new(),
             executing: [endless(), endless()],
             halting: CancellationToken::new(),
+            reviewing: tokio::spawn(std::future::pending()),
             scheduling: endless(),
             settled: OnceCell::new(),
         };
         let told = Instant::now();
         let mut settling = std::pin::pin!(runtime.settle());
         assert!(tokio::time::timeout(GIVING_UP / 2, &mut settling).await.is_err());
-        // The sources go on, for the command may need them.
-        assert!(!runtime.halting.is_cancelled());
+        // The sources go on, for the command may need them. So do the reviews, for it may be starting one.
+        assert!(!runtime.halting.is_cancelled() && !runtime.ending.is_cancelled());
         let over_by = settling.await;
-        assert!(runtime.halting.is_cancelled());
-        assert_eq!(told.elapsed(), 2 * GIVING_UP);
+        assert!(runtime.halting.is_cancelled() && runtime.ending.is_cancelled());
+        assert_eq!(told.elapsed(), GIVING_UP + LAST_ENDS);
         assert_eq!((runtime.settle().await, over_by), (over_by, Instant::now()));
+    }
+
+    /// Its client ignores that it has to end, and whoever that left behind goes on writing. The end is written after that.
+    #[tokio::test(start_paused = true)]
+    async fn a_review_is_waited_for_as_long_as_its_client_may_take_to_end() {
+        let board = board();
+        let commands = Arc::new(Commands::new(Arc::clone(&board), clock(), no_files()));
+        let ending = CancellationToken::new();
+        let told = ending.clone();
+        let done = || tokio::spawn(std::future::ready(()));
+        let runtime = Runtime {
+            board,
+            commands,
+            ending,
+            executing: [done(), done()],
+            halting: CancellationToken::new(),
+            reviewing: tokio::spawn(async move {
+                told.cancelled().await;
+                tokio::time::sleep(LONGEST_END + Duration::from_secs(1)).await;
+                true
+            }),
+            scheduling: done(),
+            settled: OnceCell::new(),
+        };
+        let over_by = runtime.settle().await;
+        assert_eq!(tokio::time::timeout_at(over_by, runtime.stop()).await, Ok(true));
     }
 
     #[test]

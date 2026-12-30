@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_config::update::Section;
 use ai_usage_control::bounds;
-use ai_usage_control::command::{Command, FileInput, fresh_report_sources};
+use ai_usage_control::command::{Command, FileInput, ReviewAction, fresh_report_sources};
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
 use ai_usage_control::source_control::SourceEntry;
@@ -28,6 +28,7 @@ use crate::handed_files::HandedFiles;
 use crate::kept_exports::{Kept, KeptExports};
 use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
+use crate::reviews::Reviews;
 use crate::schedule::{Demand, Ended, Schedule, Unanswered};
 use crate::store::{Store, WriteError};
 
@@ -40,6 +41,7 @@ pub(crate) struct Executor {
     pub(crate) machine: OwnMachine,
     pub(crate) merges: Merges,
     pub(crate) log: EventLog,
+    pub(crate) reviews: Arc<Reviews>,
     pub(crate) schedule: Schedule,
     pub(crate) store: Store,
     /// Ends the schedule.
@@ -195,14 +197,18 @@ impl Executor {
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
             Command::WorkThread { input } => self.change_task(input).await,
+            Command::StartReviewAttempt {
+                action: ReviewAction::ReadOnlyReview,
+                candidate_id,
+                target,
+            } => self.reviews.start(candidate_id, target).await,
+            Command::StopReviewAttempt { attempt_id } => self.reviews.stop(attempt_id).await,
+            Command::ReleaseReviewReservation { attempt_id } => self.reviews.release(attempt_id).await,
             Command::CancelDelegation { .. }
             | Command::QualifyDelegation { .. }
             | Command::QualifyReviewRouting { .. }
             | Command::RecordDelegationEvaluation { .. }
-            | Command::ReleaseReviewReservation { .. }
             | Command::StartDelegation { .. }
-            | Command::StartReviewAttempt { .. }
-            | Command::StopReviewAttempt { .. }
             | Command::UpdateDelegationConfig { .. } => Err(CommandFailure::NotPorted),
         }
     }
