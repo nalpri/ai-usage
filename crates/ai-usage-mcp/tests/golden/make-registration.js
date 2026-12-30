@@ -100,6 +100,12 @@ const build = async (home, before, answers) => {
   }
 };
 
+/** The text of a file, with `<ff>` for the byte that is none. */
+const told = (bytes) => {
+  const place = bytes.indexOf(255);
+  return place === -1 ? bytes.toString() : `${bytes.subarray(0, place)}<ff>${bytes.subarray(place + 1)}`;
+};
+
 /** Everything below the home, opened to be read. */
 const found = async (home, place = '') => {
   const entries = {};
@@ -117,7 +123,7 @@ const found = async (home, place = '') => {
       Object.assign(entries, OWN.has(inside) ? {} : await found(home, inside));
     } else {
       await chmod(whole, 0o600);
-      entries[inside] = file(shortened(await readFile(whole, 'utf8'), home), mode);
+      entries[inside] = file(shortened(told(await readFile(whole)), home), mode);
     }
   }
   return entries;
@@ -191,6 +197,9 @@ const COMMENTED = `{
   "mcp": { "servers": {} },
 }`;
 
+/** What JavaScript reads, and no text in Rust holds as it is. */
+const ODD = '"x":[1e400,-1e400,"\\ud800","\\ude00\\ud83d","<ff>"]';
+
 const LOCKS = 'kept/skills-projection-locks';
 const lockFile = (locked) => `${LOCKS}/<lock of ${locked}>.lock`;
 
@@ -229,6 +238,9 @@ const OPEN_CODE_CASES = [
   configured('a trailing comma', '{"theme":"x",}'),
   configured('a byte order mark', '\ufeff{}'),
   configured('registered, with comments', `/* Mine */ ${REGISTERED}`),
+  configured('odd values', `{${ODD}}`),
+  configured('odd values beside the registered server', `{${ODD},${REGISTERED.slice(1)}`),
+  configured('odd values and comments', `// Mine\n{${ODD}}`),
   ...[
     '',
     'no JSON',
@@ -239,6 +251,7 @@ const OPEN_CODE_CASES = [
     '{"mcp":3}',
     '{"mcp":null}',
     '{"mcp":{"servers":[]}}',
+    '{"mcp":{"servers":1e400}}',
     '{} /*',
   ].map((text) => configured(`a file that is no configuration: ${text}`, text)),
   openCode('no configuration in the other file', { [JSON_FILE]: file('{}'), [JSONC_FILE]: file('// Mine') }),
@@ -383,9 +396,18 @@ const JSON_CASES = [
   project('comments', `// Mine\n${MANAGED}`),
   project('a trailing comma', '{"mcpServers":{},}'),
   project('a byte order mark', '\ufeff{}'),
-  ...['', '[]', 'null', '3', '{"mcpServers":null}', '{"mcpServers":[]}', '{"mcpServers":3}'].map((text) =>
-    project(`no configuration: ${text}`, text),
-  ),
+  project('odd values', `{${ODD}}`),
+  project('odd values beside the registered server', `{${ODD},${MANAGED.slice(1)}`),
+  ...[
+    '',
+    '[]',
+    'null',
+    '3',
+    '{"mcpServers":null}',
+    '{"mcpServers":[]}',
+    '{"mcpServers":3}',
+    '{"mcpServers":1e400}',
+  ].map((text) => project(`no configuration: ${text}`, text)),
   project('the largest file', '{"x":"<x*1048568>"}'),
   // Its first MiB is valid JSON even if a reader truncates it.
   project('a file that is too large', '{"x":"<x*1048568>"} '),
@@ -410,13 +432,6 @@ const JSON_CASES = [
       { AI_USAGE_ENGINE_STATE_DIR: '<home>/kept' },
     ),
   ),
-];
-
-// The TypeScript application can write these again. The Rust application leaves them alone.
-const NOT_REWRITABLE = [
-  project('a number out of range', '{"x":1e400}'),
-  project('half of a character', '{"x":"\\ud800"}'),
-  project('a byte outside UTF-8', '{"x":"<ff>"}'),
 ];
 
 const CONFIGURATION = '.codex/config.toml';
@@ -492,8 +507,7 @@ const recorded = async (cases) => {
 const withOpenCode = await recorded(OPEN_CODE_CASES);
 const withCodex = await recorded(CODEX_CASES);
 const withJson = await recorded(JSON_CASES);
-const notRewritable = await recorded(NOT_REWRITABLE);
 await Bun.write(
   path.join(import.meta.dir, 'registration.json'),
-  `{\n"codex": ${JSON.stringify(CODEX)},\n"withOpenCode": ${withOpenCode},\n"withCodex": ${withCodex},\n"withJson": ${withJson},\n"notRewritable": ${notRewritable}\n}\n`,
+  `{\n"codex": ${JSON.stringify(CODEX)},\n"withOpenCode": ${withOpenCode},\n"withCodex": ${withCodex},\n"withJson": ${withJson}\n}\n`,
 );

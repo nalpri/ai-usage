@@ -430,6 +430,66 @@
  "errors": ""
 },
 {
+ "about": "odd values",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"]}"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": [\n    null,\n    null,\n    \"\\ud800\",\n    \"\\ude00\\ud83d\",\n    \"�\"\n  ],\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "odd values beside the registered server",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"],\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "odd values and comments",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "// Mine\n{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"]}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (jsonc-not-rewritable): The OpenCode configuration file holds comments or trailing commas that a rewrite would drop.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
  "about": "a file that is no configuration: ",
  "line": [
   "opencode"
@@ -584,6 +644,24 @@
    "kind": "file",
    "mode": "644",
    "text": "{\"mcp\":{\"servers\":[]}}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: {\"mcp\":{\"servers\":1e400}}",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":1e400}}"
   }
  },
  "after": {},
@@ -2959,6 +3037,50 @@
  "errors": "ai-usage MCP registration failed.\n"
 },
 {
+ "about": "odd values",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"]}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": [\n    null,\n    null,\n    \"\\ud800\",\n    \"\\ude00\\ud83d\",\n    \"�\"\n  ],\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "odd values beside the registered server",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"],\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
  "about": "no configuration: ",
  "line": [
   "json",
@@ -3084,6 +3206,25 @@
    "kind": "file",
    "mode": "644",
    "text": "{\"mcpServers\":3}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: {\"mcpServers\":1e400}",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":1e400}"
   }
  },
  "after": {},
@@ -3406,83 +3547,6 @@
    "kind": "file",
    "mode": "600",
    "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
-  }
- },
- "code": 0,
- "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
- "errors": ""
-}
-],
-"notRewritable": [
-{
- "about": "a number out of range",
- "line": [
-  "json",
-  "<home>/project/.mcp.json"
- ],
- "environment": {},
- "before": {
-  "project/.mcp.json": {
-   "kind": "file",
-   "mode": "644",
-   "text": "{\"x\":1e400}"
-  }
- },
- "after": {
-  "project/.mcp.json": {
-   "kind": "file",
-   "mode": "644",
-   "text": "{\n  \"x\": null,\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
-  }
- },
- "code": 0,
- "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
- "errors": ""
-},
-{
- "about": "half of a character",
- "line": [
-  "json",
-  "<home>/project/.mcp.json"
- ],
- "environment": {},
- "before": {
-  "project/.mcp.json": {
-   "kind": "file",
-   "mode": "644",
-   "text": "{\"x\":\"\\ud800\"}"
-  }
- },
- "after": {
-  "project/.mcp.json": {
-   "kind": "file",
-   "mode": "644",
-   "text": "{\n  \"x\": \"\\ud800\",\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
-  }
- },
- "code": 0,
- "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
- "errors": ""
-},
-{
- "about": "a byte outside UTF-8",
- "line": [
-  "json",
-  "<home>/project/.mcp.json"
- ],
- "environment": {},
- "before": {
-  "project/.mcp.json": {
-   "kind": "file",
-   "mode": "644",
-   "text": "{\"x\":\"<ff>\"}"
-  }
- },
- "after": {
-  "project/.mcp.json": {
-   "kind": "file",
-   "mode": "644",
-   "text": "{\n  \"x\": \"�\",\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
   }
  },
  "code": 0,

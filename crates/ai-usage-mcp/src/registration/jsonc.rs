@@ -3,8 +3,7 @@
 use ai_usage_domain::json_input;
 use serde_json::Value;
 
-pub(super) fn read(text: &[u8]) -> Option<Value> {
-    let text = str::from_utf8(text).ok()?;
+pub(super) fn read(text: &str) -> Option<Value> {
     json_input::from_str(&plain(text.strip_prefix('\u{feff}').unwrap_or(text))?).ok()
 }
 
@@ -56,7 +55,7 @@ mod tests {
 
     #[test]
     fn comments_and_trailing_commas_are_no_part_of_a_document() {
-        let text = br#"// "first": 1,
+        let text = r#"// "first": 1,
             { /* "second": 2, */ "a": [1, 2 /* , 3 */ , ], // , }
               "b": "// no comment, /* none */ \" ,]", "c\\": {}, }"#;
         let document = json!({ "a": [1, 2], "b": "// no comment, /* none */ \" ,]", "c\\": {} });
@@ -79,7 +78,7 @@ mod tests {
             "{/}",
             ",",
         ] {
-            assert_eq!(read(text.as_bytes()), None, "{text}");
+            assert_eq!(read(text), None, "{text}");
         }
     }
 }

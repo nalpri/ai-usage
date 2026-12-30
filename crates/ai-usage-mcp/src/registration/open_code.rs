@@ -56,7 +56,7 @@ fn register_in(directory: &Directory, target: &Target, program: &str) -> Result<
         return Err(Reason::JsoncNotRewritable.into());
     }
     let mcp = written.content.entry("mcp").or_insert_with(|| json!({}));
-    mcp["servers"][SERVER] = entry(program);
+    mcp["servers"][SERVER] = written.exact.adopted(entry(program));
     write(&written, &beside, directory)?;
     Ok(Registered::Created)
 }

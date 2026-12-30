@@ -27,6 +27,7 @@ use support::{Home, LONGEST, program};
 /// What the tests put beside the configuration, and what the server keeps for itself.
 const OWN: [&str; 4] = ["programs", "state", "temporary", "work"];
 const OPEN_CODE: &str = ".config/opencode/opencode.json";
+const PROJECT: &str = "project/.mcp.json";
 /// The directories of the clients. Each has a lock, which the TypeScript application takes as well.
 const LOCKED: [&str; 3] = [".codex", ".config/opencode", "project"];
 const CREATED: &str = "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n";
@@ -42,7 +43,6 @@ struct Recorded {
     with_open_code: Vec<Case>,
     with_codex: Vec<Case>,
     with_json: Vec<Case>,
-    not_rewritable: Vec<Case>,
 }
 
 #[derive(Deserialize)]
@@ -92,27 +92,6 @@ fn codex_is_asked_what_it_was_asked_in_typescript() {
 fn a_json_configuration_becomes_what_it_became_in_typescript() {
     for case in recorded().with_json {
         replay(case, "");
-    }
-}
-
-#[test]
-fn a_document_that_cannot_be_written_again_stays_byte_for_byte() {
-    let cases = recorded();
-    // The same fixed failure as for any other invalid JSON.
-    let failure = cases.with_json.iter().find(|case| case.code == 1).unwrap();
-    for case in cases.not_rewritable {
-        let home = Home::new();
-        let about = &case.about;
-        let name = case.before.keys().next().unwrap();
-        assert!(case.after.contains_key(name), "TypeScript did not rewrite {about}");
-        build(&home, &case, "");
-        let path = home.at(name);
-        let bytes = fs::read(&path).unwrap();
-        let output = register(&home).arg("json").arg(&path).output().unwrap();
-        assert_eq!(output.status.code(), Some(failure.code), "{about}");
-        assert_eq!(output.stdout, failure.output.as_bytes(), "{about}");
-        assert_eq!(output.stderr, failure.errors.as_bytes(), "{about}");
-        assert_eq!(fs::read(path).unwrap(), bytes, "{about}");
     }
 }
 
@@ -194,10 +173,11 @@ fn build(home: &Home, case: &Case, codex: &str) {
         fs::create_dir_all(place.parent().unwrap()).unwrap();
         match entry {
             Entry::Directory { .. } => fs::create_dir(place),
-            Entry::File { text, .. } => match text.split_once("<ff>") {
-                Some((start, end)) => fs::write(place, [start.as_bytes(), &[0xff], end.as_bytes()].concat()),
-                None => fs::write(place, expanded(home, text)),
-            },
+            Entry::File { text, .. } => {
+                let text = expanded(home, text);
+                let parts: Vec<&[u8]> = text.split("<ff>").map(str::as_bytes).collect();
+                fs::write(place, parts.join(&[0xff][..]))
+            }
             Entry::Link { target } => symlink(expanded(home, target), place),
         }
         .unwrap();
@@ -239,7 +219,9 @@ fn look(home: &Home, place: &str, found: &mut BTreeMap<String, Entry>) {
             Entry::Directory { mode }
         } else {
             fs::set_permissions(entry.path(), Permissions::from_mode(0o600)).unwrap();
-            let text = fs::read_to_string(entry.path()).unwrap();
+            let bytes = fs::read(entry.path()).unwrap();
+            let parts: Vec<&[u8]> = bytes.split(|byte| *byte == 0xff).collect();
+            let text = String::from_utf8(parts.join(&b"<ff>"[..])).unwrap();
             Entry::File { mode, text }
         };
         found.insert(name, entry);
@@ -340,18 +322,21 @@ fn the_registered_command_does_not_depend_on_how_it_was_typed() {
     assert_eq!(*command, json!([program]));
 }
 
-/// What a registration in OpenCode says that comes while somebody else has the lock. That one still does something once the
-/// registration is there.
-fn behind_another(home: &Home, then: impl FnOnce()) -> String {
-    let [state, target] = ["state", ".config/opencode"].map(|place| home.at(place).to_str().unwrap().to_owned());
+/// What a registration in this file says that comes while somebody else has the lock. That one still does something once
+/// the registration is there.
+fn behind_another(home: &Home, file: &str, then: impl FnOnce()) -> String {
+    let directory = Path::new(file).parent().unwrap().to_str().unwrap();
+    let [state, target] = ["state", directory].map(|place| home.at(place).to_str().unwrap().to_owned());
     let registration = alone_at(&state, &target, &Clock::from_environment().unwrap(), || {
         let locks = home.at("state/skills-projection-locks");
         fs::set_permissions(&locks, Permissions::from_mode(0o750)).unwrap();
         let mut registration = register(home);
-        registration
-            .arg("opencode")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        if file == OPEN_CODE {
+            registration.arg("opencode");
+        } else {
+            registration.arg("json").arg(home.at(file));
+        }
+        registration.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut registration = registration.spawn().unwrap();
         // Whoever comes for a lock closes the directory of all of them first.
         let begun = Instant::now();
@@ -375,10 +360,22 @@ fn behind_another(home: &Home, then: impl FnOnce()) -> String {
 #[test]
 fn a_registration_sees_what_the_one_before_it_wrote() {
     let home = with_open_code("{}");
-    let another = r#"{"mcp":{"servers":{"ai-usage-memory":{"type":"local","command":["another"]}}}}"#;
-    let write = || fs::write(home.at(OPEN_CODE), another).unwrap();
-    assert_eq!(behind_another(&home, write), REFUSED);
-    assert_eq!(fs::read_to_string(home.at(OPEN_CODE)).unwrap(), another);
+    fs::create_dir(home.at("project")).unwrap();
+    fs::write(home.at(PROJECT), "{}").unwrap();
+    for (file, another) in [
+        (
+            OPEN_CODE,
+            r#"{"mcp":{"servers":{"ai-usage-memory":{"type":"local","command":["another"]}}}}"#,
+        ),
+        (
+            PROJECT,
+            r#"{"mcpServers":{"ai-usage-memory":{"args":[],"command":"another"}}}"#,
+        ),
+    ] {
+        let write = || fs::write(home.at(file), another).unwrap();
+        assert_eq!(behind_another(&home, file, write), REFUSED, "{file}");
+        assert_eq!(fs::read_to_string(home.at(file)).unwrap(), another);
+    }
 }
 
 #[test]
@@ -392,7 +389,10 @@ fn a_directory_that_took_the_place_of_another_is_left_alone() {
         fs::write(home.at(OPEN_CODE), registered).unwrap();
     };
     // Not even what it finds there is told.
-    assert_eq!(behind_another(&home, replace), "ai-usage MCP registration failed.\n");
+    assert_eq!(
+        behind_another(&home, OPEN_CODE, replace),
+        "ai-usage MCP registration failed.\n"
+    );
     let moved = home.at(".config/moved/opencode.json");
     assert_eq!(fs::read_to_string(moved).unwrap(), "{}");
 }
