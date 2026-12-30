@@ -319,7 +319,7 @@ say '{"type":"turn.completed","usage":{"cached_input_tokens":50,"input_tokens":1
     teller.cancels(&left).await;
 
     // It is told to end while a review and a job go on.
-    let stays = r#"case "$(basename "$0")" in codex) until [ -e "$HOME/go-last" ]; do sleep 0.01; done;; esac"#;
+    let stays = format!("case \"$(basename \"$0\")\" in codex) {};; esac", until("go-last"));
     machine.behaves_always(&clients(&format!("{}{stays}\n{INIT}{THREAD}stay", until("go-both"))));
     teller.asks(review()).await;
     lets(machine, "go-both");

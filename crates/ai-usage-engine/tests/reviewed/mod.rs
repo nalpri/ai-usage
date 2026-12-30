@@ -51,7 +51,7 @@ pub fn alone_until(file: &str, what: &str) -> String {
     format!(
         r#"/bin/sh -c 'echo > "$1"
 {looks}' - "$HOME/alone-$$" &
-until [ -e "$HOME/alone-$$" ]; do sleep 0.01; done
+until [ -e "$HOME/alone-$$" ]; do [ -d "$HOME" ] || exit 9; sleep 0.01; done
 {what}wait
 "#
     )
