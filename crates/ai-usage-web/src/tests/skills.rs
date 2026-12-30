@@ -27,6 +27,7 @@ use axum::http::{Request, StatusCode};
 use axum::{Extension, Router};
 use futures_util::FutureExt as _;
 use reqwest::RequestBuilder;
+use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
@@ -150,6 +151,20 @@ impl Place {
         serde_json::from_str(&text).unwrap()
     }
 
+    /// A store whose Sessions ran in this directory.
+    fn store(&self, golden: &Value, name: &str) -> Store {
+        let change = self.within(golden["stores"][name].as_str().unwrap_or_default());
+        let of_place = "UPDATE served_report_rows SET source_row_json = replace(source_row_json, '<root>'";
+        let damage = format!("{of_place}, '{}'); PRAGMA foreign_keys = OFF; {change}", self.root);
+        let store = Store::new(golden, "sessions").change(&damage);
+        match name {
+            "empty file" => fs::write(store.path(), "").unwrap(),
+            "damaged" => fs::write(store.path(), "Not SQLite").unwrap(),
+            _ => {}
+        }
+        store
+    }
+
     /// The settings of the library with these directories.
     fn settings(&self, targets: &[&str]) -> Value {
         let target = |path: &&str| {
@@ -178,14 +193,6 @@ impl Place {
         let switches = self.at("library/.skill-tracker/state.json.ai-usage.lock");
         let markdown = self.at(&format!("{NOTES}.ai-usage.lock"));
         [switches, markdown, of_target(FIRST), of_target(SECOND)]
-    }
-
-    /// A store whose Sessions ran in this directory.
-    fn store(&self, golden: &Value, name: &str) -> Store {
-        let change = golden["stores"][name].as_str().unwrap_or_default();
-        let of_place = "UPDATE served_report_rows SET source_row_json = replace(source_row_json, '<root>'";
-        let damage = format!("{of_place}, '{}'); PRAGMA foreign_keys = OFF; {change}", self.root);
-        Store::new(golden, "sessions").change(&damage)
     }
 
     /// Of a server of the person whose home is there.
@@ -248,12 +255,21 @@ fn sending(server: &Server, procedure: &str, body: impl Into<String>) -> Request
     server.post(&path, body).header("origin", &server.origin)
 }
 
+fn courses(golden: &Value) -> impl Iterator<Item = &Value> {
+    golden["courses"].as_array().unwrap().iter()
+}
+
+/// Whether a course asks how the Skills are used, at the moment of the golden file.
+fn is_about_use(course: &Value) -> bool {
+    course["steps"][0]["ask"] == "observations"
+}
+
 #[tokio::test]
 async fn the_skills_are_shown_and_changed_as_by_the_typescript_application() {
     let golden = golden();
     let long = long_texts(&golden);
     let mut asked = BTreeSet::new();
-    for course in golden["courses"].as_array().unwrap() {
+    for course in courses(&golden).filter(|course| !is_about_use(course)) {
         let place = Place::new();
         place.plant(&course["entries"]);
         let store = course["store"].as_str().map(|name| place.store(&golden, name));
@@ -285,12 +301,7 @@ async fn the_skills_are_shown_and_changed_as_by_the_typescript_application() {
             assert_eq!(json!(status.as_u16()), step["status"], "{context}: {answer:#}");
             assert_eq!(answer, expected, "{context}");
             let after = place.listing();
-            let disk = json!({
-                "gone": before.difference(&after).collect::<Vec<_>>(),
-                "new": after.difference(&before).collect::<Vec<_>>(),
-            });
-            let unchanged = json!({ "gone": [], "new": [] });
-            assert_eq!(disk, *step.get("disk").unwrap_or(&unchanged), "{context}");
+            assert_disk(step, [&before, &after], &context);
             before = after;
             server
                 .told
@@ -358,6 +369,80 @@ async fn projects_with_settings_that_change() {
         in_order(&mut expected);
         assert_eq!((status, answer), (StatusCode::OK, expected), "{procedure}");
     }
+}
+
+/// What a step did to the files, against what the golden file has of it.
+fn assert_disk(step: &Value, [before, after]: [&BTreeSet<String>; 2], context: &str) {
+    let disk = json!({
+        "gone": before.difference(after).collect::<Vec<_>>(),
+        "new": after.difference(before).collect::<Vec<_>>(),
+    });
+    let unchanged = json!({ "gone": [], "new": [] });
+    assert_eq!(disk, *step.get("disk").unwrap_or(&unchanged), "{context}");
+}
+
+/// The answers are compared as they are written, with the order of their members.
+#[tokio::test]
+async fn how_the_skills_are_used_is_told_in_the_bytes_of_the_typescript_application() {
+    let golden = golden();
+    let moment = jiff::Timestamp::from_millisecond(golden["clock"].as_i64().unwrap()).unwrap();
+    let mut statuses = BTreeSet::new();
+    for course in courses(&golden).filter(|course| is_about_use(course)) {
+        let place = Place::new();
+        place.plant(&course["entries"]);
+        let store = course["store"].as_str().map(|name| place.store(&golden, name));
+        let database = store.as_ref().map_or_else(|| place.at("no-store.sqlite"), Store::path);
+        // Another program is in the middle of a change.
+        let _held = (course["store"] == "busy").then(|| {
+            let connection = Connection::open(&database).unwrap();
+            connection.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            connection
+        });
+        let clock = Clock::frozen(moment);
+        let server = Parts {
+            clock,
+            ..place.parts(database)
+        }
+        .serve()
+        .await;
+        let mut before = place.listing();
+        let steps = course["steps"].as_array().unwrap();
+        for (index, step) in steps.iter().enumerate() {
+            if !step["change"].is_null() {
+                place.plant(&step["change"]);
+                before = place.listing();
+                continue;
+            }
+            let procedure = step["ask"].as_str().unwrap();
+            let context = format!("{}, step {index}: {procedure}", course["name"]);
+            let response = sending(&server, procedure, step["body"].as_str().unwrap())
+                .send()
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let answer = response.text().await.unwrap();
+            assert_eq!(json!(status), step["status"], "{context}: {answer}");
+            let same = step["same"]
+                .as_u64()
+                .map(|earlier| &steps[usize::try_from(earlier).unwrap()]);
+            let expected = place.within(&same.unwrap_or(step)["answer"].to_string());
+            if procedure == "observations" {
+                statuses.insert(status);
+                assert_eq!(answer, expected, "{context}");
+            } else {
+                // The switches of the source state have another order in each application.
+                let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+                assert_eq!(read(&answer), read(&expected), "{context}");
+            }
+            let after = place.listing();
+            assert_disk(step, [&before, &after], &context);
+            before = after;
+            server
+                .told
+                .assert(&format!("/api/v1/skills/{procedure}"), step, &context);
+        }
+    }
+    assert_eq!(statuses, BTreeSet::from([200, 503]));
 }
 
 const FIRST: &str = "home/first";

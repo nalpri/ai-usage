@@ -73,6 +73,7 @@ macro_rules! for_each_operation {
             skills::CreateTargetDirectory,
             skills::KnownProjectPaths,
             skills::ManagedMarkdown,
+            skills::Observations,
             skills::PreviewReconcileAll,
             skills::ProjectInventories,
             skills::ProjectMarkdown,

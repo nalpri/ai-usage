@@ -5,6 +5,7 @@
 //! Lengths are counted in UTF-16 units, unless bytes are named.
 
 mod library;
+mod observations;
 mod project;
 mod request;
 mod settings;
@@ -17,6 +18,7 @@ use utoipa::openapi::{Ref, RefOr, Schema};
 use utoipa::{PartialSchema, ToSchema};
 
 pub use self::library::*;
+pub use self::observations::*;
 pub use self::project::*;
 pub use self::request::*;
 pub use self::settings::*;
@@ -43,6 +45,21 @@ const FAMILIES: &[(Family, u16)] = &[
     (Family::SkillsConflict, 409),
     (Family::Unavailable, 503),
 ];
+
+/// What this machine has seen of each Skill and what its installation tells us about that evidence.
+#[derive(Clone, Copy, Debug)]
+pub struct Observations;
+
+impl Operation for Observations {
+    const ID: &'static str = "skills.observations";
+    const SUMMARY: &'static str = "The evidence of use of each Skill on this machine, and the verdict it supports.";
+    const ACCESS: Access = Access::Query;
+    const FAMILIES: &'static [(Family, u16)] = FAMILIES;
+    const MAXIMUM_ANSWER_BYTES: usize = 2 * 1024 * 1024;
+
+    type Request = EmptyRequest;
+    type Answer = SkillObservations;
+}
 
 /// The library and its links.
 #[derive(Clone, Copy, Debug)]

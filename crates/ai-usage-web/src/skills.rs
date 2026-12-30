@@ -9,6 +9,7 @@
 
 mod disk;
 mod known_projects;
+mod observations;
 mod wire;
 
 use std::convert::Infallible;
@@ -17,6 +18,7 @@ use std::path::PathBuf;
 
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::sections;
+use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_config::update::Section;
 use ai_usage_contract::bounds;
 use ai_usage_contract::operation::Operation;
@@ -29,7 +31,7 @@ use ai_usage_skills::library::Library;
 use ai_usage_skills::settings::Settings;
 use ai_usage_store::local_projects::{LocalProject, local_projects};
 use ai_usage_store::served::ServedRevision;
-use ai_usage_store::{StoreError, StoreErrorReason, text_order};
+use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot, text_order};
 use serde_json::Value;
 
 pub(crate) use self::disk::Disk;
@@ -200,6 +202,15 @@ impl Files {
         Library::new(settings, self.home.to_str()?, self.clock).ok()
     }
 
+    /// Both from one look at the settings.
+    fn settings_and_policies(&self) -> Option<(Settings, SourcePolicies)> {
+        let read = self.configuration.read_effective().ok()?;
+        Some((
+            Settings::new(read.skills.unwrap_or_default()).ok()?,
+            read.source_policies,
+        ))
+    }
+
     fn save(&self, settings: contract::SkillsConfig) -> Option<()> {
         // Nothing is written next to settings that nobody can read.
         self.configuration.read_effective().ok()?;
@@ -239,12 +250,7 @@ impl Services {
         &self,
         work: impl FnOnce(&Files) -> Option<O::Answer> + Send + 'static,
     ) -> Result<Encoded<O>, Failure> {
-        let answered = self.with_files::<O, _>(move |files| {
-            let answer = work(files)?;
-            bounds::check(&answer).ok()?;
-            Encoded::within(&answer, O::MAXIMUM_ANSWER_BYTES).ok()
-        });
-        answered.await
+        self.with_files::<O, _>(|files| encode::<O>(&work(files)?)).await
     }
 
     async fn with_files<O: Operation, T: Send + 'static>(
@@ -263,17 +269,12 @@ impl Services {
     /// Where the Sessions of the report ran that is served. Without a store or a report there are none.
     async fn projects_of_sessions<O: Operation>(&self) -> Result<Vec<LocalProject>, Failure> {
         let clock = self.clock;
-        let read = self.read_served(move |snapshot| {
-            let now = || clock.now().as_millisecond();
-            ServedRevision::read_when(snapshot, None, now, |revision| {
-                local_projects(revision, &text_order::TextOrder::new()?)
-            })
-        });
+        let read = self.read_served(move |snapshot| session_projects(snapshot, clock));
         read.await?.or_else(|error: StoreError| match error.reason() {
-            StoreErrorReason::StoreMissing
-            | StoreErrorReason::RevisionUnavailable
-            | StoreErrorReason::RevisionExpired => Ok(Vec::new()),
-            StoreErrorReason::Busy
+            StoreErrorReason::StoreMissing => Ok(Vec::new()),
+            StoreErrorReason::RevisionUnavailable
+            | StoreErrorReason::RevisionExpired
+            | StoreErrorReason::Busy
             | StoreErrorReason::Corrupt
             | StoreErrorReason::InvalidInput
             | StoreErrorReason::MachineUnavailable
@@ -286,6 +287,29 @@ impl Services {
             | StoreErrorReason::StorageFailure => Err(unavailable::<O>()),
         })
     }
+}
+
+/// A machine can have a history of Skills before it has a current report.
+fn session_projects(snapshot: &StoreSnapshot, clock: Clock) -> Result<Vec<LocalProject>, StoreError> {
+    let now = || clock.now().as_millisecond();
+    ServedRevision::read_when(snapshot, None, now, |revision| {
+        local_projects(revision, &text_order::TextOrder::new()?)
+    })
+    .or_else(|error| {
+        if matches!(
+            error.reason(),
+            StoreErrorReason::RevisionUnavailable | StoreErrorReason::RevisionExpired
+        ) {
+            Ok(Vec::new())
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn encode<O: Operation>(answer: &O::Answer) -> Option<Encoded<O>> {
+    bounds::check(answer).ok()?;
+    Encoded::within(answer, O::MAXIMUM_ANSWER_BYTES).ok()
 }
 
 fn unavailable<O: Operation>() -> Failure {
