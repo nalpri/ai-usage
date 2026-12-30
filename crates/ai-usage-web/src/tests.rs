@@ -207,8 +207,15 @@ impl Default for Parts {
 }
 
 impl Parts {
-    async fn serve(self) -> Server {
+    async fn serve(mut self) -> Server {
         let told = Told::default();
+        let (idle, pages) = (self.idle, self.pages.take());
+        let services = self.services(&told);
+        let server = Server::serving(idle, |port| application(Some(services), pages, port)).await;
+        Server { told, ..server }
+    }
+
+    fn services(self, told: &Told) -> Services {
         let services = Services::new(
             self.places,
             self.configuration,
@@ -221,13 +228,11 @@ impl Parts {
         .unwrap()
         .with_longest_read(self.longest_read)
         .telling(told.log());
-        let services = if self.is_measured {
+        if self.is_measured {
             services.measured()
         } else {
             services
-        };
-        let server = Server::serving(self.idle, |port| application(Some(services), self.pages, port)).await;
-        Server { told, ..server }
+        }
     }
 }
 

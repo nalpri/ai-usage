@@ -11,6 +11,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{LazyLock, mpsc};
@@ -27,6 +28,8 @@ use tempfile::TempDir;
 
 /// Longer than a test ever waits for something that comes.
 const LONGEST: Duration = Duration::from_secs(60);
+/// How long a change of the Skills waits for a lock that another program has.
+const OF_A_LOCK: Duration = Duration::from_secs(10);
 
 /// The program and its pages, as a candidate has them.
 static CANDIDATE: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -780,12 +783,27 @@ fn plant_skills(home: &Path) -> PathBuf {
 }
 
 /// Comes back once somebody who wants the lock looks at the pipe in its place. Only then can it be opened to write.
-fn wait_for_a_look(pipe: &Path) {
+fn wait_for_a_look(pipe: &Path, longest: Duration) {
     let (says_so, is_seen) = mpsc::channel();
     let pipe = pipe.to_owned();
     // Nobody waits for the thread, as nobody may ever look.
     thread::spawn(move || says_so.send(fs::File::options().write(true).open(pipe).map(drop)));
-    is_seen.recv_timeout(LONGEST).unwrap().unwrap();
+    is_seen.recv_timeout(longest).unwrap().unwrap();
+}
+
+/// Tries this, which has a lock for a while. On a slow machine that may be longer than the server waits for it. A failure
+/// after that time says nothing of the server, and then it is tried again.
+fn in_time(attempt: impl Fn()) {
+    let begun = Instant::now();
+    loop {
+        let tried = Instant::now();
+        let Err(failure) = catch_unwind(AssertUnwindSafe(&attempt)) else {
+            return;
+        };
+        if tried.elapsed() < OF_A_LOCK || begun.elapsed() > LONGEST {
+            resume_unwind(failure);
+        }
+    }
 }
 
 fn wait_until(mut is_so: impl FnMut() -> bool) {
@@ -799,6 +817,10 @@ fn wait_until(mut is_so: impl FnMut() -> bool) {
 /// The links of a Skill are half made when the server is told to stop, and its page has left.
 #[test]
 fn it_ends_a_change_of_the_skills_before_it_stops() {
+    in_time(stop_during_a_change);
+}
+
+fn stop_during_a_change() {
     let directory = TempDir::new().unwrap();
     let home = directory.path().canonicalize().unwrap();
     let lock = plant_skills(&home);
@@ -809,13 +831,13 @@ fn it_ends_a_change_of_the_skills_before_it_stops() {
     let port = free_port();
     let mut running = Running::start(&directory, port);
     let page = asking(port, "/api/v1/skills/reconcileAll", "{}");
-    wait_for_a_look(&lock);
+    wait_for_a_look(&lock, LONGEST);
     drop(page);
     running.terminate();
     wait_until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
     // It answers nobody any more, and has nothing else to wait for. A server that left the change would be gone by then.
     for _ in 0..20 {
-        wait_for_a_look(&lock);
+        wait_for_a_look(&lock, OF_A_LOCK);
     }
     assert_eq!(are_there(), [true, false]);
     fs::remove_file(&lock).unwrap();

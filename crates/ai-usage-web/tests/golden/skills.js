@@ -9,7 +9,10 @@
  * In all texts `<root>` is the directory. `long` says what stands for the texts that are too long to be written there, as
  * they are in the JSON of a request or of an answer.
  *
- * `bounds` has what the reader of the projects tells of a store with too many Sessions, or with nearly as many.
+ * `bounds` has what the reader of the projects tells of a store with too many Sessions, or with nearly as many, and of one
+ * with a Session that is none. The message is `null` when it is the one of `JSON.parse`, which each engine words its way.
+ *
+ * `meanwhile` has other settings, and what is answered when they are saved while it is looked up where Sessions ran.
  */
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
@@ -23,9 +26,15 @@ import { CLOCK, damaged, makeSessions, publish } from './sessions.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (name) => import(path.join(root, name));
-const [Effect, { handleWebRpcRequest }, { queryCurrentServedLocalProjectSources }] = await Promise.all([
+const [
+  Effect,
+  { handleWebRpcRequest },
+  { createSkillsServerAdapter, createSkillsServerDependencies },
+  { queryCurrentServedLocalProjectSources },
+] = await Promise.all([
   load('node_modules/effect/dist/Effect.js'),
   load('apps/web/src/lib/server/rpc/handler.server.ts'),
+  load('apps/web/src/server/skills.server.ts'),
   load('packages/usage-store/src/reader.ts'),
 ]);
 
@@ -580,6 +589,26 @@ const FEW_PROJECTS = [
   ...PROJECTS.filter(({ path: place }) => place.startsWith('project/') || place.startsWith(ofShop('.git'))),
   file(ofShop('.claude/skills/of-the-project/SKILL.md'), markdown('of-the-project', 'help here')),
 ];
+/** A Skill that is linked into the library of then, in a project that only the settings of before name. */
+const MEANWHILE = {
+  store: 'sessions',
+  entries: [
+    ...configured({
+      projectPaths: ['<root>/project'],
+      sourceRepoPath: LIBRARY,
+      targets: {},
+      tokenThresholds: THRESHOLDS,
+    }),
+    file('library/skills/of-before/SKILL.md', markdown('of-before', 'be of the library of before, with many words')),
+    file('later/skills/of-then/SKILL.md', markdown('of-then', 'be of the library of then')),
+    link('project/.claude/skills/of-before', '<root>/library/skills/of-before'),
+    link('project/.claude/skills/of-then', '<root>/later/skills/of-then'),
+    directory(ofShop('.git')),
+    file(ofShop('.agents/skills/of-the-project/SKILL.md'), markdown('of-the-project', 'help here')),
+  ],
+  settings: configure({ projectPaths: ['<root>/later'], sourceRepoPath: '<root>/later', targets: {} }).body,
+  steps: [ask('projectInventories'), ofProject('<root>/project', 'of-then')],
+};
 
 const FOR_EVER = Date.parse('2100-01-01T00:00:00.000Z');
 /** What a store is changed into after its publication. */
@@ -593,7 +622,10 @@ const STORES = {
   'with too much':
     "UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.source.sourcePath', '/' || ordinal || hex(zeroblob(20000)))",
 };
-const withoutSession = (ordinal) => `UPDATE served_report_rows SET source_row_json = '{}' WHERE ordinal = ${ordinal}`;
+/** JSON of something else, what is no text, and no JSON. */
+const NO_SESSIONS = ["'{}'", "X'7b7d'", `'{"calls":'`];
+const withoutSession = (ordinal, value) =>
+  `UPDATE served_report_rows SET source_row_json = ${value} WHERE ordinal = ${ordinal}`;
 /** The added ones are all of one project. */
 const withSessions = (count) =>
   [
@@ -606,17 +638,22 @@ const withSessions = (count) =>
   ].join(' ');
 const BOUNDS = [
   // Only the first 13 of these paths fit, and no Session is read after the next one.
-  `${STORES['with too much']}; ${withoutSession(13)}`,
-  `${STORES['with too much']}; ${withoutSession(14)}`,
+  ...NO_SESSIONS.flatMap((value) =>
+    [13, 14].map((ordinal) => `${STORES['with too much']}; ${withoutSession(ordinal, value)}`),
+  ),
   withSessions(50_000),
   withSessions(50_001),
+  // Two directories that differ in the half of a character that a cut left at the end of their paths.
+  `UPDATE served_report_rows SET source_row_json = replace(json_set(source_row_json, '$.rawProject', 'cut', '$.source.sourcePath', '/cut<half>'), '<half>', '\\ud80' || (ordinal % 2)) WHERE ordinal < 13`,
 ];
-/** One path is as long as this, and one project has 13 Sessions. */
-const withPathOf = (length) =>
+/** One path is as long as this and ends with something else, as JSON has it. One project has 13 Sessions. */
+const withPathOf = (length, end) =>
   [
     "UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.rawProject', 'many', '$.source.sourcePath', '/many') WHERE ordinal < 13;",
-    `UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.source.sourcePath', '/' || replace(hex(zeroblob(${length})), '00', 'p')) WHERE ordinal = 23`,
+    `UPDATE served_report_rows SET source_row_json = replace(json_set(source_row_json, '$.source.sourcePath', '/' || replace(hex(zeroblob(${length})), '00', 'p') || '<end>'), '<end>', '${end}') WHERE ordinal = 23`,
   ].join(' ');
+/** Half of a character is written with six bytes, what takes its place elsewhere with three, and a whole one with four. */
+const ENDS = ['', '\\ud800', '\u{fffd}', '\\ud83d\\ude00'];
 const MOST_BYTES_OF_PROJECTS = 512 * 1024;
 const withRoot = (place) =>
   `UPDATE served_report_rows SET source_row_json = replace(source_row_json, '<root>', '${place}')`;
@@ -680,15 +717,24 @@ const done = async (place, step) => {
   return { ...step, body: shortened(step.body), ...told, answer: JSON.parse(shortened(text)) };
 };
 
-const run = async (name, { entries = FEW_PROJECTS, steps, store = null }, databases) => {
+/** Does this with a directory that has these files, and that the application takes for its own until then. */
+const inDirectory = async ({ entries, store }, databases, work) => {
   const place = await realpath(await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-')));
   try {
-    const planted = whole(entries);
-    await make(place, planted);
+    await make(place, entries);
     process.env.AI_USAGE_HOME = path.join(place, 'home');
     process.env.AI_USAGE_ROOT_DIR = path.join(place, 'installation');
     process.env.AI_USAGE_DATABASE_PATH =
       store === null ? path.join(place, 'no-store.sqlite') : await databases(store, place);
+    return await work(place);
+  } finally {
+    await uproot(place);
+  }
+};
+
+const run = async (name, { entries = FEW_PROJECTS, steps, store = null }, databases) => {
+  const planted = whole(entries);
+  return await inDirectory({ entries: planted, store }, databases, async (place) => {
     const taken = [];
     let before = await seen(place);
     for (const step of steps) {
@@ -705,10 +751,29 @@ const run = async (name, { entries = FEW_PROJECTS, steps, store = null }, databa
       });
     }
     return { name, store, entries: planted, steps: taken };
-  } finally {
-    await uproot(place);
-  }
+  });
 };
+
+/** What is asked in `step` when other settings are saved while it is looked up where Sessions ran. */
+const askedMeanwhile = async ({ entries, settings, step, store }, databases) =>
+  await inDirectory({ entries, store }, databases, async (place) => {
+    const within = (text) => JSON.parse(text.replaceAll('<root>', place));
+    const dependencies = createSkillsServerDependencies();
+    const adapter = createSkillsServerAdapter({
+      ...dependencies,
+      readKnownProjectSources: async () => {
+        await dependencies.updateSkills(within(settings));
+        return await dependencies.readKnownProjectSources();
+      },
+    });
+    const { data, error } = await (step.ask === 'projectInventories'
+      ? adapter.readProjectInventories()
+      : adapter.readProjectMarkdown(within(step.body)));
+    if (error !== undefined) {
+      throw new Error(error.message);
+    }
+    return { ...step, answer: JSON.parse(JSON.stringify(data).replaceAll(place, '<root>')) };
+  });
 
 // What goes wrong goes to the output of a server.
 console.error = () => undefined;
@@ -750,29 +815,46 @@ try {
     const to = path.join(stores, String(Bun.nanoseconds()), 'usage-store.sqlite');
     await damaged({ from: published, row: 0, statement, to });
     const found = Effect.match(queryCurrentServedLocalProjectSources({ dbPath: to, now: CLOCK }), {
-      onFailure: ({ cause, reason }) => ({ message: cause instanceof Error ? cause.message : cause, reason }),
+      onFailure: ({ cause, operation, reason }) => {
+        const message = cause instanceof Error ? cause.message : cause;
+        return { message: cause instanceof SyntaxError ? null : message, operation, reason };
+      },
       onSuccess: (projects) => projects,
     });
     return Effect.runPromise(found);
   };
-  const longest = 1 + MOST_BYTES_OF_PROJECTS - Buffer.byteLength(JSON.stringify(await projectsAfter(withPathOf(1))));
+  const longest = [];
+  for (const end of ENDS) {
+    const found = await projectsAfter(withPathOf(1, end));
+    const more = MOST_BYTES_OF_PROJECTS - Buffer.byteLength(JSON.stringify(found));
+    longest.push(withPathOf(1 + more, end), withPathOf(2 + more, end));
+  }
   const bounds = [];
-  for (const statement of [...BOUNDS, withPathOf(longest), withPathOf(longest + 1)]) {
+  for (const statement of [...BOUNDS, ...longest]) {
     const { sources, ...refusal } = await projectsAfter(statement);
     const sessions = sources?.reduce((all, project) => all + project.sessions, 0);
-    bounds.push({ change: statement, answer: sources === undefined ? refusal : { sessions } });
+    bounds.push({
+      change: statement,
+      answer: sources === undefined ? refusal : { projects: sources.length, sessions },
+    });
   }
   const courses = [];
   for (const [name, course] of Object.entries(COURSES)) {
     courses.push(await run(name, course, databaseOf));
   }
+  const planted = whole(MEANWHILE.entries);
+  const answers = [];
+  for (const step of MEANWHILE.steps) {
+    answers.push(await askedMeanwhile({ ...MEANWHILE, entries: planted, step }, databaseOf));
+  }
+  const meanwhile = `{"settings": ${JSON.stringify(MEANWHILE.settings)},\n"entries": ${lines(planted)},\n"steps": ${lines(answers)}}`;
   const written = courses.map(
     ({ steps, entries, ...course }) =>
       `{${JSON.stringify(course).slice(1, -1)},\n"entries": ${lines(entries)},\n"steps": ${lines(steps)}}`,
   );
   await Bun.write(
     path.join(import.meta.dir, 'skills.json'),
-    `{\n"long": ${JSON.stringify(LONG)},\n"stores": ${JSON.stringify(STORES)},\n"bounds": ${lines(bounds)},\n"rows": ${lines(rows)},\n"courses": [\n${written.join(',\n')}\n]\n}\n`,
+    `{\n"long": ${JSON.stringify(LONG)},\n"stores": ${JSON.stringify(STORES)},\n"bounds": ${lines(bounds)},\n"meanwhile": ${meanwhile},\n"rows": ${lines(rows)},\n"courses": [\n${written.join(',\n')}\n]\n}\n`,
   );
   console.log(`${courses.length} courses, ${courses.flatMap(({ steps }) => steps).length} steps`);
 } finally {

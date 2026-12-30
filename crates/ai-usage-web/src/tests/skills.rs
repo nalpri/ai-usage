@@ -6,10 +6,12 @@ use std::error::Error as _;
 use std::fs::{self, File, Permissions};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_domain::json_output::sha256_hex;
@@ -18,18 +20,27 @@ use ai_usage_store::StoreSnapshot;
 use ai_usage_store::local_projects::local_projects;
 use ai_usage_store::served::ServedRevision;
 use ai_usage_store::text_order::TextOrder;
-use axum::http::StatusCode;
+use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode};
+use axum::{Extension, Router};
+use futures_util::FutureExt as _;
 use reqwest::RequestBuilder;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
+use tower::ServiceExt as _;
 
-use super::{Parts, Server, Store, answer_of, code_of, places};
+use super::{Parts, Server, Store, Told, answer_of, code_of, places};
+use crate::idle::ClientConnection;
+use crate::listener::application;
 use crate::services::Places;
 
 /// Longer than a test ever waits for something that comes.
 const LONGEST: Duration = Duration::from_secs(60);
+/// How long a change waits for a lock that another program has.
+const OF_A_LOCK: Duration = Duration::from_secs(10);
 
 fn golden() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/skills.json")).unwrap()
@@ -167,10 +178,18 @@ impl Place {
         [switches, markdown, of_target(FIRST), of_target(SECOND)]
     }
 
-    /// The server of the person whose home is there.
-    async fn server(&self, database: PathBuf) -> Server {
+    /// A store whose Sessions ran in this directory.
+    fn store(&self, golden: &Value, name: &str) -> Store {
+        let change = golden["stores"][name].as_str().unwrap_or_default();
+        let of_place = "UPDATE served_report_rows SET source_row_json = replace(source_row_json, '<root>'";
+        let damage = format!("{of_place}, '{}'); PRAGMA foreign_keys = OFF; {change}", self.root);
+        Store::new(golden, "sessions").change(&damage)
+    }
+
+    /// Of a server of the person whose home is there.
+    fn parts(&self, database: PathBuf) -> Parts {
         let home = self.at("home");
-        let parts = Parts {
+        Parts {
             configuration: ConfigFiles::new(&home, &self.at("installation")),
             places: Places {
                 home,
@@ -179,8 +198,11 @@ impl Place {
             // Of a lock and of a file it counts how old they are.
             clock: Clock::from_environment().unwrap(),
             ..Parts::default()
-        };
-        parts.serve().await
+        }
+    }
+
+    async fn server(&self, database: PathBuf) -> Server {
+        self.parts(database).serve().await
     }
 }
 
@@ -232,12 +254,7 @@ async fn the_skills_are_shown_and_changed_as_by_the_typescript_application() {
     for course in golden["courses"].as_array().unwrap() {
         let place = Place::new();
         place.plant(&course["entries"]);
-        let store = course["store"].as_str().map(|name| {
-            let change = golden["stores"][name].as_str().unwrap_or_default();
-            let of_place = "UPDATE served_report_rows SET source_row_json = replace(source_row_json, '<root>'";
-            let damage = format!("{of_place}, '{}'); PRAGMA foreign_keys = OFF; {change}", place.root);
-            Store::new(&golden, "sessions").change(&damage)
-        });
+        let store = course["store"].as_str().map(|name| place.store(&golden, name));
         let database = store.as_ref().map_or_else(|| place.at("no-store.sqlite"), Store::path);
         let server = place.server(database).await;
         let mut before = place.listing();
@@ -281,6 +298,55 @@ async fn the_skills_are_shown_and_changed_as_by_the_typescript_application() {
     assert_eq!(asked.len(), 13, "{asked:?}");
 }
 
+/// Asks without a connection. Such a request only goes on when somebody looks whether it is answered.
+async fn answer_without_connection(router: &Router, procedure: &str, body: String) -> (StatusCode, Value) {
+    let request = Request::post(format!("/api/v1/skills/{procedure}"))
+        .header("host", "127.0.0.1:3000")
+        .header("origin", "http://127.0.0.1:3000")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// Somebody saves other settings while it is looked up where Sessions ran.
+#[tokio::test]
+async fn projects_are_shown_by_the_settings_that_the_typescript_application_goes_by() {
+    let golden = golden();
+    let course = &golden["meanwhile"];
+    let steps = course["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        let place = Place::new();
+        place.plant(&course["entries"]);
+        let store = place.store(&golden, "sessions");
+        let services = place.parts(store.path()).services(&Told::default());
+        let work = services.skills.under_way();
+        let connection = Extension(ConnectInfo(ClientConnection::default()));
+        let router = application(Some(services), None, 3000).layer(connection);
+        let ask = |procedure, body: &Value| {
+            let body = place.within(body.as_str().unwrap());
+            answer_without_connection(&router, procedure, body)
+        };
+        let procedure = step["ask"].as_str().unwrap();
+        let mut first = pin!(ask(procedure, &step["body"]));
+        // The first that it does is to read the settings. Then it waits until somebody looks again.
+        assert!(first.as_mut().now_or_never().is_none());
+        work.close();
+        timeout(LONGEST, work.wait()).await.unwrap();
+        let (status, saved) = ask("saveConfig", &course["settings"]).await;
+        assert_eq!(status, StatusCode::OK, "{saved:#}");
+        let (status, answer) = first.await;
+        let (mut answer, mut expected) = (place.shown(answer, &[]), step["answer"].clone());
+        in_order(&mut answer);
+        in_order(&mut expected);
+        assert_eq!((status, answer), (StatusCode::OK, expected), "{procedure}");
+    }
+}
+
 const FIRST: &str = "home/first";
 const SECOND: &str = "home/second";
 const NOTES: &str = "library/skills/write-notes/SKILL.md";
@@ -317,15 +383,39 @@ impl Taken {
 
     /// Comes back once somebody looks at it.
     async fn is_wanted(&self) {
+        self.is_wanted_within(LONGEST).await;
+    }
+
+    /// Whoever wants it looks at it all the time, until they give up.
+    async fn is_still_wanted(&self) {
+        self.is_wanted_within(OF_A_LOCK).await;
+    }
+
+    async fn is_wanted_within(&self, longest: Duration) {
         let (says_so, is_wanted) = oneshot::channel();
         let lock = self.0.clone();
         // Not a thread of the runtime, which would wait for it when nobody ever comes.
         thread::spawn(move || says_so.send(File::options().write(true).open(lock).map(drop)));
-        timeout(LONGEST, is_wanted).await.unwrap().unwrap().unwrap();
+        timeout(longest, is_wanted).await.unwrap().unwrap().unwrap();
     }
 
     fn give_back(self) {
         fs::remove_file(self.0).unwrap();
+    }
+}
+
+/// Tries this, which makes a home of its own and has a lock in it for a while. On a slow machine that may be longer than the
+/// server waits for the lock. A failure after that time says nothing of the server, and then it is tried again.
+async fn in_time(attempt: impl AsyncFn()) {
+    let begun = Instant::now();
+    loop {
+        let tried = Instant::now();
+        let Err(failure) = AssertUnwindSafe(attempt()).catch_unwind().await else {
+            return;
+        };
+        if tried.elapsed() < OF_A_LOCK || begun.elapsed() > LONGEST {
+            resume_unwind(failure);
+        }
     }
 }
 
@@ -376,6 +466,10 @@ async fn nothing_is_changed_for_who_does_not_say_that_it_is_a_page_of_this_serve
 
 #[tokio::test]
 async fn a_change_whose_page_left_comes_to_its_end_and_holds_up_no_other_request() {
+    in_time(change_whose_page_left).await;
+}
+
+async fn change_whose_page_left() {
     let place = small();
     let ([first, second], locks) = (place.links(), place.locks());
     let taken = Taken::new(&locks[3]);
@@ -395,7 +489,7 @@ async fn a_change_whose_page_left_comes_to_its_end_and_holds_up_no_other_request
     assert_eq!(timeout(LONGEST, left).await.unwrap(), "interrupted");
     let (status, _, labels) = answer_of(server.post("/api/v1/campaign/labelOverrides", "{}")).await;
     assert_eq!(status, StatusCode::OK, "{labels}");
-    taken.is_wanted().await;
+    taken.is_still_wanted().await;
     assert!(!is_there(&second));
     taken.give_back();
     comes_true(|| is_there(&second) && !locks.iter().any(|lock| is_there(lock))).await;
@@ -419,28 +513,31 @@ async fn a_change_that_had_to_wait_ends_by_the_settings_of_then() {
         ("saveManagedMarkdown", save, 1, "/snapshot/config"),
         ("createTargetDirectory", json!({ "targetId": "first" }), 2, "/config"),
     ] {
-        let place = small();
-        let server = place.server(place.at("no-store.sqlite")).await;
-        let (status, _, done) = answer_of(sending(&server, "reconcileAll", "{}")).await;
-        assert_eq!(status, StatusCode::OK, "{done:#}");
-        let taken = Taken::new(&place.locks()[lock]);
-        let change = tokio::spawn(answer_of(sending(&server, procedure, body.to_string())));
-        taken.is_wanted().await;
-        let settings = place.settings(&[SECOND]);
-        let saving = tokio::spawn(answer_of(sending(&server, "saveConfig", settings.to_string())));
-        // The answer shows the library, so it may have to wait for the same lock. The settings are there before.
-        comes_true(|| place.saved_settings() == settings).await;
-        taken.give_back();
-        let (status, _, saved) = saving.await.unwrap();
-        assert_eq!((status, &saved["config"]), (StatusCode::OK, &settings), "{procedure}");
-        let (status, _, answer) = change.await.unwrap();
-        assert_eq!(status, StatusCode::OK, "{procedure}: {answer:#}");
-        assert_eq!(answer.pointer(config), Some(&settings), "{procedure}");
-        // The first directory is none of the library any more, so nothing in it goes.
-        let links = place.links().map(|link| is_there(&link));
-        assert_eq!(links, [true, procedure != "toggleProjection"], "{procedure}");
-        assert_eq!(place.saved_settings(), settings, "{procedure}");
-        assert!(!place.locks().iter().any(|lock| is_there(lock)), "{procedure}");
+        in_time(async || {
+            let place = small();
+            let server = place.server(place.at("no-store.sqlite")).await;
+            let (status, _, done) = answer_of(sending(&server, "reconcileAll", "{}")).await;
+            assert_eq!(status, StatusCode::OK, "{done:#}");
+            let taken = Taken::new(&place.locks()[lock]);
+            let change = tokio::spawn(answer_of(sending(&server, procedure, body.to_string())));
+            taken.is_wanted().await;
+            let settings = place.settings(&[SECOND]);
+            let saving = tokio::spawn(answer_of(sending(&server, "saveConfig", settings.to_string())));
+            // The answer shows the library, so it may have to wait for the same lock. The settings are there before.
+            comes_true(|| place.saved_settings() == settings).await;
+            taken.give_back();
+            let (status, _, saved) = saving.await.unwrap();
+            assert_eq!((status, &saved["config"]), (StatusCode::OK, &settings), "{procedure}");
+            let (status, _, answer) = change.await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{procedure}: {answer:#}");
+            assert_eq!(answer.pointer(config), Some(&settings), "{procedure}");
+            // The first directory is none of the library any more, so nothing in it goes.
+            let links = place.links().map(|link| is_there(&link));
+            assert_eq!(links, [true, procedure != "toggleProjection"], "{procedure}");
+            assert_eq!(place.saved_settings(), settings, "{procedure}");
+            assert!(!place.locks().iter().any(|lock| is_there(lock)), "{procedure}");
+        })
+        .await;
     }
 }
 
@@ -482,7 +579,7 @@ async fn of_two_saves_over_the_same_text_one_passes_and_the_other_is_told_of_the
 fn as_many_sessions_and_projects_are_read_as_by_the_typescript_application() {
     let golden = golden();
     let bounds = golden["bounds"].as_array().unwrap();
-    assert_eq!(bounds.len(), 6);
+    assert_eq!(bounds.len(), 17);
     for bound in bounds {
         let change = bound["change"].as_str().unwrap();
         let store = Store::new(&golden, "sessions").change(change);
@@ -491,10 +588,15 @@ fn as_many_sessions_and_projects_are_read_as_by_the_typescript_application() {
             local_projects(revision, &TextOrder::new()?)
         });
         let answer = match read {
-            Ok(projects) => json!({ "sessions": projects.iter().map(|project| project.sessions).sum::<u64>() }),
+            Ok(projects) => {
+                let sessions: u64 = projects.iter().map(|project| project.sessions).sum();
+                json!({ "projects": projects.len(), "sessions": sessions })
+            }
             Err(error) => {
-                let message = error.source().unwrap().to_string();
-                json!({ "message": message, "reason": error.reason().as_str() })
+                // Each parser has words of its own for what is no JSON.
+                let is_compared = !bound["answer"]["message"].is_null();
+                let message = is_compared.then(|| error.source().unwrap().to_string());
+                json!({ "message": message, "operation": error.operation(), "reason": error.reason().as_str() })
             }
         };
         assert_eq!(answer, bound["answer"], "{change}");

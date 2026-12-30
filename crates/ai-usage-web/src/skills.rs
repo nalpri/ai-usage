@@ -129,31 +129,39 @@ impl Answer<contract::SaveManagedMarkdown> for Services {
 }
 
 impl Answer<contract::ProjectInventories> for Services {
+    /// Somebody may save other settings while it is looked up where Sessions ran. As in the TypeScript application, the ones
+    /// of before say how the Skills are looked at, and then which projects there are.
     async fn answer(&self, _request: EmptyRequest) -> Result<Encoded<contract::ProjectInventories>, Failure> {
-        let found = self.projects_of_sessions::<contract::ProjectInventories>().await?;
+        type Asked = contract::ProjectInventories;
+        let before = self.with_files::<Asked, _>(|files| Some((files.settings()?, files.settings()?)));
+        let (of_the_look, of_the_projects) = before.await?;
+        let found = self.projects_of_sessions::<Asked>().await?;
         self.on_disk(move |files| {
-            let known = files.paths_of_projects(found)?;
-            wire::inventories(files.library()?.project_inventories(&known).ok()?)
+            let projects = of_the_projects.projects(&files.paths_of_projects(found)?).ok()?;
+            wire::inventories(files.library_of(of_the_look)?.project_inventories(&projects).ok()?)
         })
         .await
     }
 }
 
 impl Answer<contract::ProjectMarkdown> for Services {
+    /// Here only the projects are the ones of before. How their Skills are looked at is read again.
     async fn answer(
         &self,
         request: contract::ProjectSkillRequest,
     ) -> Result<Encoded<contract::ProjectMarkdown>, Failure> {
-        let found = self.projects_of_sessions::<contract::ProjectMarkdown>().await?;
+        type Asked = contract::ProjectMarkdown;
+        let of_the_projects = self.with_files::<Asked, _>(Files::settings).await?;
+        let found = self.projects_of_sessions::<Asked>().await?;
         self.on_disk(move |files| {
-            let known = files.paths_of_projects(found)?;
+            let projects = of_the_projects.projects(&files.paths_of_projects(found)?).ok()?;
             let contract::ProjectSkillRequest {
                 project_path,
                 runtime_dir_id,
                 skill_name,
             } = request;
             let library = files.library()?;
-            let document = library.project_markdown(&known, &project_path, runtime_dir_id, &skill_name);
+            let document = library.project_markdown(&projects, &project_path, runtime_dir_id, &skill_name);
             wire::project_markdown(document.ok()?)
         })
         .await
@@ -176,16 +184,20 @@ struct Files {
 }
 
 impl Files {
-    /// The library that the settings name now: somebody may have changed them since the last request, and may do so again
-    /// while a change waits for its turn.
+    /// As they are now: somebody may have changed them since the last request.
+    fn settings(&self) -> Option<Settings> {
+        settings_in(&self.configuration).ok()
+    }
+
+    /// The library that the settings name now. They may change again while a change waits for its turn.
     fn library(&self) -> Option<Library> {
         let configuration = self.configuration.clone();
-        let settings = move || {
-            let read = configuration.read_effective().map_err(io::Error::other)?;
-            Settings::new(read.skills.unwrap_or_default()).map_err(io::Error::other)
-        };
-        let library = Library::new(settings().ok()?, self.home.to_str()?, self.clock).ok()?;
-        Some(library.reading_again(settings))
+        let library = self.library_of(self.settings()?)?;
+        Some(library.reading_again(move || settings_in(&configuration)))
+    }
+
+    fn library_of(&self, settings: Settings) -> Option<Library> {
+        Library::new(settings, self.home.to_str()?, self.clock).ok()
     }
 
     fn save(&self, settings: contract::SkillsConfig) -> Option<()> {
@@ -209,6 +221,11 @@ impl Files {
     }
 }
 
+fn settings_in(configuration: &ConfigFiles) -> io::Result<Settings> {
+    let read = configuration.read_effective().map_err(io::Error::other)?;
+    Settings::new(read.skills.unwrap_or_default()).map_err(io::Error::other)
+}
+
 impl Services {
     async fn with_library<O: Operation + 'static>(
         &self,
@@ -222,17 +239,25 @@ impl Services {
         &self,
         work: impl FnOnce(&Files) -> Option<O::Answer> + Send + 'static,
     ) -> Result<Encoded<O>, Failure> {
+        let answered = self.with_files::<O, _>(move |files| {
+            let answer = work(files)?;
+            bounds::check(&answer).ok()?;
+            Encoded::within(&answer, O::MAXIMUM_ANSWER_BYTES).ok()
+        });
+        answered.await
+    }
+
+    async fn with_files<O: Operation, T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Files) -> Option<T> + Send + 'static,
+    ) -> Result<T, Failure> {
         let files = Files {
             configuration: self.configuration.clone(),
             home: self.home.clone(),
             clock: self.clock,
         };
-        let answered = self.skills.run(move || {
-            let answer = work(&files)?;
-            bounds::check(&answer).ok()?;
-            Encoded::within(&answer, O::MAXIMUM_ANSWER_BYTES).ok()
-        });
-        answered.await.flatten().ok_or_else(unavailable::<O>)
+        let done = self.skills.run(move || work(&files));
+        done.await.flatten().ok_or_else(unavailable::<O>)
     }
 
     /// Where the Sessions of the report ran that is served. Without a store or a report there are none.

@@ -1,52 +1,61 @@
 /**
- * `node:fs/promises`, as far as an edit of a `SKILL.md` needs it. `disturb.js` has the TypeScript code use it, to do
- * something between two calls and to have one of them fail. Nothing waits for the disk.
+ * `node:fs/promises`, as far as an edit of a `SKILL.md` needs it. `disturb.js` has the TypeScript code use it, to hear of
+ * every call before it is made. Nothing waits for the disk.
+ *
+ * Nobody hears that a file is closed. It changes nothing on the disk, and Rust does not say whether it failed.
  */
 import disk from 'node:fs/promises';
+import path from 'node:path';
 
-/** Called with the name of the call and the last path that it is given. When one before a call throws, the call fails. */
-export const on = { afterChange: () => undefined, beforeChange: () => undefined, beforeRead: () => undefined };
+/**
+ * `call` gets the name of the call and those of its files. When it throws, the call is not made. Of a text it also gets a
+ * way to write the first half.
+ */
+export const on = { call: async () => undefined };
 
 const isLock = (file) => file.endsWith('.ai-usage.lock');
 
-const changing =
+const named =
   (name, call) =>
   async (...files) => {
-    const file = files.at(-1);
-    if (isLock(file)) {
-      return await call(...files);
+    if (!files.some(isLock)) {
+      await on.call([name, ...files.map((file) => path.basename(file))].join(' '));
     }
-    await on.beforeChange(name, file);
-    await call(...files);
-    await on.afterChange(name, file);
+    return await call(...files);
   };
 
-export const link = changing('link', disk.link);
-export const rename = changing('rename', disk.rename);
-export const unlink = changing('unlink', disk.unlink);
-
-export const lstat = async (file) => {
-  if (!isLock(file)) {
-    await on.beforeRead('lstat', file);
-  }
-  return await disk.lstat(file);
-};
+export const link = named('link', disk.link);
+export const lstat = named('lstat', disk.lstat);
+export const rename = named('rename', disk.rename);
+export const unlink = named('unlink', disk.unlink);
 
 export const open = async (file, flags, mode) => {
   if (isLock(file)) {
-    return await disk.open(file, flags, mode);
+    return Object.assign(await disk.open(file, flags, mode), { sync: async () => undefined });
   }
-  if (flags === 'wx') {
-    await on.beforeChange('open', file);
-    // It is written whole or not at all. Half a text under its last name blocks the reader, and that is known of this code.
-    return await disk.open(file, flags, mode);
-  }
-  await on.beforeRead('open', file);
+  // Only a directory is opened by plain flags, to be synced.
+  const name = flags === 0 ? '.' : path.basename(file);
+  await on.call(`${flags === 'wx' ? 'create' : 'open'} ${name}`);
   const handle = await disk.open(file, flags, mode);
   return {
+    chmod: async (own) => {
+      await on.call(`chmod ${name}`);
+      await handle.chmod(own);
+    },
     close: () => handle.close(),
-    read: (...into) => handle.read(...into),
-    stat: () => handle.stat(),
-    sync: () => on.beforeChange('sync', file),
+    read: async (...into) => {
+      await on.call(`read ${name}`);
+      return await handle.read(...into);
+    },
+    stat: async () => {
+      await on.call(`stat ${name}`);
+      return await handle.stat();
+    },
+    sync: () => on.call(`sync ${name}`),
+    writeFile: async (text) => {
+      const bytes = Buffer.from(text);
+      await on.call(`write ${name}`, () => handle.writeFile(bytes.subarray(0, Math.floor(bytes.length / 2))));
+      await handle.writeFile(bytes);
+    },
   };
 };

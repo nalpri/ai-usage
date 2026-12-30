@@ -340,10 +340,9 @@ impl Library {
             });
         };
         let directory = open_skill(location)?;
-        let refusal = lock::alone_to_look(&directory, LOCK, &self.clock, |held| {
-            held.sync()?;
+        let refusal = lock::alone(&directory, LOCK, &self.clock, || {
             check_skill_directory(library, name, &directory)?;
-            Ok::<_, SkillsError>(recovery::edit(&directory, held.owner, base, content.as_bytes())?)
+            Ok::<_, SkillsError>(recovery::edit(&directory, base, content.as_bytes())?)
         })?;
         if let Some(reason) = refusal {
             return Ok(MarkdownWrite::Refused { reason });
@@ -363,7 +362,7 @@ impl Library {
         let directory = open_skill(location)?;
         lock::alone(&directory, LOCK, &self.clock, || {
             check_skill_directory(library, name, &directory)?;
-            if recovery::recover(&directory, &Directory::sync)? == Recovery::Blocked {
+            if recovery::recover(&directory, &|| Ok(()))? == Recovery::Blocked {
                 return Err(SkillsError::RecoveryConflict);
             }
             let bytes = match directory.read(MARKDOWN, markdown::MOST_BYTES) {
@@ -380,22 +379,21 @@ impl Library {
         })
     }
 
-    /// The Skills of the projects that the settings name and of those that are `known` otherwise.
-    pub fn project_inventories(&self, known: &[String]) -> Result<Vec<ProjectInventory>, SkillsError> {
-        let projects = self.projects(known)?;
+    /// The Skills of these projects, which [`Settings::projects`] gives.
+    pub fn project_inventories(&self, projects: &[String]) -> Result<Vec<ProjectInventory>, SkillsError> {
         projects.iter().map(|project| self.inventory(project)).collect()
     }
 
     /// The `SKILL.md` of a Skill of one of those projects.
     pub fn project_markdown(
         &self,
-        known: &[String],
+        projects: &[String],
         project: &str,
         directory: RuntimeDirectory,
         name: &SkillName,
     ) -> Result<ProjectMarkdownDocument, SkillsError> {
         let project = path::absolute(project)?;
-        if !self.projects(known)?.contains(&project) {
+        if !projects.contains(&project) {
             return Err(SkillsError::UnknownProject);
         }
         let skills = self.inventory(&project)?.observations;
@@ -438,18 +436,6 @@ impl Library {
 
     fn inventory(&self, project: &str) -> Result<ProjectInventory, SkillsError> {
         Ok(project::inventory(project, self.settings.library(), &self.scanner())?)
-    }
-
-    /// Each project once, by its path from the root.
-    fn projects(&self, known: &[String]) -> io::Result<Vec<String>> {
-        let mut projects = Vec::new();
-        for project in self.settings.project_paths().iter().chain(known) {
-            let project = path::absolute(project)?;
-            if !projects.contains(&project) {
-                projects.push(project);
-            }
-        }
-        Ok(projects)
     }
 }
 
@@ -630,7 +616,7 @@ mod tests {
             .flat_map(|writing| failures.map(|(locked, error)| (writing, locked, error)))
         {
             let lock = skill.join(LOCK);
-            let fail = move |call: &str, _: &str| {
+            let fail = move |call: &str, _: &[&str]| {
                 if call == "open" && lock.exists() == locked {
                     Err(error)
                 } else {

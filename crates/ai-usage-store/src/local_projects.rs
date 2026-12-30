@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 
-use ai_usage_domain::json_input;
+use ai_usage_domain::json_input::ExactJson;
+use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::text::trimmed;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -17,6 +18,8 @@ use crate::{StoreErrorReason, StoreFailure};
 const MAX_ROWS: usize = 50_000;
 /// The most that the projects of a report may take as JSON.
 const MAX_BYTES: usize = 512 * 1024;
+/// What tells that there is too much. Another failure is told as one of the whole report.
+const READ: &str = "queryCurrentServedLocalProjectSources";
 
 /// The Sessions of one project in one directory.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -46,35 +49,33 @@ pub fn local_projects(revision: &ServedRevision<'_>, order: &TextOrder) -> Resul
     let mut projects: Vec<LocalProject> = Vec::new();
     let mut places = HashMap::new();
     let mut count = 0;
-    let mut bytes = length_of(&json!({ "revision": name, "sources": [] }));
+    let mut bytes = stringify(&json!({ "revision": name, "sources": [] })).len();
     while let Some(row) = rows.next()? {
         revision.count_rows(1)?;
         count += 1;
         if count > MAX_ROWS {
             return Err(exceeding(MAX_ROWS, "input rows"));
         }
-        let session: Option<Value> = json_input::from_str(&text(row, 0)?).ok();
-        let session = session.as_ref().and_then(Value::as_object);
-        let Some(session) = session.filter(|session| is_source_row(session, order)) else {
-            return Err(StoreFailure::corrupt("Served local project source row is invalid"));
-        };
-        let Some(found) = project_of(session) else {
+        let invalid = || StoreFailure::corrupt("Served local project source row is invalid");
+        let json = text(row, 0).map_err(|_| invalid())?;
+        let json = ExactJson::read(&json).map_err(|error| StoreFailure::corrupt(error.to_string()))?;
+        let session = json.value().as_object().filter(|session| is_source_row(session, order));
+        let session = session.ok_or_else(invalid)?;
+        let Some(found) = project_of(session, &str::to_owned) else {
             continue;
         };
-        let key = (
-            found.machine_id.clone(),
-            found.source_path.clone(),
-            found.project.clone(),
-        );
+        // With the half of a character that a cut left as JavaScript writes it, which tells it from another one.
+        let written = |value: &Value| json.spelled(&stringify(value)).into_owned();
+        let key = written(&json!([found.machine_id, found.source_path, found.project]));
         let place = *places.entry(key).or_insert(projects.len());
         if let Some(project) = projects.get_mut(place) {
-            let before = length_of(&project.sessions);
+            let before = project.sessions.to_string().len();
             project.sessions += 1;
-            bytes += length_of(&project.sessions) - before;
+            bytes += project.sessions.to_string().len() - before;
         } else {
             // A comma goes before each but the first.
-            bytes += length_of(&found) + usize::from(!projects.is_empty());
-            projects.push(found);
+            bytes += written(&json!(found)).len() + usize::from(!projects.is_empty());
+            projects.extend(project_of(session, &|text| json.stored(text).into_owned()));
         }
         if bytes > MAX_BYTES {
             return Err(exceeding(MAX_BYTES, "bytes"));
@@ -91,22 +92,17 @@ pub fn local_projects(revision: &ServedRevision<'_>, order: &TextOrder) -> Resul
 }
 
 fn exceeding(most: usize, unit: &str) -> StoreFailure {
-    StoreFailure::stated(
-        StoreErrorReason::InvalidInput,
-        format!("Served local project sources exceed {most} {unit}"),
-    )
+    StoreFailure::Stated {
+        reason: StoreErrorReason::InvalidInput,
+        message: format!("Served local project sources exceed {most} {unit}"),
+        operation: Some(READ),
+    }
 }
 
-/// How many bytes it has as JSON.
-fn length_of(value: &impl Serialize) -> usize {
-    // Nothing here has a value that JSON does not know.
-    serde_json::to_string(value).map_or(MAX_BYTES, |json| json.len())
-}
-
-fn project_of(session: &Map<String, Value>) -> Option<LocalProject> {
+fn project_of(session: &Map<String, Value>, read: &dyn Fn(&str) -> String) -> Option<LocalProject> {
     let said = |text: Option<&Value>| {
         let text = trimmed(text?.as_str()?);
-        (!text.is_empty()).then(|| text.to_owned())
+        (!text.is_empty()).then(|| read(text))
     };
     let source = session.get("source");
     let source = |name: &str| said(source?.get(name));
@@ -115,9 +111,9 @@ fn project_of(session: &Map<String, Value>) -> Option<LocalProject> {
         machine_id: source("machineId")?,
         source_path: source("sourcePath")?,
         machine_label: source("machineLabel").unwrap_or_default(),
-        project: said(session.get("rawProject")).unwrap_or_else(|| label.to_owned()),
+        project: said(session.get("rawProject")).unwrap_or_else(|| read(label)),
         project_source_id: said(session.get("projectSourceId")),
-        label: label.to_owned(),
+        label: read(label),
         sessions: 1,
     })
 }
