@@ -529,8 +529,8 @@ cargo test -p ai-usage-work --test attention -- --include-ignored
 The MCP server answers the messages that `apps/mcp` answered, in homes made for them. `make-protocol.js` has the
 conversation itself, and writes `src/tools.json`, the definitions of the tools. `make-engine.js` adds an engine that
 answers from a script, and `make-reads.js` the stores that the TypeScript application wrote. `make-registration.js` has
-the configurations of OpenCode and Codex. A script stands in for Codex, and no client of this machine is touched. The
-reads use the synthetic work of `ai-usage-work`, so regenerate them after its files:
+the configurations of OpenCode and Codex, and those of a `.mcp.json`. A script stands in for Codex, and no client of
+this machine is touched. The reads use the synthetic work of `ai-usage-work`, so regenerate them after its files:
 
 ```sh
 bun crates/ai-usage-mcp/tests/golden/make-protocol.js
