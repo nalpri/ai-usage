@@ -25,15 +25,31 @@ use regex::Regex;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::codex_app_server::{self, CodexAccount, CodexAppServer};
+use crate::codex_app_server::{self, CodexAccount, CodexAppServer, CodexAppServerError};
 use crate::pattern::pattern;
 use crate::quota::{account_scope, claude};
 
 /// For each question.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+/// The same for the app server of Codex, when a job that one account is meant for is about to start.
+const NAMES_ACCOUNT_WITHIN: Duration = Duration::from_secs(15);
 const MAXIMUM_OUTPUT_BYTES: usize = 64 * 1024;
 
 static VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r"\d\.\d"));
+static LOGGED_IN: LazyLock<Regex> = LazyLock::new(|| pattern("(?i)logged in"));
+/// What Codex says of the way in which somebody signed in, and the word for it here. The first one that is found counts: a
+/// personal access token is an access token too.
+static CODEX_METHODS: LazyLock<[(Regex, &str); 6]> = LazyLock::new(|| {
+    [
+        ("(?i)api key", "api-key"),
+        ("(?i)personal access token", "personal-access-token"),
+        ("(?i)access token", "access-token"),
+        ("(?i)workload identity", "workload-identity"),
+        ("(?i)aws access keys", "aws-access-keys"),
+        ("(?i)chatgpt", "chatgpt"),
+    ]
+    .map(|(said, method)| (pattern(said), method))
+});
 
 /// Why there is no observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -112,6 +128,48 @@ pub async fn claude_account(environment: &Environment) -> ClaudeAccount {
     }
 }
 
+/// Who is signed in to Codex, and how that is known.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodexSignIn {
+    pub evidence: String,
+    /// `None` when Codex names no account, and when it was not asked for one.
+    pub fingerprint: Option<String>,
+    /// The word for the way in which somebody signed in, when there is one for it.
+    pub method: Option<String>,
+    pub state: AuthState,
+}
+
+impl From<SignIn> for CodexSignIn {
+    fn from(sign_in: SignIn) -> Self {
+        Self {
+            evidence: sign_in.evidence,
+            fingerprint: sign_in.account.map(|identity| account_scope(&identity)),
+            method: sign_in.method,
+            state: sign_in.state,
+        }
+    }
+}
+
+/// Asks Codex whether somebody is signed in to it now, and how, as a job would start it. It does not say who that is.
+pub async fn codex_sign_in(environment: &Environment) -> CodexSignIn {
+    let never = CancellationToken::new();
+    let answer = match Client::of(ExecutorHarness::Codex, environment, &never) {
+        Ok(client) => client.codex_login_status().await.map_err(|error| error.to_string()),
+        Err(refused) => Err(refused),
+    };
+    let unknown = |evidence| SignIn::unknown(ObservationOutcome::Unavailable, evidence);
+    answer.unwrap_or_else(unknown).into()
+}
+
+/// Asks the app server of Codex which account is signed in now, for a job that one account is meant for. `None` when it
+/// does not say.
+pub async fn codex_account(environment: &Environment) -> Option<CodexSignIn> {
+    let never = CancellationToken::new();
+    let client = Client::of(ExecutorHarness::Codex, environment, &never).ok()?;
+    let answer = client.codex_account(NAMES_ACCOUNT_WITHIN).await.ok()?;
+    answer.ok().map(CodexSignIn::from)
+}
+
 /// How a client is found, and where it signs in from.
 struct Installation {
     /// Its name on the `PATH`, unless the variable names another one.
@@ -162,6 +220,21 @@ impl SignIn {
             method: None,
             outcome,
             state: AuthState::Unknown,
+        }
+    }
+
+    fn signed_out(evidence: String) -> Self {
+        Self {
+            state: AuthState::LoggedOut,
+            ..Self::unknown(ObservationOutcome::Observed, evidence)
+        }
+    }
+
+    fn signed_in(method: Option<&str>, evidence: String) -> Self {
+        Self {
+            method: method.map(str::to_owned),
+            state: AuthState::LoggedIn,
+            ..Self::unknown(ObservationOutcome::Observed, evidence)
         }
     }
 }
@@ -296,6 +369,15 @@ impl<'observation> Client<'observation> {
 
     /// Runs one command of the client. It is looked for each time, for it can be replaced or removed at any moment.
     async fn ask(&self, arguments: &[&str]) -> Result<Result<Completed<()>, Unanswered>, ExecutorError> {
+        self.ask_and_judge(arguments, |_| None).await
+    }
+
+    /// The same, for one whose diagnostics tell something. `judge_errors` says it in words of its own.
+    async fn ask_and_judge<Judgement>(
+        &self,
+        arguments: &[&str],
+        judge_errors: impl FnOnce(&str) -> Option<Judgement>,
+    ) -> Result<Result<Completed<Judgement>, Unanswered>, ExecutorError> {
         let Some(program) = self.environment.find(self.program) else {
             return Ok(Err(Unanswered::Unavailable));
         };
@@ -309,7 +391,7 @@ impl<'observation> Client<'observation> {
             output_bytes: MAXIMUM_OUTPUT_BYTES,
             time: ANSWERS_WITHIN,
         };
-        let unanswered = match run(&command, limits, self.cancellation, |_| None).await {
+        let unanswered = match run(&command, limits, self.cancellation, judge_errors).await {
             Ok(completed) => return Ok(Ok(completed)),
             Err(ProcessError::Cancelled) => return Err(ExecutorError::Cancelled),
             Err(ProcessError::Unavailable) => Unanswered::Unavailable,
@@ -374,23 +456,56 @@ impl<'observation> Client<'observation> {
         })
     }
 
-    /// The exit code of `codex login status` says whether somebody is signed in, and the app server says who.
+    /// `codex login status` says whether somebody is signed in, and the app server says who.
     async fn codex_sign_in(&self) -> Result<SignIn, ExecutorError> {
-        let signed_out = |evidence: String| SignIn {
-            state: AuthState::LoggedOut,
-            ..SignIn::unknown(ObservationOutcome::Observed, evidence)
-        };
-        match self.ask(&["login", "status"]).await? {
-            Ok(Completed { exit_code: 0, .. }) => {}
-            Ok(Completed { exit_code, .. }) => {
-                return Ok(signed_out(format!("codex login status exit {exit_code}")));
-            }
+        let status = self.codex_login_status().await?;
+        if status.state != AuthState::LoggedIn {
+            return Ok(status);
+        }
+        let account = self.codex_account(ANSWERS_WITHIN).await?;
+        Ok(account.unwrap_or_else(|_| {
+            SignIn::unknown(
+                ObservationOutcome::Invalid,
+                "Codex app-server account identity unavailable".to_owned(),
+            )
+        }))
+    }
+
+    /// The exit code of `codex login status` says whether somebody is signed in. How they did is in its output, and in its
+    /// diagnostics when it has no output.
+    async fn codex_login_status(&self) -> Result<SignIn, ExecutorError> {
+        let answer = self.ask_and_judge(&["login", "status"], codex_method_in).await?;
+        let Completed {
+            exit_code,
+            output,
+            judged_errors,
+        } = match answer {
+            Ok(completed) => completed,
             Err(unanswered) => {
                 let evidence = format!("codex login status {unanswered}");
                 return Ok(SignIn::unknown(unanswered.outcome(), evidence));
             }
+        };
+        if exit_code != 0 {
+            return Ok(SignIn::signed_out(format!("codex login status exit {exit_code}")));
         }
-        let account = match CodexAppServer::start(self.environment, ANSWERS_WITHIN) {
+        let method = codex_method_in(&output).or(judged_errors);
+        let mentioned = if LOGGED_IN.is_match(&output) {
+            " (output mentions \"Logged in\")"
+        } else {
+            ""
+        };
+        let named = method.map(|method| format!(" authMethod={method}"));
+        let evidence = format!("codex login status exit 0{mentioned}{}", named.unwrap_or_default());
+        Ok(SignIn::signed_in(method, evidence))
+    }
+
+    /// Asks the app server who is signed in. It has `answers_within` for each question.
+    async fn codex_account(
+        &self,
+        answers_within: Duration,
+    ) -> Result<Result<SignIn, CodexAppServerError>, ExecutorError> {
+        let account = match CodexAppServer::start(self.environment, answers_within) {
             Ok(mut server) => {
                 let account = self.cancellation.run_until_cancelled(server.read_account()).await;
                 server.stop().await;
@@ -398,30 +513,27 @@ impl<'observation> Client<'observation> {
             }
             Err(error) => Err(error),
         };
-        let signed_in = |method: Option<&str>, evidence: &str| SignIn {
-            method: method.map(str::to_owned),
-            state: AuthState::LoggedIn,
-            ..SignIn::unknown(ObservationOutcome::Observed, evidence.to_owned())
-        };
-        Ok(match account {
-            Ok(CodexAccount::Nobody) => signed_out("Codex app-server account/read: signed out".to_owned()),
-            Ok(CodexAccount::WithoutSubscription { has_key }) => signed_in(
+        Ok(account.map(|account| match account {
+            CodexAccount::Nobody => SignIn::signed_out("Codex app-server account/read: signed out".to_owned()),
+            CodexAccount::WithoutSubscription { has_key } => SignIn::signed_in(
                 has_key.then_some("api-key"),
-                "Codex account/read: subscription authentication not established",
+                "Codex account/read: subscription authentication not established".to_owned(),
             ),
-            Ok(CodexAccount::Subscription { account, limits }) => SignIn {
+            CodexAccount::Subscription { account, limits } => SignIn {
                 account: account_identity(&account, &limits),
-                ..signed_in(
+                ..SignIn::signed_in(
                     Some("chatgpt"),
-                    "Codex app-server account/read and account/rateLimits/read: ChatGPT",
+                    "Codex app-server account/read and account/rateLimits/read: ChatGPT".to_owned(),
                 )
             },
-            Err(_) => SignIn::unknown(
-                ObservationOutcome::Invalid,
-                "Codex app-server account identity unavailable".to_owned(),
-            ),
-        })
+        }))
     }
+}
+
+/// How somebody signed in to Codex, as far as it says it in words that are known here.
+fn codex_method_in(text: &str) -> Option<&'static str> {
+    let named = CODEX_METHODS.iter().find(|(said, _)| said.is_match(text));
+    named.map(|(_, method)| *method)
 }
 
 /// A sign-in method as Claude Code names it, when it is a short word that can be shown.

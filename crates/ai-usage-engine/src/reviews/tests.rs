@@ -4,7 +4,7 @@
 
 mod policy;
 #[path = "../../tests/reviewed/mod.rs"]
-mod reviewed;
+pub(crate) mod reviewed;
 mod stored;
 
 use std::cell::Cell;
@@ -12,6 +12,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant as Moment};
 
 use jiff::{SignedDuration, Timestamp};
@@ -19,41 +20,66 @@ use rustix::process::{Pid, test_kill_process};
 use tempfile::TempDir;
 
 use super::*;
+use crate::own_machine::OwnMachine;
+use crate::store::Store;
+use ai_usage_config::files::ConfigFiles;
+use ai_usage_platform::clock::Clock;
+use ai_usage_platform::process::environment::Environment;
 use ai_usage_store_writer::reviews::Reservation;
 use reviewed::{
     CODEX_ACCOUNT, DESKTOP, FINDING, INIT, RESULT, SESSION, TITLE, alone_until, answers_late, claude, git, settings,
     until,
 };
 
-const NOW: &str = "2026-10-22T10:00:00.000Z";
-const MACHINE: &str = "engine-machine";
-const CLIENTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ai-usage-sources/tests/clients");
+pub(crate) const NOW: &str = "2026-10-22T10:00:00.000Z";
+pub(crate) const MACHINE: &str = "engine-machine";
+pub(crate) const CLIENTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ai-usage-sources/tests/clients");
 /// Far longer than a busy machine needs for anything that is waited for here.
-const PATIENCE: Duration = Duration::from_secs(60);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 /// Long enough for what most machines do at once. No test fails where that takes longer.
-const SHORT: Duration = Duration::from_millis(250);
+pub(crate) const SHORT: Duration = Duration::from_millis(250);
 
 thread_local! {
-    /// How many milliseconds have gone by, in a test where time goes on.
+    /// How many milliseconds a test has let go by.
+    static AHEAD: Cell<i64> = const { Cell::new(0) };
+    /// The same, in a test where time goes on.
     static GONE_BY: Cell<Option<i64>> = const { Cell::new(None) };
 }
 
-/// How far the time of a test is ahead of its clock: not at all, or one millisecond more with each look at it.
-pub(super) fn gone_by() -> SignedDuration {
+/// How far the time of a test is ahead of its clock: as far as the test says, and in some one millisecond more with each
+/// look at it.
+pub(crate) fn gone_by() -> SignedDuration {
     let gone_by = GONE_BY.get().map(|gone_by| gone_by + 1);
     GONE_BY.set(gone_by);
-    SignedDuration::from_millis(gone_by.unwrap_or_default())
+    SignedDuration::from_millis(AHEAD.get() + gone_by.unwrap_or_default())
+}
+
+/// Lets time go on from now, with each look at the clock.
+pub(crate) fn time_goes_on() {
+    GONE_BY.set(Some(0));
+}
+
+/// How often the clock was looked at since then.
+pub(crate) fn looks_at_the_clock() -> i64 {
+    GONE_BY.get().unwrap_or_default()
+}
+
+/// Lets this much time have gone by since the beginning of the test, in milliseconds.
+pub(crate) fn has_gone_by(time: i64) {
+    AHEAD.set(time);
 }
 
 /// A machine with one session, whose Claude Code does what the test wrote.
-struct Fixture {
-    checkout: PathBuf,
+pub(crate) struct Fixture {
+    pub(crate) checkout: PathBuf,
     /// The home of the clients too.
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     /// What a process that began before the engine carries, once the test starts one. The tests see the processes of each
     /// other, so each one has its own.
-    mark: String,
-    store: Store,
+    pub(crate) mark: String,
+    /// What was told of jobs.
+    pub(crate) said: Arc<Mutex<Vec<String>>>,
+    pub(crate) store: Store,
     /// What the checkout is in may be reviewed.
     work: PathBuf,
     _place: TempDir,
@@ -61,12 +87,12 @@ struct Fixture {
 
 impl Fixture {
     /// One where nothing stands in the way of a review.
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         Self::of(ExecutorHarness::ClaudeCode).await
     }
 
     /// The same one for the reviews of this client.
-    async fn of(harness: ExecutorHarness) -> Self {
+    pub(crate) async fn of(harness: ExecutorHarness) -> Self {
         let fixture = Self::unseen(harness).await;
         let account = (harness == ExecutorHarness::Codex).then_some(CODEX_ACCOUNT);
         fixture.sees(harness, account, "2026-10-22T09:58:00Z").await;
@@ -75,9 +101,10 @@ impl Fixture {
     }
 
     /// One where no source has found out anything of the clients.
-    async fn unseen(harness: ExecutorHarness) -> Self {
+    pub(crate) async fn unseen(harness: ExecutorHarness) -> Self {
         // One thread may run every test.
         GONE_BY.set(None);
+        AHEAD.set(0);
         let place = TempDir::new().unwrap();
         let root = place.path().canonicalize().unwrap();
         let home = root.join("home");
@@ -96,6 +123,7 @@ impl Fixture {
             checkout,
             home,
             mark: Uuid::new_v4().to_string(),
+            said: Arc::default(),
             store,
             work,
             _place: place,
@@ -115,7 +143,7 @@ impl Fixture {
         fixture
     }
 
-    async fn write(&self, work: impl FnOnce(&mut StoreWriter) + Send + 'static) {
+    pub(crate) async fn write(&self, work: impl FnOnce(&mut StoreWriter) + Send + 'static) {
         let written = self.store.write(|writer| {
             work(writer);
             Ok(())
@@ -123,53 +151,53 @@ impl Fixture {
         written.await.unwrap();
     }
 
-    async fn sees(&self, harness: ExecutorHarness, account: Option<&str>, at: &str) {
+    pub(crate) async fn sees(&self, harness: ExecutorHarness, account: Option<&str>, at: &str) {
         let (account, at) = (account.map(str::to_owned), at.parse().unwrap());
         self.write(move |writer| reviewed::sees(writer, MACHINE, harness, account.as_deref(), at))
             .await;
     }
 
-    async fn reads_limits(&self, harness: ExecutorHarness, others: &[Value], at: &str) {
+    pub(crate) async fn reads_limits(&self, harness: ExecutorHarness, others: &[Value], at: &str) {
         let (others, at) = (others.to_vec(), at.parse().unwrap());
         self.write(move |writer| reviewed::reads_limits(writer, MACHINE, harness, &others, at))
             .await;
     }
 
-    fn has_settings(&self, settings: &Value) {
+    pub(crate) fn has_settings(&self, settings: &Value) {
         self.has_settings_that_say(&settings.to_string());
     }
 
-    fn has_settings_that_say(&self, text: &str) {
+    pub(crate) fn has_settings_that_say(&self, text: &str) {
         fs::write(self.home.join(".config/ai-usage/config.json"), text).unwrap();
     }
 
-    fn settings(&self) -> Value {
+    pub(crate) fn settings(&self) -> Value {
         let text = fs::read_to_string(self.home.join(".config/ai-usage/config.json")).unwrap();
         serde_json::from_str(&text).unwrap()
     }
 
-    fn change_settings(&self, change: impl FnOnce(&mut Value)) {
+    pub(crate) fn change_settings(&self, change: impl FnOnce(&mut Value)) {
         let mut settings = self.settings();
         change(&mut settings);
         self.has_settings(&settings);
     }
 
     /// What Claude Code does with a review from now on.
-    fn does(&self, review: &str) {
+    pub(crate) fn does(&self, review: &str) {
         fs::write(self.home.join("behaviour"), claude(review)).unwrap();
     }
 
     /// Lets a client go on that waits for this.
-    fn lets(&self, file: &str) {
+    pub(crate) fn lets(&self, file: &str) {
         fs::write(self.home.join(file), "").unwrap();
     }
 
     /// Waits until a client has made this.
-    async fn has(&self, file: &str) {
+    pub(crate) async fn has(&self, file: &str) {
         within(file, async || self.home.join(file).exists().then_some(())).await;
     }
 
-    fn noted(&self, name: &str) -> Vec<String> {
+    pub(crate) fn noted(&self, name: &str) -> Vec<String> {
         let text = fs::read_to_string(self.home.join(name)).unwrap_or_default();
         text.lines().map(str::to_owned).collect()
     }
@@ -186,11 +214,18 @@ impl Fixture {
     }
 
     /// The reviews of an engine that starts now.
-    fn engine(&self) -> Arc<Reviews> {
+    pub(crate) fn engine(&self) -> Arc<Reviews> {
         Arc::new(self.unshared())
     }
 
     fn unshared(&self) -> Reviews {
+        let mut reviews = Reviews::new(Arc::new(self.host()));
+        is_patient(&mut reviews.limits);
+        reviews
+    }
+
+    /// What an engine works with that starts now.
+    pub(crate) fn host(&self) -> Host {
         let root = self.home.parent().unwrap();
         let environment = Environment::default()
             .with("AI_USAGE_CLAUDE_EXECUTABLE", root.join("bin/claude"))
@@ -200,16 +235,16 @@ impl Fixture {
             .with("PATH", tools());
         let files = ConfigFiles::new(&self.home, &root.join("installation"));
         let machine = OwnMachine::new(files.ensure_machine(&clock()).unwrap());
-        let mut reviews = Reviews::new(clock(), environment, files, machine, self.store.clone());
-        // A busy machine is no reason for a review to end otherwise.
-        for limit in [
-            &mut reviews.limits.heartbeat,
-            &mut reviews.limits.request,
-            &mut reviews.limits.stop_grace,
-        ] {
-            *limit = 2 * PATIENCE;
+        let said = Arc::clone(&self.said);
+        Host {
+            clock: clock(),
+            environment,
+            files,
+            jobs: Runs::default(),
+            machine,
+            report: Box::new(move |line| said.lock().unwrap().push(line.to_string())),
+            store: self.store.clone(),
         }
-        reviews
     }
 
     fn rows(&self) -> Vec<Value> {
@@ -247,14 +282,14 @@ impl Fixture {
             .unwrap()
     }
 
-    fn change_rows(&self, statement: &str) {
+    pub(crate) fn change_rows(&self, statement: &str) {
         let store = rusqlite::Connection::open(self.store.database()).unwrap();
         store.busy_timeout(PATIENCE).unwrap();
         store.execute_batch(statement).unwrap();
     }
 
     /// Holds the thread of the store, until it is told to go on and has done this first.
-    async fn holds_the_store(&self, first: impl FnOnce(&mut StoreWriter) + Send + 'static) -> HeldStore {
+    pub(crate) async fn holds_the_store(&self, first: impl FnOnce(&mut StoreWriter) + Send + 'static) -> HeldStore {
         let (begin, has_begun) = oneshot::channel();
         let (end, has_ended) = std::sync::mpsc::channel::<()>();
         let store = self.store.clone();
@@ -272,30 +307,48 @@ impl Fixture {
     }
 }
 
-struct HeldStore {
+pub(crate) struct HeldStore {
     end: std::sync::mpsc::Sender<()>,
     holding: tokio::task::JoinHandle<()>,
 }
 
 impl HeldStore {
-    async fn ends(self) {
+    pub(crate) async fn ends(self) {
         self.end.send(()).unwrap();
         self.holding.await.unwrap();
     }
 }
 
-fn clock() -> Clock {
+/// A busy machine is no reason for a client to end otherwise.
+pub(crate) fn is_patient(limits: &mut Limits) {
+    for limit in [&mut limits.heartbeat, &mut limits.request, &mut limits.stop_grace] {
+        *limit = 2 * PATIENCE;
+    }
+}
+
+/// What nobody else has yet.
+fn own(host: &mut Arc<Host>) -> &mut Host {
+    Arc::get_mut(host).unwrap()
+}
+
+/// Gives the clients another variable than the one of the fixture.
+pub(crate) fn has_variable(host: &mut Arc<Host>, name: &str, value: impl Into<OsString>) {
+    let host = own(host);
+    host.environment = host.environment.clone().with(name, value);
+}
+
+pub(crate) fn clock() -> Clock {
     Clock::frozen(NOW.parse().unwrap())
 }
 
 /// Where the own path of the tests leads: some systems have nothing in `/usr/bin`.
-fn tools() -> OsString {
+pub(crate) fn tools() -> OsString {
     let path = std::env::var_os("PATH").unwrap();
     std::env::join_paths(std::env::split_paths(&path).filter(|directory| directory.is_absolute())).unwrap()
 }
 
 /// Asks until there is an answer.
-async fn within<T>(what: &str, mut ask: impl AsyncFnMut() -> Option<T>) -> T {
+pub(crate) async fn within<T>(what: &str, mut ask: impl AsyncFnMut() -> Option<T>) -> T {
     let began = Moment::now();
     loop {
         if let Some(answer) = ask().await {
@@ -306,15 +359,15 @@ async fn within<T>(what: &str, mut ask: impl AsyncFnMut() -> Option<T>) -> T {
     }
 }
 
-fn is_there(pid: u32) -> bool {
+pub(crate) fn is_there(pid: u32) -> bool {
     test_kill_process(Pid::from_raw(pid.cast_signed()).unwrap()).is_ok()
 }
 
-async fn is_gone(pid: u32) {
+pub(crate) async fn is_gone(pid: u32) {
     within("the end of a client", async || (!is_there(pid)).then_some(())).await;
 }
 
-fn route(harness: ExecutorHarness) -> String {
+pub(crate) fn route(harness: ExecutorHarness) -> String {
     reviewed::route(MACHINE, harness)
 }
 
@@ -326,7 +379,7 @@ fn session() -> ReviewTarget {
     }
 }
 
-type Told = (Attempt, Option<Refusal>);
+pub(crate) type Told = (Attempt, Option<Refusal>);
 
 async fn ask(reviews: &Arc<Reviews>, candidate: &str) -> Told {
     match reviews.start(candidate, &session()).await {
@@ -336,7 +389,7 @@ async fn ask(reviews: &Arc<Reviews>, candidate: &str) -> Told {
 }
 
 /// Asks Claude Code for a review of the session.
-async fn start(reviews: &Arc<Reviews>) -> Told {
+pub(crate) async fn start(reviews: &Arc<Reviews>) -> Told {
     ask(reviews, &route(ExecutorHarness::ClaudeCode)).await
 }
 
@@ -542,7 +595,7 @@ async fn a_client_that_cannot_be_started_has_failed() {
     let fixture = Fixture::new().await;
     let mut reviews = fixture.unshared();
     let missing = fixture.home.join("no-such-claude");
-    reviews.environment = reviews.environment.with("AI_USAGE_CLAUDE_EXECUTABLE", missing);
+    has_variable(&mut reviews.host, "AI_USAGE_CLAUDE_EXECUTABLE", missing);
     let (attempt, refusal) = start(&Arc::new(reviews)).await;
     assert_eq!(
         (attempt.state, attempt.reused, refusal),
@@ -575,12 +628,12 @@ async fn every_date_of_a_change_is_the_time_of_the_change() {
              BEGIN SELECT RAISE(ABORT, 'a change has two dates'); END",
             is_another.join(" OR ")
         ));
-        GONE_BY.set(Some(0));
+        time_goes_on();
 
         let mut reviews = fixture.unshared();
         for program in ["AI_USAGE_CLAUDE_EXECUTABLE", "AI_USAGE_CODEX_EXECUTABLE"] {
             let missing = fixture.home.join("no-such-program");
-            reviews.environment = reviews.environment.with(program, missing);
+            has_variable(&mut reviews.host, program, missing);
         }
         let (attempt, refusal) = ask(&Arc::new(reviews), &route(harness)).await;
         assert_eq!((attempt.state, refusal), (AttemptState::Failed, None));
@@ -732,7 +785,7 @@ async fn nothing_is_started_with_another_account_than_the_one_that_is_pinned() {
     // Where it was looked for is told to nobody.
     let mut elsewhere = fixture.unshared();
     let missing = fixture.home.join("no-such-claude");
-    elsewhere.environment = elsewhere.environment.with("AI_USAGE_CLAUDE_EXECUTABLE", missing);
+    has_variable(&mut elsewhere.host, "AI_USAGE_CLAUDE_EXECUTABLE", missing);
     is_refused(&Arc::new(elsewhere), unconfirmed("claude auth status unavailable"), 0).await;
 
     is_signed_in(&account("one").to_string());
@@ -822,7 +875,7 @@ async fn a_lost_review_that_no_process_carries_the_mark_of_gives_its_place_back(
     let row = fixture.is(&id, "running").await;
     let marker = row["launchSessionId"].as_str().unwrap();
     within("the end of the mark", async || {
-        let scan = find_processes(ExecutorHarness::ClaudeCode, marker, &engine.environment).await;
+        let scan = find_processes(ExecutorHarness::ClaudeCode, marker, &engine.host.environment).await;
         (scan == ProcessScan::Absent).then_some(())
     })
     .await;
@@ -1391,9 +1444,10 @@ async fn a_machine_whose_name_the_rules_do_not_take_reviews_nothing() {
     let fixture = Fixture::new().await;
     for (name, is_taken) in [("  ", false), (&*"m".repeat(513), false), ("another-machine", true)] {
         let mut reviews = fixture.unshared();
-        let mut machine = reviews.machine.current();
+        let host = own(&mut reviews.host);
+        let mut machine = host.machine.current();
         name.clone_into(&mut machine.id);
-        reviews.machine = OwnMachine::new(machine);
+        host.machine = OwnMachine::new(machine);
         let answer = Arc::new(reviews)
             .start(&route(ExecutorHarness::ClaudeCode), &session())
             .await;

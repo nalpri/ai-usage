@@ -547,7 +547,7 @@ async fn a_lost_delegation_keeps_its_place_until_nothing_carries_its_mark_any_mo
         });
         let reviews = fixture.engine();
         within("the start of a worker", async || {
-            let scan = find_processes(CLAUDE, &fixture.mark, &reviews.environment).await;
+            let scan = find_processes(CLAUDE, &fixture.mark, &reviews.host.environment).await;
             matches!(scan, ProcessScan::Found { .. }).then_some(())
         })
         .await;

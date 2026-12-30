@@ -100,7 +100,7 @@ async fn carries_the_mark(fixture: &Fixture) -> Child {
     let child = carries(&["--session-id", &fixture.mark]);
     let engine = fixture.engine();
     within("the start of a process", async || {
-        let scan = find_processes(ExecutorHarness::ClaudeCode, &fixture.mark, &engine.environment).await;
+        let scan = find_processes(ExecutorHarness::ClaudeCode, &fixture.mark, &engine.host.environment).await;
         (scan == ProcessScan::Found { pids: vec![child.id()] }).then_some(())
     })
     .await;
@@ -180,7 +180,7 @@ async fn an_answer_names_no_more_processes_than_it_has_room_for() {
     let running: Vec<Child> = (0..=most).map(|_| carries(&["--session-id", &fixture.mark])).collect();
     let engine = fixture.engine();
     within("the start of the processes", async || {
-        let scan = find_processes(ExecutorHarness::ClaudeCode, &fixture.mark, &engine.environment).await;
+        let scan = find_processes(ExecutorHarness::ClaudeCode, &fixture.mark, &engine.host.environment).await;
         matches!(scan, ProcessScan::Found { pids } if pids.len() > most).then_some(())
     })
     .await;
@@ -281,7 +281,7 @@ async fn the_end_of_a_client_is_written_after_its_start() {
     let reviews = fixture.engine();
     let chosen = Chosen {
         checkout: "unused".to_owned(),
-        declaration: reviews.rules().await.unwrap().declarations[0].clone(),
+        declaration: reviews.host.rules().await.unwrap().declarations[0].clone(),
         model: None,
     };
     let spec = Spec {
@@ -406,7 +406,7 @@ async fn a_host_that_does_not_show_its_processes_frees_nothing() {
         .left_running(left(ExecutorHarness::ClaudeCode, Some(&fixture.mark)), "")
         .await;
     let mut reviews = fixture.unshared();
-    reviews.environment = reviews.environment.with("PATH", &fixture.home);
+    has_variable(&mut reviews.host, "PATH", &fixture.home);
     let engine = Arc::new(reviews);
     engine.recover().await.unwrap();
     assert_eq!(fixture.held(), is("lost", None, None));

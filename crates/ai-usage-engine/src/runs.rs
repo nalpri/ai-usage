@@ -1,4 +1,5 @@
-//! The reviews that this engine has started, until the end of each one is written.
+//! The clients that this engine has started, until the end of each one is written. The reviews of sessions and the
+//! delegated jobs are followed apart, in the same way.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,15 +8,15 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Default)]
-pub(super) struct Runs {
-    /// Cancelled once the engine ends, and with it what stops each review.
+pub(crate) struct Runs {
+    /// Cancelled once the engine ends, and with it every token of [`Runs::token`].
     ending: CancellationToken,
     state: Arc<watch::Sender<State>>,
 }
 
 #[derive(Default)]
 struct State {
-    /// By the id of their attempts.
+    /// By the id of their rows.
     runs: HashMap<String, Run>,
     /// Those that may still start a client.
     starts: usize,
@@ -29,17 +30,17 @@ struct Run {
 }
 
 /// A start that the end of the engine waits for.
-pub(super) struct Start(Runs);
+pub(crate) struct Start(Runs);
 
 /// A client that may still run. The end of the engine waits for it until this is dropped.
-pub(super) struct Followed {
-    attempt_id: String,
+pub(crate) struct Followed {
+    id: String,
     runs: Runs,
 }
 
 impl Runs {
     /// `None` once the engine ends.
-    pub(super) fn hold_start(&self) -> Option<Start> {
+    pub(crate) fn hold_start(&self) -> Option<Start> {
         let is_held = self.state.send_if_modified(|state| {
             let is_held = !self.is_stopping();
             state.starts += usize::from(is_held);
@@ -48,38 +49,43 @@ impl Runs {
         is_held.then(|| Start(self.clone()))
     }
 
-    /// Stops one review, from the moment that its client is asked anything. The end of the engine does it too.
-    pub(super) fn token(&self) -> CancellationToken {
+    /// Stops one client, from the moment that it is asked anything, and hears of the end of the engine too.
+    pub(crate) fn token(&self) -> CancellationToken {
         self.ending.child_token()
     }
 
-    /// `stopping` is the token that the client was started with.
-    pub(super) fn follow(&self, attempt_id: &str, pid: u32, stopping: CancellationToken) -> Followed {
+    /// `stopping` is the token that stops the client.
+    pub(crate) fn follow(&self, id: &str, pid: u32, stopping: CancellationToken) -> Followed {
         self.state
-            .send_modify(|state| drop(state.runs.insert(attempt_id.to_owned(), Run { pid, stopping })));
+            .send_modify(|state| drop(state.runs.insert(id.to_owned(), Run { pid, stopping })));
         Followed {
-            attempt_id: attempt_id.to_owned(),
+            id: id.to_owned(),
             runs: self.clone(),
         }
     }
 
-    pub(super) fn is_stopping(&self) -> bool {
+    pub(crate) fn is_stopping(&self) -> bool {
         self.ending.is_cancelled()
     }
 
-    pub(super) fn pid_of(&self, attempt_id: &str) -> Option<u32> {
-        self.state.borrow().runs.get(attempt_id).map(|run| run.pid)
+    pub(crate) fn pid_of(&self, id: &str) -> Option<u32> {
+        self.state.borrow().runs.get(id).map(|run| run.pid)
     }
 
-    pub(super) fn stop(&self, attempt_id: &str) {
-        if let Some(run) = self.state.borrow().runs.get(attempt_id) {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.state.borrow().runs.is_empty()
+    }
+
+    pub(crate) fn stop(&self, id: &str) {
+        if let Some(run) = self.state.borrow().runs.get(id) {
             run.stopping.cancel();
         }
     }
 
     /// Lets nothing start any more, stops every client, and waits until the end of each one is written. Says how many there
     /// were. A client that is still asked what it can do is stopped as well: it gets nothing to do once this has begun.
-    pub(super) async fn stop_all(&self) -> usize {
+    pub(crate) async fn stop_all(&self) -> usize {
         // Nobody starts or ends in between.
         self.state.send_modify(|_| self.ending.cancel());
         let mut state = self.state.subscribe();
@@ -90,8 +96,8 @@ impl Runs {
 }
 
 impl Followed {
-    pub(super) fn attempt_id(&self) -> &str {
-        &self.attempt_id
+    pub(crate) fn id(&self) -> &str {
+        &self.id
     }
 }
 
@@ -105,7 +111,7 @@ impl Drop for Followed {
     fn drop(&mut self) {
         self.runs.state.send_modify(|state| {
             state.stopped += usize::from(self.runs.is_stopping());
-            state.runs.remove(&self.attempt_id);
+            state.runs.remove(&self.id);
         });
     }
 }
@@ -145,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_review_that_is_named_is_stopped() {
+    fn only_the_client_that_is_named_is_stopped() {
         let runs = Runs::default();
         let (one, other) = (runs.token(), runs.token());
         let _followed = [

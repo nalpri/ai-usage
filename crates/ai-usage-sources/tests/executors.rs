@@ -11,7 +11,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use ai_usage_domain::executor::ExecutorObservation;
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::environment::Environment;
-use ai_usage_sources::executors::{ExecutorError, claude_account, is_any_installed, observe};
+use ai_usage_sources::executors::{
+    CodexSignIn, ExecutorError, claude_account, codex_account, codex_sign_in, is_any_installed, observe,
+};
 use futures_util::future::join_all;
 use rustix::process::{Pid, test_kill_process};
 use serde::Deserialize;
@@ -24,11 +26,14 @@ const NOW: &str = "2026-07-15T10:00:00.000Z";
 const PRIVATE: [&str; 5] = ["example", "org-", "secret", "account-", "SEEN"];
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Case {
     account: Account,
     behaviour: String,
     calls: Vec<String>,
     clients: Vec<String>,
+    codex_account: FoundOut,
+    codex_sign_in: FoundOut,
     /// The clients whose file is another one than the stand-in.
     #[serde(default)]
     files: BTreeMap<String, String>,
@@ -47,9 +52,22 @@ struct Account {
     evidence: String,
 }
 
+/// What one question to Codex found out, if anything, and what Codex was asked for it.
+#[derive(Debug, Deserialize, PartialEq)]
+struct FoundOut {
+    calls: Vec<String>,
+    found: Option<Value>,
+}
+
 impl Case {
     fn all() -> Vec<Self> {
         serde_json::from_str(include_str!("golden/executors.json")).unwrap()
+    }
+
+    /// Those of the questions right before a start. macOS gives a file that is no program to a shell, which `observe` shows too.
+    fn asked_once_more() -> impl Iterator<Item = Self> {
+        let cases = Self::all().into_iter();
+        cases.filter(|case| case.files.is_empty() || !cfg!(target_os = "macos"))
     }
 
     fn machine(&self) -> Machine {
@@ -196,10 +214,57 @@ async fn compare_account(case: Case) {
 /// It gets one question. Neither its version nor another client has a part in the answer.
 #[tokio::test]
 async fn claude_code_is_asked_who_is_signed_in_as_the_typescript_application_asks_it() {
-    let cases = Case::all().into_iter();
-    // macOS gives a file that is no program to a shell, which `observe` shows too.
-    let cases = cases.filter(|case| case.files.is_empty() || !cfg!(target_os = "macos"));
-    join_all(cases.map(compare_account)).await;
+    join_all(Case::asked_once_more().map(compare_account)).await;
+}
+
+async fn compare_codex(case: Case, asks_who: bool) {
+    let machine = case.machine();
+    let environment = machine.environment(&case.variables);
+    let (seen, expected) = if asks_who {
+        (codex_account(&environment).await, &case.codex_account)
+    } else {
+        (Some(codex_sign_in(&environment).await), &case.codex_sign_in)
+    };
+    case.assert_nothing_private(&format!("{seen:?}"));
+    let written = |seen: CodexSignIn| {
+        let mut written = json!({
+            "authMethod": seen.method,
+            "authState": seen.state.as_str(),
+            "evidence": seen.evidence.replace(machine.root.path().to_str().unwrap(), "<root>"),
+        });
+        if asks_who {
+            written["accountFingerprint"] = json!(seen.fingerprint);
+        } else {
+            assert_eq!(seen.fingerprint, None, "{}", case.name);
+        }
+        written
+    };
+    let seen = FoundOut {
+        calls: machine.noted("calls"),
+        found: seen.map(written),
+    };
+    assert_eq!(&seen, expected, "{}", case.name);
+    machine.assert_nothing_is_left(&case.name);
+}
+
+/// The words of `codex login status` tell a key from a subscription. Nothing else is asked for that.
+#[tokio::test]
+async fn codex_is_asked_how_somebody_is_signed_in_as_the_typescript_application_asks_it() {
+    let cases: Vec<Case> = Case::asked_once_more().collect();
+    let has = |method: &str| {
+        let named = |case: &&Case| case.codex_sign_in.found.as_ref().unwrap()["authMethod"] == method;
+        cases.iter().any(|case| named(&case))
+    };
+    assert!(["api-key", "chatgpt", "access-token"].into_iter().all(has));
+    join_all(cases.into_iter().map(|case| compare_codex(case, false))).await;
+}
+
+/// The app server alone is asked. That it does not say who it is differs from somebody else, and from nobody.
+#[tokio::test]
+async fn codex_is_asked_which_account_is_signed_in_as_the_typescript_application_asks_it() {
+    let cases: Vec<Case> = Case::asked_once_more().collect();
+    assert!(cases.iter().any(|case| case.codex_account.found.is_none()));
+    join_all(cases.into_iter().map(|case| compare_codex(case, true))).await;
 }
 
 #[tokio::test]
@@ -234,13 +299,18 @@ async fn a_cancelled_observation_ends_its_client() {
     }
 }
 
+/// An app server that never answers. It counts the seconds that it is waited for, and a machine that is slow lets it count
+/// fewer.
+fn counts_seconds() -> Machine {
+    let counts = r#"while :; do echo >> "$HOME/seconds"; sleep 1; done"#;
+    let behaviour = format!("case \"$1\" in app-server) {counts} ;; *) say 1.2 ;; esac");
+    Machine::new(&["codex".to_owned()], &behaviour)
+}
+
 /// As long as the TypeScript application waits for each answer, and no longer.
 #[tokio::test]
 async fn a_client_has_five_seconds_for_an_answer() {
-    // It counts the seconds that it is waited for. A machine that is slow lets it count fewer.
-    let counts = r#"while :; do echo >> "$HOME/seconds"; sleep 1; done"#;
-    let behaviour = format!("case \"$1\" in app-server) {counts} ;; *) say 1.2 ;; esac");
-    let machine = Machine::new(&["codex".to_owned()], &behaviour);
+    let machine = counts_seconds();
     let environment = machine.environment(&BTreeMap::new());
     let clock = Clock::frozen(NOW.parse().unwrap());
     let started = Instant::now();
@@ -252,6 +322,19 @@ async fn a_client_has_five_seconds_for_an_answer() {
     assert!(started.elapsed() >= Duration::from_secs(5), "{:?}", started.elapsed());
     let seconds = machine.noted("seconds").len();
     assert!(seconds <= 7, "{seconds}");
+}
+
+/// The TypeScript application waits longer for the app server when a job is about to start.
+#[tokio::test]
+async fn codex_has_fifteen_seconds_to_name_the_account_of_a_job() {
+    let machine = counts_seconds();
+    let environment = machine.environment(&BTreeMap::new());
+    let started = Instant::now();
+    let seen = tokio::time::timeout(Duration::from_secs(60), codex_account(&environment)).await;
+    assert_eq!(seen, Ok(None));
+    assert!(started.elapsed() >= Duration::from_secs(15), "{:?}", started.elapsed());
+    let seconds = machine.noted("seconds").len();
+    assert!(seconds <= 17, "{seconds}");
 }
 
 /// The date is the one at which the client was looked for, before it was asked anything.

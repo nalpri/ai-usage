@@ -96,8 +96,6 @@ pub(crate) struct Turn {
 /// its own. The reason is for the event of the command.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandFailure {
-    /// The command belongs to a part that this engine does not have yet.
-    NotPorted,
     /// The file that the command names cannot be read.
     FileNotRead,
     /// The file is no export of Cursor, or the engine cannot keep a copy of it.
@@ -138,8 +136,7 @@ impl CommandFailure {
         match self {
             Self::NotPublished(failure) => failure.told().unwrap_or(NOT_COMPLETED),
             Self::MergeRefused(code) => code.message(),
-            Self::NotPorted
-            | Self::FileNotRead
+            Self::FileNotRead
             | Self::ExportNotKept
             | Self::NotAnswered
             | Self::ConfigurationRefused(_)
@@ -333,10 +330,9 @@ impl Commands {
             _ if is_cancelled => Err(aborted(NOT_COMPLETED)),
             Ok(output) => Ok(output),
             Err(failure) => {
-                // The TypeScript engine cannot fail for one of these two reasons. For all others it says nothing here either.
+                // The TypeScript engine cannot fail for this reason. For all others it says nothing here either.
                 match failure {
-                    CommandFailure::NotPorted => report::command_failed(turn.command.name(), "not-ported"),
-                    CommandFailure::Panicked => report::command_failed(turn.command.name(), "panicked"),
+                    CommandFailure::Panicked => report::command_panicked(turn.command.name()),
                     CommandFailure::FileNotRead
                     | CommandFailure::ExportNotKept
                     | CommandFailure::MergeRefused(_)
@@ -789,7 +785,7 @@ pub(crate) mod tests {
         assert_eq!(commands.cancel(&id("label")), Cancellation::Finishing);
         commands.close();
         assert!(!labelling.cancellation.is_cancelled());
-        commands.finish(Queue::Ordinary, labelling, Err(CommandFailure::NotPorted), |_| ());
+        commands.finish(Queue::Ordinary, labelling, Err(CommandFailure::NotAnswered), |_| ());
         assert_eq!(
             completions(&commands),
             ["aborted", "command-failed"].map(|code| Some(code.to_owned()))

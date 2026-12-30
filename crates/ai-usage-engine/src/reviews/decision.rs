@@ -12,7 +12,7 @@ use ai_usage_control::routing::{IdentityState, RecommendationKind};
 use ai_usage_domain::executor::ExecutorHarness;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_output::sha256_hex;
-use ai_usage_domain::text::{cut, is_blank, is_longer};
+use ai_usage_domain::text::cut;
 use ai_usage_work::delegation::request::ACTION;
 use ai_usage_work::routing::candidates::{Candidate, Known, candidates};
 use ai_usage_work::routing::declarations::{Declaration, DeclaredTarget};
@@ -22,22 +22,16 @@ use ai_usage_work::routing::review_targets::{ReviewTarget as Reviewable, checkou
 use ai_usage_work::routing::{Target, TargetKind};
 use serde_json::{Map, Value, json};
 
+use crate::delegations::policy::named;
+
 /// In UTF-16 units, as every length of a text here.
-const MAX_ID: usize = 512;
 const MAX_REASON: usize = 512;
-/// Of the processes that a sentence names.
-const MAX_NAMED: usize = 4;
 
 pub(super) type Refusal = Refused<AttemptRefusal>;
 
 pub(super) fn refusal(reason: AttemptRefusal, message: impl Into<String>) -> Refusal {
     let message = message.into();
     Refused { message, reason }
-}
-
-/// Whether the rules can be asked about a machine of this name.
-pub(super) fn is_machine_id(id: &str) -> bool {
-    !id.chars().all(is_blank) && !is_longer(id, MAX_ID)
 }
 
 /// The checkout that a session leads to.
@@ -115,12 +109,6 @@ impl Unresolved {
         let message = cut(&self.to_string(), MAX_REASON).into_owned();
         refusal(AttemptRefusal::AttemptUnresolved, message)
     }
-}
-
-/// The first processes of a list, as a sentence names them.
-pub(super) fn named(pids: &[u32]) -> String {
-    let pids: Vec<String> = pids.iter().take(MAX_NAMED).map(u32::to_string).collect();
-    pids.join(", ")
 }
 
 /// What a decision rests on.
@@ -603,19 +591,6 @@ mod tests {
                 .iter()
                 .filter(|checkout| targets.iter().any(|admitted| admitted.admits(checkout)));
             assert_eq!(json!(found.collect::<Vec<_>>()), case[1], "{}", case[0]);
-        }
-    }
-
-    #[test]
-    fn a_machine_has_a_name_that_the_rules_can_hold() {
-        for (name, is_one) in [
-            ("machine-one".to_owned(), true),
-            ("é".repeat(MAX_ID), true),
-            ("é".repeat(MAX_ID + 1), false),
-            (String::new(), false),
-            (" \u{feff}".to_owned(), false),
-        ] {
-            assert_eq!(is_machine_id(&name), is_one, "{name}");
         }
     }
 }
