@@ -426,11 +426,15 @@ cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
 ```
 
 The Skills, their targets and their projects (`packages/skills/src`) are read from random trees. `make.js <trees> <seed>`
-chooses other ones. The ignored tests kill an edit of a `SKILL.md` at each of its steps and have the TypeScript application
-read what is left. They also let both applications wait for the lock of each other:
+chooses other ones. An edit of a `SKILL.md`, and the recovery of one that was cut off, make the same calls to the disk as
+`skill-markdown-io.ts`, in the same order. `disturb.js` has the TypeScript code do both again and again. Each time something
+happens at another call: it fails, the process dies before it, or somebody changes the files before it. The script writes
+down the calls, the answer and the files that are left. The ignored tests kill an edit before each of its changes and have
+both applications read what is left. They also let both applications wait for the lock of each other:
 
 ```sh
 bun crates/ai-usage-skills/tests/golden/make.js
+bun crates/ai-usage-skills/tests/golden/disturb.js
 cargo test -p ai-usage-skills -- --include-ignored
 ```
 

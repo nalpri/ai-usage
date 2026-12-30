@@ -8,6 +8,7 @@ use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::slice;
 
 use ai_usage_platform::clock::Clock;
 use ai_usage_skills::diagnostic::Diagnostic;
@@ -323,7 +324,8 @@ fn a_project_is_read_up_to_five_hundred_entries() {
     for index in 0..501 {
         person.write(&format!("project/.claude/skills/skill-{index}/SKILL.md"), WHOLE);
     }
-    let inventories = person.library().project_inventories(&[]).unwrap();
+    let inventories = person.library().project_inventories(&[person.text("project")]);
+    let inventories = inventories.unwrap();
     let [project] = &inventories[..] else {
         panic!("one project");
     };
@@ -344,7 +346,8 @@ fn a_link_to_the_project_or_to_all_skills_is_no_skill_of_the_project() {
     symlink(person.at("library/skills"), person.at("project/.claude/skills/all")).unwrap();
     fs::create_dir(person.at("project/.agents")).unwrap();
     symlink("..", person.at("project/.agents/skills")).unwrap();
-    let project = person.library().project_inventories(&[]).unwrap().remove(0);
+    let project = person.library().project_inventories(&[person.text("project")]);
+    let project = project.unwrap().remove(0);
     let found: Vec<_> = project
         .observations
         .iter()
@@ -391,7 +394,8 @@ fn a_project_that_nobody_may_read_does_not_hide_the_others() {
     person.write("closed/.claude/skills/hidden/SKILL.md", WHOLE);
     fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
     person.write("project/.claude/skills/shown/SKILL.md", WHOLE);
-    let inventories = person.library().project_inventories(&[person.text("closed")]);
+    let projects = [person.text("project"), person.text("closed")];
+    let inventories = person.library().project_inventories(&projects);
     fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
     let inventories = inventories.unwrap();
     let [project, closed] = &inventories[..] else {
@@ -406,11 +410,12 @@ fn a_project_that_nobody_may_read_does_not_hide_the_others() {
 fn the_text_of_a_project_is_read_from_its_beginning() {
     let person = Person::new();
     let file = "project/.claude/skills/long/SKILL.md";
+    let project = person.text("project");
     for (more, truncated) in [(0, false), (1, true)] {
         person.write(file, &"é".repeat(32_768 + more));
         let read = person.library().project_markdown(
-            &[],
-            &person.text("project"),
+            slice::from_ref(&project),
+            &project,
             RuntimeDirectory::ClaudeProject,
             &name("long"),
         );
@@ -490,9 +495,12 @@ fn a_project_may_be_a_skill_itself() {
     fs::remove_dir(person.at("project/.claude/skills")).unwrap();
     symlink("../own", person.at("project/.claude/skills")).unwrap();
     let project = person.text("project");
-    let read = person
-        .library()
-        .project_markdown(&[], &project, RuntimeDirectory::ClaudeProject, &name("one"));
+    let read = person.library().project_markdown(
+        slice::from_ref(&project),
+        &project,
+        RuntimeDirectory::ClaudeProject,
+        &name("one"),
+    );
     assert_eq!(read.unwrap().content, WHOLE);
 }
 
@@ -577,10 +585,11 @@ fn reading_writes_nowhere_but_into_the_skills_of_the_library() {
     let snapshot = library.snapshot().unwrap();
     let preview = library.preview().unwrap();
     let markdown = library.markdown(&name("one")).unwrap();
-    let inventories = library.project_inventories(&[]).unwrap();
     let project = person.text("project");
+    let projects = slice::from_ref(&project);
+    let inventories = library.project_inventories(projects).unwrap();
     let texts = ["own", "one", "far"].map(|skill| {
-        let read = library.project_markdown(&[], &project, RuntimeDirectory::ClaudeProject, &name(skill));
+        let read = library.project_markdown(projects, &project, RuntimeDirectory::ClaudeProject, &name(skill));
         read.map_or_else(|refused| refused.to_string(), |read| read.content)
     });
 

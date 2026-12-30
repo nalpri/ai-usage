@@ -1,12 +1,13 @@
 //! Files that are read whole, and what a directory has. No link is followed at the end of a path.
 
-use std::fs::File;
-use std::io::{self, Read as _};
+use std::io;
 use std::os::fd::OwnedFd;
 
 use rustix::fs::{FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use serde_json::Value;
+
+use crate::directory::before_call;
 
 /// Opens without waiting, which a pipe would otherwise do until somebody writes to it.
 pub(crate) const READING: OFlags = OFlags::RDONLY
@@ -56,30 +57,35 @@ pub(crate) enum Contents {
 
 /// Reads a file that is no link. The path to it may go through links.
 pub(crate) fn read(path: &str, most: usize) -> Contents {
-    read_opened(rustix::fs::open(path, READING, Mode::empty()), most)
+    read_opened(rustix::fs::open(path, READING, Mode::empty()), path, most)
 }
 
-/// Reads what was opened for [`READING`].
-pub(crate) fn read_opened(opened: Result<OwnedFd, Errno>, most: usize) -> Contents {
+/// Reads what was opened for [`READING`] by this name.
+pub(crate) fn read_opened(opened: Result<OwnedFd, Errno>, name: &str, most: usize) -> Contents {
     let file = match opened {
         Ok(file) => file,
         Err(Errno::NOENT) => return Contents::Missing,
         Err(Errno::LOOP | Errno::NXIO) => return Contents::NoFile,
         Err(_) => return Contents::Unreadable,
     };
-    let Ok(stat) = rustix::fs::fstat(&file) else {
+    let Ok(stat) = before_call("stat", &[name]).and_then(|()| rustix::fs::fstat(&file)) else {
         return Contents::Unreadable;
     };
     if kind_of(&stat) != FileType::RegularFile {
         return Contents::NoFile;
     }
-    let mut bytes = Vec::new();
-    let one_more = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
-    if File::from(file).take(one_more).read_to_end(&mut bytes).is_err() {
-        return Contents::Unreadable;
+    let mut bytes = vec![0; most.saturating_add(1)];
+    let mut count = 0;
+    while let Some(rest) = bytes.get_mut(count..).filter(|rest| !rest.is_empty()) {
+        match before_call("read", &[name]).and_then(|()| rustix::io::pread(&file, rest, count as u64)) {
+            Ok(0) => break,
+            Ok(read) => count += read,
+            Err(Errno::INTR) => {}
+            Err(_) => return Contents::Unreadable,
+        }
     }
-    if bytes.len() > most {
-        bytes.truncate(most);
+    bytes.truncate(count.min(most));
+    if count > most {
         return Contents::Longer(bytes);
     }
     Contents::Whole {
