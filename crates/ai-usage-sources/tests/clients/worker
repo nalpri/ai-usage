@@ -1,0 +1,137 @@
+#!/bin/sh
+# The two delegation clients. Only the test writes mode, and no shell evaluates its contents.
+set -eu
+mode=$(cat "$HOME/mode")
+case "$*" in
+  --version|--help|'exec --help')
+    printf '%s\n' "$*" >> "$HOME/probes"
+    [ -z "${OPENAI_API_KEY-}${ANTHROPIC_API_KEY-}${CODEX_API_KEY-}${LEAKED_SECRET-}" ] || exit 8 ;;
+esac
+case "$*" in
+  --version)
+    case "$mode" in
+      config-race) mkdir -p "$HOME/repo/.codex"; : > "$HOME/repo/.codex/config.toml" ;;
+      version) echo 'unknown build'; exit 0 ;;
+      legacy) echo '0.1.0'; exit 0 ;;
+      probe-error) echo 'private response' >&2; exit 3 ;;
+      probe-hang) printf %s "$$" > "$HOME/probing"; exec sleep 120 ;;
+      probe-long) while :; do printf '%08192d' 1; done ;;
+    esac
+    if [ -n "${CODEX_HOME-}" ]; then echo 'codex-cli 0.164.0'; else echo '2.1.310 (Claude Code)'; fi
+    exit 0 ;;
+  --help|'exec --help')
+    if [ "$mode" = legacy ]; then cat "$HOME/help"; exit 0; fi ;;
+esac
+case "$*" in
+  --help)
+    echo '--print --output-format --verbose --session-id --setting-sources --tools --strict-mcp-config --permission-mode --allowedTools, --allowed-tools --disallowedTools'
+    if [ "$mode" = flags ]; then echo --safe-mode-extra; else echo --safe-mode; fi
+    if [ "$mode" != optional ]; then echo '--effort --model'; fi
+    exit 0 ;;
+  'exec --help')
+    echo '--cd --skip-git-repo-check --ignore-user-config --sandbox --config --disable --json --color --output-last-message'
+    if [ "$mode" = flags ]; then echo --ignore-rules-extra; else echo --ignore-rules; fi
+    if [ "$mode" != optional ]; then echo '--output-schema --model'; fi
+    exit 0 ;;
+esac
+umask 077
+printf %s "$$" > "$HOME/leader"
+pwd -P > "$HOME/directory"
+printf '%s\n' "$@" > "$HOME/args"
+env | grep -Ev '^(_|PWD|OLDPWD|SHLVL)=' | LC_ALL=C sort > "$HOME/environment"
+case "$mode" in
+  dead) exit 7 ;;
+  unread) trap '' TERM; echo yes > "$HOME/ready"; exec sleep 120 ;;
+esac
+cat > "$HOME/input"
+cat "$HOME/input" >&2
+echo 'private response' >&2
+case "$mode" in
+  garbage) printf 'not json\n[]\n{"half":'; exit 0 ;;
+  overflow) while :; do printf '%08192d\n' 1; done ;;
+  line) while :; do printf '%08192d' 1; done ;;
+  descendant|wait|ignore)
+    (trap '' TERM; exec sleep 120) &
+    printf %s "$!" > "$HOME/child" ;;
+esac
+
+# Deeper than a reader of whole values goes.
+deep=$(printf '%0200d' 0 | tr 0 '[')$(printf '%0200d' 0 | tr 0 ']')
+echo '{"type":"unknown"}'
+echo '{"half":'
+if [ "$1" = exec ]; then
+  output=
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -o) output=$2 ;;
+      --output-schema) cp -p "$2" "$HOME/copies/" ;;
+    esac
+    shift
+  done
+  printf '%s\n' '{"type":"thread.started","thread_id":"bad\nid"}'
+  echo '{"type":"thread.started","thread_id":" native-thread "}'
+  echo '{"type":"thread.started","thread_id":"other"}'
+  echo '{"type":"item.completed","item":{"type":"reasoning","text":"private response"}}'
+  turn='{"type":"turn.completed","usage":{"cached_input_tokens":50,"input_tokens":100,"output_tokens":20}}'
+  echo "$turn"
+  case "$mode" in
+    error)
+      printf '%s\n' '{"type":"turn.failed","error":{"message":"rate limited\nwith sk-abcdefghijklmnopqrstuvwxyz"}}' '{"type":"error","message":"later"}' ;;
+    redactions)
+      printf '%s\n' '{"type":"error","message":"Bearer abc.def-ghi\tpk-abcdefgh rk-abcdefgh eyJabcdefgh.abcdefgh.sig\u0007end"}' ;;
+    array) echo '{"type":"turn.failed","error":[],"message":"ignored"}' ;;
+    primitive) echo '{"type":"turn.failed","error":false,"message":"event"}' ;;
+    infinite) echo '{"type":"turn.failed","error":1e400,"message":"event"}' ;;
+    # Without regard to case, these two letters are a K and an S.
+    folded) printf '%s\n' '{"type":"error","message":"Bearer \u212aabcdefgh Bearer \u017fabcdefgh"}' ;;
+    nested) echo "{\"more\":$deep,\"type\":\"error\",\"message\":\"event\"}" ;;
+    echo) echo '{"type":"error","message":"private response"}' ;;
+    prompt) printf '%s\n' '{"type":"error","message":"failed: Synthetic prompt\n<<<patch\n+é\n>>>end of patch\n"}' ;;
+    twice) echo "$turn" ;;
+    partial) echo '{"type":"turn.completed","usage":{"cached_input_tokens":-1,"input_tokens":2,"output_tokens":0.5}}' ;;
+    link) ln -s "$HOME/input" "$output"; exit 0 ;;
+    pipe) mkfifo "$output"; exit 0 ;;
+  esac
+  case "$mode" in
+    fallback) printf 'file answer\n' > "$output" ;;
+    blank) printf ' \n' > "$output" ;;
+    long-file) cat "$HOME/long" > "$output" ;;
+    *) printf 'other answer' > "$output" ;;
+  esac
+  cp -p "$output" "$HOME/copies/"
+  case "$mode" in fallback|blank|long-file) exit 0 ;; esac
+  echo '{"type":"item.completed","item":{"type":"agent_message","text":"first"}}'
+  printf '{"type":"item.completed","item":{"type":"agent_message","text":"'
+  case "$mode" in
+    long) cat "$HOME/long" ;;
+    echo) printf 'private response' ;;
+    *) printf '%s' '{\"summary\":\"ok\"}' ;;
+  esac
+  printf '"}}'
+else
+  if [ "$mode" != result-only ]; then
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"bad\nid"}'
+    echo '{"type":"system","subtype":"init","session_id":"native-session","model":" actual "}'
+    echo '{"type":"system","subtype":"init","session_id":"other","model":"other"}'
+  fi
+  echo '{"type":"result","result":"first","usage":{"input_tokens":100}}'
+  case "$mode" in
+    error) echo '{"type":"result","is_error":true,"subtype":"error_max_turns","result":"private response"}'; exit 0 ;;
+    echo) echo '{"type":"result","is_error":true,"subtype":"private response","result":"private response"}'; exit 0 ;;
+    prompt) printf '%s\n' '{"type":"result","is_error":true,"subtype":"Synthetic prompt\n<<<patch\n+é\n>>>end of patch\n"}'; exit 0 ;;
+    nested) echo "{\"more\":$deep,\"type\":\"result\",\"is_error\":true,\"subtype\":\"error_max_turns\"}"; exit 0 ;;
+    absent) echo '{"type":"result"}'; exit 0 ;;
+  esac
+  printf '{"type":"result","duration_ms":1234,"session_id":"result-session","num_turns":3,"usage":{"cache_read_input_tokens":50,"input_tokens":100,"output_tokens":20},"result":"'
+  if [ "$mode" = long ]; then cat "$HOME/long"; else printf '%s' '{\"summary\":\"ok\"}'; fi
+  printf '"}'
+fi
+case "$mode" in
+  exit) exit 2 ;;
+  ignore) trap '' TERM ;;
+  wait) ;;
+  *) exit 0 ;;
+esac
+echo
+echo yes > "$HOME/ready"
+exec sleep 120

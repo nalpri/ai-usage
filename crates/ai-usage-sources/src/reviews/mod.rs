@@ -9,6 +9,7 @@ mod common;
 mod git;
 mod scan;
 mod scope;
+pub mod workers;
 
 #[cfg(test)]
 mod tests;
@@ -168,11 +169,10 @@ pub enum LaunchError {
 /// Only the OS code enters a stored reason. There is no message or argument vector here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpawnFailure(Option<rustix::io::Errno>);
-impl std::fmt::Display for SpawnFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl SpawnFailure {
+    fn code(self) -> Option<&'static str> {
         use rustix::io::Errno;
-        f.write_str("Error")?;
-        let code = match self.0 {
+        Some(match self.0 {
             Some(Errno::NOENT) => "ENOENT",
             Some(Errno::ACCESS) => "EACCES",
             Some(Errno::PERM) => "EPERM",
@@ -195,9 +195,17 @@ impl std::fmt::Display for SpawnFailure {
             #[cfg(target_os = "linux")]
             Some(Errno::LIBBAD) => "ELIBBAD",
             Some(Errno::INVAL) => "EINVAL",
-            _ => return Ok(()),
-        };
-        write!(f, " {code}")
+            _ => return None,
+        })
+    }
+}
+impl std::fmt::Display for SpawnFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Error")?;
+        if let Some(code) = self.code() {
+            write!(f, " {code}")?;
+        }
+        Ok(())
     }
 }
 

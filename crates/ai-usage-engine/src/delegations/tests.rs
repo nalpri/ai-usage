@@ -13,6 +13,7 @@ use ai_usage_control::identity::{CommandId, InstanceId};
 use ai_usage_control::status::Readiness;
 use ai_usage_domain::json_input;
 use ai_usage_platform::event_log::{Cause, EventLog};
+use ai_usage_platform::process::environment::Environment;
 use rusqlite::Connection;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -26,6 +27,7 @@ use crate::kept_exports::KeptExports;
 use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
 use crate::publication::demand::Publications;
+use crate::reviews::Reviews;
 use crate::schedule::state::State;
 use crate::schedule::{Collecting, Schedule, Setup};
 
@@ -373,6 +375,14 @@ async fn executor(home: &Home, commands: &Commands) -> Executor {
     let machine = OwnMachine::new(home.files.read_machine().unwrap().unwrap());
     let files = no_files();
     let store = home.store.clone();
+    // Neither command starts a client, and there is none to find.
+    let reviews = Reviews::new(
+        clock,
+        Environment::default(),
+        home.files.clone(),
+        machine.clone(),
+        store.clone(),
+    );
     Executor {
         board: board(),
         clock,
@@ -389,6 +399,7 @@ async fn executor(home: &Home, commands: &Commands) -> Executor {
         machine,
         store,
         log: EventLog::none(),
+        reviews: Arc::new(reviews),
         schedule,
         halting,
     }
