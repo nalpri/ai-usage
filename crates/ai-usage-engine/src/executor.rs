@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
+use crate::delegations;
 use crate::events;
 use crate::handed_files::HandedFiles;
 use crate::kept_exports::{Kept, KeptExports};
@@ -48,7 +49,7 @@ pub(crate) struct Executor {
     pub(crate) halting: CancellationToken,
 }
 
-type Outcome = Result<Output, CommandFailure>;
+pub(crate) type Outcome = Result<Output, CommandFailure>;
 
 impl Executor {
     /// Runs the commands of a queue one after the other, until the engine takes no more.
@@ -204,12 +205,21 @@ impl Executor {
             } => self.reviews.start(candidate_id, target).await,
             Command::StopReviewAttempt { attempt_id } => self.reviews.stop(attempt_id).await,
             Command::ReleaseReviewReservation { attempt_id } => self.reviews.release(attempt_id).await,
+            Command::RecordDelegationEvaluation { .. } | Command::UpdateDelegationConfig { .. } => {
+                delegations::run(
+                    command,
+                    &self.store,
+                    &self.configuration,
+                    self.machine.current().id,
+                    self.clock,
+                    crate::report::line,
+                )
+                .await
+            }
             Command::CancelDelegation { .. }
             | Command::QualifyDelegation { .. }
             | Command::QualifyReviewRouting { .. }
-            | Command::RecordDelegationEvaluation { .. }
-            | Command::StartDelegation { .. }
-            | Command::UpdateDelegationConfig { .. } => Err(CommandFailure::NotPorted),
+            | Command::StartDelegation { .. } => Err(CommandFailure::NotPorted),
         }
     }
 

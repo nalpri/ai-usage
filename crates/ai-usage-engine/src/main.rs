@@ -9,6 +9,7 @@ mod board;
 mod commands;
 mod configuration;
 mod control;
+mod delegations;
 mod engine;
 mod events;
 mod executor;

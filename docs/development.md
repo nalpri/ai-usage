@@ -485,6 +485,15 @@ cargo test -p ai-usage-engine --bin ai-usage-engine reviews
 cargo test -p ai-usage-engine --test live reviews -- --include-ignored
 ```
 
+What the engine answers, keeps and says when somebody judges a delegated job or saves the rules of delegation. The service of
+`packages/usage-engine-runtime/src/delegation.ts` carries out the same commands on a synthetic file and store:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-delegation-settings.js
+cargo test -p ai-usage-engine --bin ai-usage-engine delegations
+cargo test -p ai-usage-engine --test delegations
+```
+
 Build the candidate into a directory of its own, always in release mode:
 
 ```sh
