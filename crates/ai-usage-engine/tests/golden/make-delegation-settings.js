@@ -8,10 +8,13 @@ const reference = (name) => import(path.resolve(import.meta.dir, '../../../..', 
 const { createDelegationService } = await reference('usage-engine-runtime/src/delegation.ts');
 const { successfulCommandCompletion } = await reference('usage-engine-runtime/src/runtime-command-completion.ts');
 const { parseUsageEngineCommand } = await reference('usage-engine-control/src/contracts.ts');
-const { createLocalHistoryStorage } = await reference('local-machine/src/local-history.ts');
+const { updateAiUsageConfig } = await reference('local-machine/src/machine-config.ts');
+const { createLocalHistoryStorage, LocalHistoryStorage } = await reference('local-machine/src/local-history.ts');
 const { readLocalRoutingDeclarations } = await reference('local-machine/src/routing-config.ts');
 const { initializeUsageStore } = await reference('usage-store/src/writer.ts');
-const { runPromise } = await import(path.resolve(import.meta.dir, '../../../..', 'node_modules/effect/dist/Effect.js'));
+const { runPromise, provideService } = await import(
+  path.resolve(import.meta.dir, '../../../..', 'node_modules/effect/dist/Effect.js')
+);
 
 const machine = { id: 'engine-machine', label: 'Desk' };
 const now = '2026-07-15T10:00:00.000Z';
@@ -39,13 +42,46 @@ const settings = {
   other: ['untouched'],
 };
 
-const changes = async (send, revision, reset) => {
-  const update = async (sections, expectedRevision) =>
-    await send({
-      command: 'update-delegation-config',
-      expectedRevision: expectedRevision ?? (await revision()),
-      ...sections,
-    });
+// The page sends both entries, even though only the second one changed.
+const edits = async (update, reset, file) => {
+  const account = { ...executor, accountScope: 'pro' };
+  const route = delegation.routes[0];
+  const edit = async (initial, section) => {
+    await reset(initial);
+    const read = JSON.parse(await readFile(file, 'utf8'));
+    const value = section === 'delegation' ? read.delegation : read.routing[section];
+    const entries = section === 'delegation' ? value.routes : value;
+    entries[1][section === 'executors' ? 'accountScope' : 'label'] = 'Changed';
+    await update({ [section]: value }, undefined, section);
+  };
+  await edit({ routing: { executors: [{ ...executor, accountScope: 'perso\uD83D' }, account] } }, 'executors');
+  await edit({ delegation: { routes: [{ ...route, accountScope: 'perso\uD83D' }, route] } }, 'delegation');
+  await edit(
+    { routing: { executors: [], reviewTargets: [{ checkoutPath: '/work/\uD83D' }, ...reviewTargets] } },
+    'reviewTargets',
+  );
+  // An unknown member makes the entry invalid. The refusal must leave even its name alone.
+  await edit({ routing: { executors: [{ ...executor, 'extra\uD83D': true }, account] } }, 'executors');
+  await edit({ routing: { executors: [{ ...executor, accountScope: 'perso\uE03D' }, account] } }, 'executors');
+  await edit(
+    {
+      campaignLabelOverrides: [{ campaignKey: 'one', label: 'cut\uD83D' }],
+      delegation: { routes: [{ ...route, accountScope: 'perso\uE03D' }, route] },
+    },
+    'delegation',
+  );
+};
+
+const changes = async (send, revision, reset, file) => {
+  const update = async (sections, expectedRevision, edited) =>
+    await send(
+      {
+        command: 'update-delegation-config',
+        expectedRevision: expectedRevision ?? (await revision()),
+        ...sections,
+      },
+      edited,
+    );
   await reset(settings);
   const first = await revision();
   const invalid = {
@@ -74,7 +110,18 @@ const changes = async (send, revision, reset) => {
   await reset({ routing: { reviewTargets } });
   await update({ executors: [] }, first);
   await reset({ routing: { executors: [{ ...executor, accountScope: '\uD83D' }] } });
+  await update({ reviewTargets }, first);
   await update({ reviewTargets });
+  await edits(update, reset, file);
+  // Write the original text directly. JSON.stringify would lose the number, repetition and order.
+  for (const text of [
+    '{"routing":{"executors":[{"limit":1e400}]}}',
+    '{"delegation":{"defaults":{"reservePercent":10,"reservePercent":25}}}',
+    '{"routing":{"executors":[{"10":"ten","2":"two"}]}}',
+  ]) {
+    await writeFile(file, text);
+    await update({ reviewTargets });
+  }
   await reset({});
 };
 
@@ -115,6 +162,18 @@ const seed = `INSERT INTO delegation_jobs
    state,requested_at,updated_at,trace_version)
   VALUES (?1,'engine-machine',?1,'digest','{}','read-only-review','correctness',1,?1,'${now}','${now}',1)`;
 
+// The file writer keeps unknown members even though the command refuses to declare them.
+const draft = async (home, file) => {
+  const before = JSON.stringify({ routing: { executors: [{ 'extra\uD83D': true }, executor] } });
+  await writeFile(file, before);
+  const write = updateAiUsageConfig((config) => {
+    const [first, second] = config.routing.executors;
+    return { ...config, routing: { executors: [first, { ...second, accountScope: 'Changed' }] } };
+  });
+  await runPromise(write.pipe(provideService(LocalHistoryStorage, createLocalHistoryStorage(home))));
+  return { before, after: await readFile(file, 'utf8') };
+};
+
 const generate = async (home) => {
   const dbPath = path.join(home, 'store', 'usage.sqlite');
   const directory = path.join(home, '.config', 'ai-usage');
@@ -141,15 +200,17 @@ const generate = async (home) => {
     const ids = [];
     const revision = async () => (await readLocalRoutingDeclarations(home)).revisions.policyRevision;
     const reset = async (value) => await writeFile(file, JSON.stringify(value), { mode: 0o600 });
-    const send = async (input) => {
+    const send = async (input, edited) => {
       const command = parseUsageEngineCommand(input);
       const before = await readFile(file, 'utf8');
       const commandId = `command-${steps.length}`;
       const updating = command.command === 'update-delegation-config';
       let output;
+      let operation;
       try {
         output = updating ? await engine.updateConfig(command) : await engine.recordEvaluation(command);
       } catch (error) {
+        operation = error.operation;
         if (error.operation !== 'updateAiUsageConfig') {
           throw error;
         }
@@ -166,15 +227,15 @@ const generate = async (home) => {
       }
       const after = await readFile(file, 'utf8');
       const { count } = db.query('SELECT COUNT(*) AS count FROM delegation_evaluations').get();
-      steps.push({ after, before, command, completion, count, log: log.splice(0) });
+      steps.push({ after, before, command, completion, count, edited, log: log.splice(0), operation });
     };
-    await changes(send, revision, reset);
+    await changes(send, revision, reset, file);
     await judgments(send);
     const rows = db.query('SELECT * FROM delegation_evaluations ORDER BY rowid').all();
     for (const row of rows) {
       row.evaluation_id = ids.indexOf(row.evaluation_id) + 1;
     }
-    return { jobs, machine, rows, seed, steps };
+    return { draft: await draft(home, file), jobs, machine, rows, seed, steps };
   } finally {
     db.close();
   }

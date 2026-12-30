@@ -11,6 +11,7 @@ use ai_usage_control::envelope::{Cancellation, CommandRequest};
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::identity::{CommandId, InstanceId};
 use ai_usage_control::status::Readiness;
+use ai_usage_domain::json_input;
 use ai_usage_platform::event_log::{Cause, EventLog};
 use rusqlite::Connection;
 use serde_json::json;
@@ -80,7 +81,8 @@ impl Home {
 }
 
 fn reference() -> Value {
-    serde_json::from_str(include_str!("../../tests/golden/delegation-settings.json")).unwrap()
+    // Read names in commands and issues as the Rust page sees them. The file texts keep their escapes.
+    json_input::from_str_apart(include_str!("../../tests/golden/delegation-settings.json")).unwrap()
 }
 
 fn rows(db: &Connection, ids: &[String]) -> Vec<Value> {
@@ -114,11 +116,36 @@ async fn the_service_answers_writes_and_reports_as_in_typescript() {
     for (index, step) in suite["steps"].as_array().unwrap().iter().enumerate() {
         let before = step["before"].as_str().unwrap();
         fs::write(home.files.home_config(), before).unwrap();
-        if before.contains(r"\ud83d") {
-            check_cut_account(&home, step).await;
-            continue;
+        let mut expected = step["completion"].clone();
+        let mut lines = step["log"].clone();
+        let mut input = step["command"].clone();
+        if let Some(section) = step["edited"].as_str() {
+            let config = home.files.read_home().unwrap();
+            let document = config.document();
+            let mut value = if section == "delegation" {
+                document[section].clone()
+            } else {
+                document["routing"][section].clone()
+            };
+            let entries = if section == "delegation" {
+                &mut value["routes"]
+            } else {
+                &mut value
+            };
+            let field = if section == "executors" {
+                "accountScope"
+            } else {
+                "label"
+            };
+            entries[1][field] = json!("Changed");
+            assert_eq!(input[section], value);
+            input[section] = value;
         }
-        let command = Command::read(&step["command"]).unwrap();
+        let cut = has_cut_name(before);
+        if cut && expected["output"]["result"] != "revision-conflict" {
+            input["expectedRevision"] = json!(home.revision());
+        }
+        let command = Command::read(&input).unwrap();
         let mut log = Vec::new();
         let outcome = home.send(&command, &mut log).await;
         assert_eq!(
@@ -127,7 +154,10 @@ async fn the_service_answers_writes_and_reports_as_in_typescript() {
             "step {index}"
         );
         if step["completion"].is_null() {
-            assert!(matches!(outcome, Err(CommandFailure::ConfigurationRefused(_))));
+            let Err(CommandFailure::ConfigurationRefused(cause)) = outcome else {
+                panic!("expected a configuration failure at step {index}");
+            };
+            assert_eq!(json!(cause)["operation"], step["operation"]);
         } else {
             let completion = Completion {
                 command: command.name(),
@@ -144,10 +174,17 @@ async fn the_service_answers_writes_and_reports_as_in_typescript() {
             }
             if let Some(revision) = output["revision"].as_str() {
                 assert_eq!(revision, home.revision());
+                if cut {
+                    let original = &mut expected["output"]["revision"];
+                    for line in lines.as_array_mut().unwrap() {
+                        *line = json!(line.as_str().unwrap().replace(original.as_str().unwrap(), revision));
+                    }
+                    *original = json!(revision);
+                }
             }
-            assert_eq!(answer, step["completion"], "step {index}");
+            assert_eq!(answer, expected, "step {index}");
         }
-        assert_eq!(json!(log), step["log"], "step {index}");
+        assert_eq!(json!(log), lines, "step {index}");
         let kept = rows(&db, &ids);
         assert_eq!(json!(kept.len()), step["count"]);
         assert_eq!(kept, suite["rows"].as_array().unwrap()[..kept.len()], "step {index}");
@@ -156,32 +193,35 @@ async fn the_service_answers_writes_and_reports_as_in_typescript() {
     home.store.close().await.unwrap();
 }
 
-/// A lone surrogate is a private character for the shared Rust revision. Check the bytes against
-/// TypeScript and the revision against the reader that made the page.
-async fn check_cut_account(home: &Home, step: &Value) {
-    let mut command = Command::read(&step["command"]).unwrap();
-    let current = home.revision();
-    if step["command"]["expectedRevision"] != current {
-        let answer = home.send(&command, &mut Vec::new()).await.unwrap();
-        assert!(matches!(answer, Output::DelegationConfig {
-            result: ConfigurationWrite::RevisionConflict, revision, ..
-        } if revision == current));
-        assert_eq!(fs::read_to_string(home.files.home_config()).unwrap(), step["before"]);
+/// Only these names affect the revision. A half elsewhere in the file changes no expectation.
+fn has_cut_name(text: &str) -> bool {
+    if !json_input::has_half(text) {
+        return false;
     }
-    let Command::UpdateDelegationConfig { expected_revision, .. } = &mut command else {
-        panic!()
-    };
-    *expected_revision = current;
-    let mut log = Vec::new();
-    let answer = home.send(&command, &mut log).await.unwrap();
-    let Output::DelegationConfig { result, revision, .. } = answer else {
-        panic!()
-    };
-    assert_eq!(result, ConfigurationWrite::Written);
-    assert_eq!(revision, home.revision());
-    assert_eq!(fs::read_to_string(home.files.home_config()).unwrap(), step["after"]);
-    assert_eq!(log.len(), 1);
-    assert!(log[0].ends_with(&revision));
+    let stored: Value = json_input::from_str(text).unwrap();
+    let apart: Value = json_input::from_str_apart(text).unwrap();
+    ["routing", "delegation"]
+        .iter()
+        .any(|name| stored[*name] != apart[*name])
+}
+
+#[test]
+fn the_file_writer_keeps_a_cut_member_name_in_a_list_sent_back_by_the_page() {
+    let place = tempfile::tempdir().unwrap();
+    let files = ConfigFiles::new(place.path(), place.path());
+    let path = files.home_config();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let draft = &reference()["draft"];
+    fs::write(&path, draft["before"].as_str().unwrap()).unwrap();
+    let mut entries = files.read_home().unwrap().routing.unwrap().executors;
+    entries[1]["accountScope"] = json!("Changed");
+    files
+        .update_home(&clock(), |home| {
+            home.set_routing(Some(entries), None);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), draft["after"]);
 }
 
 #[tokio::test]
