@@ -186,6 +186,182 @@
         }
       }
     },
+    "/api/v1/delegation/jobs": {
+      "post": {
+        "summary": "The last delegations, or those that still run, each with what became of it.",
+        "operationId": "delegation.jobs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegationJobs"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/delegation/settings": {
+      "post": {
+        "summary": "The rules and the models that the settings declare for delegations, and what is known now of each account.",
+        "operationId": "delegation.settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegationSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
     "/api/v1/projectGroup/save": {
       "post": {
         "summary": "Replaces all project groups, unless they changed since the report that they were read from.",
@@ -1670,6 +1846,266 @@
         }
       }
     },
+    "/api/v1/workAttempts/list": {
+      "post": {
+        "summary": "The last reviews that somebody asked for, of every Session or of one, and where the next one would run.",
+        "operationId": "workAttempts.list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttemptQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/work/attention": {
+      "post": {
+        "summary": "The pieces of work that are open or were lately, those that wait for somebody first, each with what says so.",
+        "operationId": "work.attention",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttentionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkAttention"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/workRouting/context": {
+      "post": {
+        "summary": "The accounts and the checkouts that the settings declare for reviews, and what was last seen of the clients.",
+        "operationId": "workRouting.context",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingContext"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
     "/api/v1/workThreads/command": {
       "post": {
         "summary": "Writes a task or changes one, and says what it is then or why it stays as it was. The same command again changes nothing more.",
@@ -1892,6 +2328,29 @@
   },
   "components": {
     "schemas": {
+      "AbsolutePath": {
+        "type": "string",
+        "maxLength": 4096,
+        "pattern": "^/"
+      },
+      "AbstentionReason": {
+        "type": "string",
+        "enum": [
+          "keep-with-caller",
+          "no-suitable-route",
+          "insufficient-confidence",
+          "task-unsuitable"
+        ]
+      },
+      "AccountBilling": {
+        "type": "string",
+        "description": "How an account is paid.",
+        "enum": ["api", "verified"]
+      },
+      "AccountFingerprint": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{16}$"
+      },
       "AdvancedSummary": {
         "type": "object",
         "required": ["hasPunchcard", "hasSessionShape", "summary"],
@@ -2160,6 +2619,541 @@
           }
         },
         "additionalProperties": false
+      },
+      "AnyLocalSession": {
+        "type": "object",
+        "description": "Every Session of the machine.",
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["any-local-session"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApprovalPolicy": {
+        "type": "string",
+        "description": "When Codex asks before it acts.",
+        "enum": ["never"]
+      },
+      "AttemptAcceptance": {
+        "type": "string",
+        "description": "What a person said of the review. Nobody can say it yet.",
+        "enum": ["accepted", "pending", "rejected"]
+      },
+      "AttemptAccount": {
+        "type": "object",
+        "description": "What was declared of the account that reviewed.",
+        "required": ["accountScope", "effort", "model"],
+        "properties": {
+          "accountScope": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "effort": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "model": {
+            "type": ["string", "null"],
+            "description": "The model of the route that was taken. Null for the one that the client takes by itself.",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttemptFile": {
+        "type": "object",
+        "required": [
+          "additions",
+          "coverage",
+          "deletions",
+          "path",
+          "previousPath",
+          "status"
+        ],
+        "properties": {
+          "additions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/FileCoverage",
+            "description": "How much of its change was given."
+          },
+          "deletions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1
+          },
+          "previousPath": {
+            "type": ["string", "null"],
+            "maxLength": 1024,
+            "minLength": 1
+          },
+          "status": {
+            "$ref": "#/components/schemas/FileStatus"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttemptGuarantee": {
+        "type": "object",
+        "description": "What the client was started with, which \"it only reads\" rests on.\n\nEach client has members of its own, and leaves out those of the other. Claude Code has `managedSettings`, `safeMode`,\n`settingSources` and `tools`. Codex has the others, the first of which is `kind`.",
+        "required": ["cliVersion", "effort", "model"],
+        "properties": {
+          "cliVersion": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "effort": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "model": {
+            "type": ["string", "null"],
+            "description": "The model that was asked for. Null for the one that the client takes by itself.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "managedSettings": {
+            "$ref": "#/components/schemas/ManagedSettings"
+          },
+          "safeMode": {
+            "type": "boolean"
+          },
+          "settingSources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingSource"
+            },
+            "maxItems": 3
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewTool"
+            },
+            "maxItems": 3,
+            "minItems": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AttemptGuaranteeKind"
+          },
+          "accountFingerprint": {
+            "$ref": "#/components/schemas/AccountFingerprint"
+          },
+          "approvalPolicy": {
+            "$ref": "#/components/schemas/ApprovalPolicy"
+          },
+          "externalTools": {
+            "$ref": "#/components/schemas/ExternalTools"
+          },
+          "managedPolicy": {
+            "$ref": "#/components/schemas/ManagedPolicy"
+          },
+          "networkAccess": {
+            "type": "boolean",
+            "enum": [false]
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/Sandbox"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttemptGuaranteeKind": {
+        "type": "string",
+        "enum": ["codex-app-server"]
+      },
+      "AttemptList": {
+        "type": "object",
+        "required": [
+          "attempts",
+          "generatedAt",
+          "skipped",
+          "target",
+          "truncated",
+          "unreadable"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewAttempt"
+            },
+            "description": "The last one first.",
+            "maxItems": 50
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Those that cannot be read."
+          },
+          "target": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReviewCheckout",
+                "description": "Where the Session that was asked for worked. Null when none was, and before the engine of this machine ran."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether there are more."
+          },
+          "unreadable": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnreadableAttempt"
+            },
+            "description": "Those of the ones that cannot be read whose reservation the operator can end. They are among `skipped`.",
+            "maxItems": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttemptQuery": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "How many reviews to give. 20 when it is left out.",
+            "maximum": 50,
+            "minimum": 1
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewedSession",
+            "description": "The Session that was reviewed. All of them when it is left out."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttemptRelease": {
+        "type": "string",
+        "enum": [
+          "operator-declared-ended",
+          "outcome-recorded-late",
+          "process-absent",
+          "recorded-before-reservations"
+        ]
+      },
+      "AttemptReservation": {
+        "type": "object",
+        "description": "Whether another review of the same Session has to wait for this one.",
+        "required": ["held", "releaseEvidence", "releasedAt"],
+        "properties": {
+          "held": {
+            "type": "boolean"
+          },
+          "releaseEvidence": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AttemptRelease",
+                "description": "What showed that a lost review is over. Its age never does."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "releasedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttemptResultKind": {
+        "type": "string",
+        "enum": ["review", "timeout", "error"]
+      },
+      "AttemptScope": {
+        "type": "object",
+        "description": "The change that was given, and how much of it.",
+        "required": [
+          "base",
+          "baseSha",
+          "fileCount",
+          "files",
+          "headSha",
+          "includedBytes",
+          "includedLines",
+          "kind",
+          "parentCount",
+          "patchBytes",
+          "patchLines",
+          "patchSha256",
+          "repositoryPrefix",
+          "subject",
+          "truncated",
+          "workingTreeDirty"
+        ],
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/FrozenBase"
+          },
+          "baseSha": {
+            "$ref": "#/components/schemas/GitObjectId"
+          },
+          "fileCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttemptFile"
+            },
+            "description": "The first ones.",
+            "maxItems": 64
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/GitObjectId"
+          },
+          "includedBytes": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "includedLines": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ScopeKind"
+          },
+          "parentCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "patchBytes": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "patchLines": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "patchSha256": {
+            "$ref": "#/components/schemas/Sha256Digest"
+          },
+          "repositoryPrefix": {
+            "type": "string",
+            "description": "The directory of the checkout in the repository. Empty for the root.",
+            "maxLength": 4096
+          },
+          "subject": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "workingTreeDirty": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttemptState": {
+        "type": "string",
+        "enum": [
+          "requested",
+          "starting",
+          "running",
+          "finished",
+          "failed",
+          "lost",
+          "refused"
+        ]
+      },
+      "AttemptTarget": {
+        "type": "object",
+        "description": "The Session that was reviewed, as it was known when the review was asked for.",
+        "required": [
+          "checkoutOrigin",
+          "checkoutPath",
+          "desktopSessionId",
+          "harness",
+          "projectLabel",
+          "sessionTitle",
+          "sourceSessionId"
+        ],
+        "properties": {
+          "checkoutOrigin": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckoutOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkoutPath": {
+            "type": ["string", "null"],
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "desktopSessionId": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "harness": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "projectLabel": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "sessionTitle": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttentionCoverage": {
+        "type": "object",
+        "description": "What was looked at, and what of it is missing. A source that never ran has no `lastRunAt`.",
+        "required": [
+          "checkouts",
+          "codexSessions",
+          "desktopSessions",
+          "jira",
+          "pullRequests",
+          "sessions",
+          "window"
+        ],
+        "properties": {
+          "checkouts": {
+            "$ref": "#/components/schemas/CheckoutCoverage"
+          },
+          "codexSessions": {
+            "$ref": "#/components/schemas/CodexCoverage"
+          },
+          "desktopSessions": {
+            "$ref": "#/components/schemas/DesktopCoverage"
+          },
+          "jira": {
+            "$ref": "#/components/schemas/JiraCoverage"
+          },
+          "pullRequests": {
+            "$ref": "#/components/schemas/PullRequestCoverage"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/ServedSessionCoverage"
+          },
+          "window": {
+            "$ref": "#/components/schemas/AttentionWindow"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttentionKind": {
+        "type": "string",
+        "description": "Whose turn it is.",
+        "enum": [
+          "external-wait",
+          "human-request",
+          "none",
+          "not-observable",
+          "optional-lead"
+        ]
+      },
+      "AttentionQuery": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/AttentionScope",
+            "description": "The work of some checkouts, or of one project. All of it when this is left out."
+          },
+          "sinceDays": {
+            "type": "integer",
+            "description": "How many days what waits for nobody is shown. 30 when it is left out.",
+            "maximum": 3650,
+            "minimum": 1
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many pieces of work to give. 100 when it is left out.",
+            "maximum": 200,
+            "minimum": 1
+          },
+          "machineId": {
+            "type": ["string", "null"],
+            "description": "The work of one machine. That of all when it is null or left out.",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttentionScope": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CheckoutScope"
+          },
+          {
+            "$ref": "#/components/schemas/ProjectScope"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "checkouts": "#/components/schemas/CheckoutScope",
+            "project-label": "#/components/schemas/ProjectScope"
+          }
+        }
+      },
+      "AttentionWindow": {
+        "type": "object",
+        "description": "The days that are shown. What waits for somebody is shown however old it is.",
+        "required": ["excludedRoots", "sinceDays"],
+        "properties": {
+          "excludedRoots": {
+            "$ref": "#/components/schemas/Count",
+            "description": "How many are left out because they are older."
+          },
+          "sinceDays": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "AuthState": {
+        "type": "string",
+        "enum": ["logged-in", "logged-out", "unknown"]
+      },
+      "AvailabilityState": {
+        "type": "string",
+        "enum": ["available", "unavailable", "unknown"]
       },
       "AvailableBootstrap": {
         "type": "object",
@@ -2828,6 +3822,27 @@
         },
         "additionalProperties": false
       },
+      "CatalogModel": {
+        "type": "object",
+        "required": ["entry", "observed"],
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/DeclaredModel"
+          },
+          "observed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ObservedModel",
+                "description": "Null when no delegation ran it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "ChangedTask": {
         "type": "object",
         "required": ["applied", "followRevision", "ok", "threadId"],
@@ -2880,6 +3895,140 @@
           },
           "source": {
             "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CheckoutCoverage": {
+        "type": "object",
+        "description": "The directories, as Git tells them.",
+        "required": ["failed", "lastRunAt", "observed"],
+        "properties": {
+          "failed": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "lastRunAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observed": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CheckoutFact": {
+        "type": "object",
+        "description": "A directory in which somebody worked, as Git tells it. A null is a number that nobody knows.",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "ahead",
+          "behind",
+          "branch",
+          "checkoutPath",
+          "dirty",
+          "lastCommitAt",
+          "modifiedCount",
+          "outcome",
+          "stagedCount",
+          "untrackedCount"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["checkout-status"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "ahead": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "The commits that only this branch has."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "behind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "Those that only its upstream has."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branch": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          },
+          "checkoutPath": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "\\S"
+          },
+          "dirty": {
+            "type": ["boolean", "null"]
+          },
+          "lastCommitAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modifiedCount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CheckoutOutcome"
+          },
+          "stagedCount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "untrackedCount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -2945,6 +4094,11 @@
         },
         "additionalProperties": false
       },
+      "CheckoutOrigin": {
+        "type": "string",
+        "description": "What says where a Session worked.",
+        "enum": ["desktop-worktree", "desktop-cwd", "served-session"]
+      },
       "CheckoutOutcome": {
         "type": "string",
         "enum": [
@@ -2955,6 +4109,29 @@
           "denied",
           "invalid"
         ]
+      },
+      "CheckoutScope": {
+        "type": "object",
+        "description": "The work in these directories.",
+        "required": ["checkoutPaths", "kind"],
+        "properties": {
+          "checkoutPaths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 4096,
+              "minLength": 1,
+              "pattern": "^/"
+            },
+            "maxItems": 10,
+            "minItems": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["checkouts"]
+          }
+        },
+        "additionalProperties": false
       },
       "CheckoutStatus": {
         "type": "object",
@@ -3068,6 +4245,185 @@
       "CheckoutVia": {
         "type": "string",
         "enum": ["branch-link", "session-checkout"]
+      },
+      "CodexCoverage": {
+        "type": "object",
+        "description": "The campaigns of Codex that were active in the days that are shown, and how many of them were read: the last ones.",
+        "required": ["campaignsInWindow", "campaignsRead"],
+        "properties": {
+          "campaignsInWindow": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "campaignsRead": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CodexQuestion": {
+        "type": "object",
+        "required": ["answeredAt", "id", "text", "textTruncated"],
+        "properties": {
+          "answeredAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "The answer itself is not kept. Null for a question without an id too."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "\\S"
+          },
+          "textTruncated": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CodexRequest": {
+        "type": "object",
+        "description": "Nothing of it is before `askedAt`. It was not both acknowledged and rejected.",
+        "required": [
+          "acknowledgedAt",
+          "askedAt",
+          "callId",
+          "questions",
+          "rejectedAt",
+          "tool"
+        ],
+        "properties": {
+          "acknowledgedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the client took the answer."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "askedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "callId": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CodexQuestion"
+            },
+            "maxItems": 3,
+            "minItems": 1
+          },
+          "rejectedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tool": {
+            "$ref": "#/components/schemas/CodexRequestTool"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CodexRequestFact": {
+        "type": "object",
+        "description": "Codex asked the person something.",
+        "required": ["id", "kind", "provenance", "request", "sourceSessionId"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["codex-user-request"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "request": {
+            "$ref": "#/components/schemas/CodexRequest"
+          },
+          "sourceSessionId": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CodexRequestTool": {
+        "type": "string",
+        "enum": ["request_user_input", "request_user_input_async"]
+      },
+      "CodexSessionFact": {
+        "type": "object",
+        "description": "Where a session of Codex comes from.",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "executionSource",
+          "forkedFromId",
+          "originator",
+          "sourceSessionId",
+          "threadSource"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["codex-session-context"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "executionSource": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "forkedFromId": {
+            "type": ["string", "null"],
+            "description": "The session that it was forked from.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "originator": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "sourceSessionId": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          },
+          "threadSource": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
       },
       "CombineParticipant": {
         "type": "object",
@@ -3238,6 +4594,11 @@
         },
         "additionalProperties": false
       },
+      "Confidence": {
+        "type": "number",
+        "maximum": 1,
+        "minimum": 0
+      },
       "ConfiguredProjectGroup": {
         "type": "object",
         "required": ["id", "name", "sources"],
@@ -3350,6 +4711,220 @@
         "description": "A day that exists.",
         "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
       },
+      "DeclaredModel": {
+        "type": "object",
+        "description": "What somebody says of a model. Nothing of it is measured.",
+        "required": [
+          "alias",
+          "declaredAt",
+          "discouragedFor",
+          "harnesses",
+          "id",
+          "nativeId",
+          "note",
+          "provider",
+          "recommendedFor",
+          "resolvedVersion"
+        ],
+        "properties": {
+          "alias": {
+            "type": ["string", "null"],
+            "description": "The name that clients take for its last version.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "declaredAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "discouragedFor": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskCategory"
+            },
+            "maxItems": 6
+          },
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutorHarness"
+            },
+            "description": "The clients that have it.",
+            "maxItems": 2
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "nativeId": {
+            "type": "string",
+            "description": "The name that its provider gives it.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "note": {
+            "type": ["string", "null"],
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ModelProvider"
+          },
+          "recommendedFor": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskCategory"
+            },
+            "maxItems": 6
+          },
+          "resolvedVersion": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeclaredProject": {
+        "type": "object",
+        "description": "The Sessions of one project.",
+        "required": ["kind", "projectLabel"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["project"]
+          },
+          "projectLabel": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeclaredPullRequestFact": {
+        "type": "object",
+        "description": "A pull request that Claude Desktop lists for a session.",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "branch",
+          "declaredBy",
+          "host",
+          "lastActivityAt",
+          "number",
+          "repository",
+          "state",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["declared-pull-request"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "branch": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          },
+          "declaredBy": {
+            "$ref": "#/components/schemas/WorkFamilyMember"
+          },
+          "host": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          },
+          "lastActivityAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "Of the session that lists it."
+          },
+          "number": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "repository": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          },
+          "url": {
+            "type": ["string", "null"],
+            "maxLength": 4096
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeclaredTarget": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AnyLocalSession"
+          },
+          {
+            "$ref": "#/components/schemas/DeclaredProject"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "any-local-session": "#/components/schemas/AnyLocalSession",
+            "project": "#/components/schemas/DeclaredProject"
+          }
+        }
+      },
+      "DeclaredTurnFact": {
+        "type": "object",
+        "description": "What Claude Desktop says of the end of a turn.",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "declaredAt",
+          "desktopSessionId",
+          "detail",
+          "needsAction",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["declared-turn"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "declaredAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "desktopSessionId": {
+            "$ref": "#/components/schemas/WorkName"
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "needsAction": {
+            "type": ["string", "null"],
+            "description": "What it asks for.",
+            "maxLength": 512
+          },
+          "status": {
+            "$ref": "#/components/schemas/TurnStatus"
+          }
+        },
+        "additionalProperties": false
+      },
       "DelegatedHarness": {
         "type": "string",
         "enum": ["codex"]
@@ -3363,6 +4938,479 @@
           },
           "sourceSessionId": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DelegationJob": {
+        "type": "object",
+        "description": "A delegation. It has at most 64 KiB of JSON, and `truncation` counts what was cut for that.",
+        "required": [
+          "attemptNumber",
+          "cancelRequestedAt",
+          "endedAt",
+          "evaluations",
+          "executedScope",
+          "failure",
+          "frozenScope",
+          "guarantee",
+          "heartbeatAgeSeconds",
+          "jobId",
+          "live",
+          "machineId",
+          "nativeSessionId",
+          "nativeSessionRowId",
+          "notes",
+          "qualification",
+          "refusal",
+          "request",
+          "requestedAt",
+          "reservation",
+          "result",
+          "retryOf",
+          "route",
+          "selection",
+          "startedAt",
+          "state",
+          "status",
+          "truncation",
+          "updatedAt",
+          "usage"
+        ],
+        "properties": {
+          "attemptNumber": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "cancelRequestedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "endedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evaluations": {
+            "$ref": "#/components/schemas/JobEvaluations"
+          },
+          "executedScope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecutedScope",
+                "description": "How much of the change the client was given."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure": {
+            "type": ["string", "null"],
+            "description": "Why it failed. A refusal is under `refusal`.",
+            "maxLength": 2000
+          },
+          "frozenScope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FrozenScope",
+                "description": "The commits that were fixed when it was admitted. Null when it ended before."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "guarantee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobGuarantee"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "heartbeatAgeSeconds": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "How long nothing was heard of one that runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "jobId": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Whether it still runs."
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "nativeSessionId": {
+            "type": ["string", "null"],
+            "description": "The session that the client opened for it.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "nativeSessionRowId": {
+            "type": ["string", "null"],
+            "description": "The row that the report has for that session. Null until it was collected.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 8
+          },
+          "qualification": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobQualification",
+                "description": "What the choice of the account rests on."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RefusedJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request": {
+            "$ref": "#/components/schemas/JobRequest"
+          },
+          "requestedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "reservation": {
+            "$ref": "#/components/schemas/JobReservation"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retryOf": {
+            "type": ["string", "null"],
+            "description": "The delegation that it repeats.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "route": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobRoute"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "startedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "truncation": {
+            "$ref": "#/components/schemas/JobTruncation"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "usage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobUsage",
+                "description": "Null when the client told no tokens."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DelegationJobs": {
+        "type": "object",
+        "required": ["jobs", "omitted", "skipped"],
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DelegationJob"
+            },
+            "description": "The last one first. All of them have at most 512 KiB of JSON.",
+            "maxItems": 50
+          },
+          "omitted": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The older ones that were left out for their length."
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Rows that cannot be read, of delegations and of what was said of them."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DelegationPolicy": {
+        "type": "object",
+        "required": ["defaults", "models", "preferences", "routes", "rules"],
+        "properties": {
+          "defaults": {
+            "$ref": "#/components/schemas/PolicyDefaults"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredModel"
+            },
+            "maxItems": 64
+          },
+          "preferences": {
+            "$ref": "#/components/schemas/PolicyPreferences"
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PolicyRoute"
+            },
+            "description": "What is said of an account of a client, beside its declaration.",
+            "maxItems": 64
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PolicyRule"
+            },
+            "maxItems": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "DelegationSection": {
+        "type": "object",
+        "description": "The section `delegation`.",
+        "required": ["config", "issues"],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/DelegationPolicy",
+            "description": "What is used of it, with what holds when nothing is said."
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingIssue"
+            },
+            "maxItems": 256
+          }
+        },
+        "additionalProperties": false
+      },
+      "DelegationSettings": {
+        "type": "object",
+        "description": "What is wrong in the settings is left out, and told in the `issues` of its section.",
+        "required": [
+          "catalogRevision",
+          "configPath",
+          "delegation",
+          "executors",
+          "githubAccounts",
+          "harnesses",
+          "machineId",
+          "models",
+          "observedModels",
+          "omittedObservedModels",
+          "reviewTargets",
+          "revision",
+          "routes"
+        ],
+        "properties": {
+          "catalogRevision": {
+            "type": "string",
+            "description": "Another one when the models that are declared change.",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "configPath": {
+            "type": "string",
+            "description": "The file of the settings, for whoever wants to change them.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "delegation": {
+            "$ref": "#/components/schemas/DelegationSection"
+          },
+          "executors": {
+            "$ref": "#/components/schemas/ExecutorSection"
+          },
+          "githubAccounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GithubAccount"
+            },
+            "description": "Which account of GitHub each owner is looked at with.",
+            "maxItems": 16
+          },
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HarnessSupport"
+            },
+            "description": "What this program can do with each client.",
+            "maxItems": 4
+          },
+          "machineId": {
+            "type": ["string", "null"],
+            "description": "This machine. Null before its engine ran for the first time.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogModel"
+            },
+            "description": "The models that are declared, in the order of the settings.",
+            "maxItems": 64
+          },
+          "observedModels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequestedModel"
+            },
+            "description": "The models that delegations asked for. Their order is no ranking.",
+            "maxItems": 50
+          },
+          "omittedObservedModels": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Those that are left out of `observedModels`."
+          },
+          "reviewTargets": {
+            "$ref": "#/components/schemas/ReviewTargetSection"
+          },
+          "revision": {
+            "type": "string",
+            "description": "Another one when a rule, an account or a checkout changes.",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteStatus"
+            },
+            "description": "The accounts that are declared, each with one of its models.",
+            "maxItems": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "DesktopCoverage": {
+        "type": "object",
+        "description": "What Claude Desktop keeps of its sessions.",
+        "required": [
+          "collectedAt",
+          "filesParsed",
+          "filesSeen",
+          "refusedRows",
+          "sessionsRead",
+          "sessionsStored",
+          "truncated",
+          "unsupported"
+        ],
+        "properties": {
+          "collectedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filesParsed": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "filesSeen": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "refusedRows": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Rows of the store that cannot be read."
+          },
+          "sessionsRead": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "sessionsStored": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "unsupported": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Files of a form that is not known."
           }
         },
         "additionalProperties": false
@@ -3509,6 +5557,27 @@
         },
         "additionalProperties": false
       },
+      "EvaluationAuthor": {
+        "type": "string",
+        "enum": ["operator", "calling-model", "automated-check"]
+      },
+      "EvaluationKind": {
+        "type": "string",
+        "enum": ["acceptance", "verification"]
+      },
+      "EvaluationVerdict": {
+        "type": "string",
+        "description": "The first three are of an acceptance, the others of a verification.",
+        "enum": [
+          "accepted",
+          "rejected",
+          "taken-over",
+          "confirmed",
+          "inconclusive",
+          "partially-confirmed",
+          "refuted"
+        ]
+      },
       "EventKind": {
         "type": "string",
         "enum": [
@@ -3540,6 +5609,83 @@
             "minItems": 1
           }
         ]
+      },
+      "ExcludedRoute": {
+        "type": "object",
+        "description": "An account that could not take the work, and why.",
+        "required": ["blockers", "routeId"],
+        "properties": {
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteBlocker"
+            },
+            "maxItems": 18
+          },
+          "routeId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExecutedFile": {
+        "type": "object",
+        "required": ["coverage", "path"],
+        "properties": {
+          "coverage": {
+            "$ref": "#/components/schemas/FileCoverage",
+            "description": "How much of its change was given."
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExecutedScope": {
+        "type": "object",
+        "required": [
+          "fileCount",
+          "files",
+          "includedBytes",
+          "patchBytes",
+          "patchSha256",
+          "truncated",
+          "workingTreeDirty"
+        ],
+        "properties": {
+          "fileCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutedFile"
+            },
+            "description": "The first ones.",
+            "maxItems": 256
+          },
+          "includedBytes": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "patchBytes": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "patchSha256": {
+            "$ref": "#/components/schemas/Sha256Digest"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "workingTreeDirty": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "ExecutiveGroup": {
         "type": "object",
@@ -3602,6 +5748,186 @@
         },
         "additionalProperties": false
       },
+      "ExecutorDeclaration": {
+        "type": "object",
+        "description": "An account that somebody declared for reviews.",
+        "required": [
+          "accountScope",
+          "authorization",
+          "capabilities",
+          "declaredAt",
+          "effort",
+          "harness",
+          "machineId",
+          "model",
+          "quality",
+          "subscription",
+          "targets"
+        ],
+        "properties": {
+          "accountFingerprint": {
+            "$ref": "#/components/schemas/AccountFingerprint"
+          },
+          "accountScope": {
+            "type": "string",
+            "description": "The name that its owner gives it.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "alternateModels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1
+            },
+            "maxItems": 8,
+            "minItems": 1
+          },
+          "authorization": {
+            "$ref": "#/components/schemas/ReviewAuthorization"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCapability"
+            },
+            "maxItems": 1
+          },
+          "declaredAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "effort": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "harness": {
+            "$ref": "#/components/schemas/ExecutorHarness"
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "model": {
+            "type": ["string", "null"],
+            "description": "Null for the one that the client takes by itself.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "quality": {
+            "$ref": "#/components/schemas/ReviewQuality"
+          },
+          "subscription": {
+            "$ref": "#/components/schemas/AccountBilling"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredTarget"
+            },
+            "description": "What it may review.",
+            "maxItems": 32,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExecutorHarness": {
+        "type": "string",
+        "enum": ["claude-code", "codex"]
+      },
+      "ExecutorObservation": {
+        "type": "object",
+        "description": "What one look at a client of a machine found.",
+        "required": [
+          "authEvidence",
+          "authMethod",
+          "authState",
+          "binaryPath",
+          "harness",
+          "machineId",
+          "observedAt",
+          "outcome",
+          "version"
+        ],
+        "properties": {
+          "accountFingerprint": {
+            "$ref": "#/components/schemas/AccountFingerprint",
+            "description": "Left out when the client does not say who is signed in."
+          },
+          "authEvidence": {
+            "type": "string",
+            "description": "How the sign-in was found out, in words of this program.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "authMethod": {
+            "type": ["string", "null"],
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "authState": {
+            "$ref": "#/components/schemas/AuthState"
+          },
+          "binaryPath": {
+            "type": ["string", "null"],
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "harness": {
+            "$ref": "#/components/schemas/ExecutorHarness"
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ObservationOutcome"
+          },
+          "version": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExecutorSection": {
+        "type": "object",
+        "description": "The list `routing.executors`.",
+        "required": ["declarations", "issues"],
+        "properties": {
+          "declarations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutorDeclaration"
+            },
+            "maxItems": 64
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingIssue"
+            },
+            "maxItems": 256
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExecutorSupport": {
+        "type": "string",
+        "enum": ["not-supported", "supported"]
+      },
+      "ExternalTools": {
+        "type": "string",
+        "enum": ["disabled"]
+      },
       "FailedRead": {
         "type": "object",
         "description": "The store did not answer. The revision and the fingerprint are the ones of the question.",
@@ -3654,6 +5980,14 @@
         },
         "additionalProperties": false
       },
+      "FileCoverage": {
+        "type": "string",
+        "enum": ["complete", "partial", "omitted", "binary"]
+      },
+      "FileStatus": {
+        "type": "string",
+        "enum": ["added", "copied", "deleted", "modified", "renamed"]
+      },
       "FilterOptions": {
         "type": "object",
         "description": "The values that a list can be filtered by.",
@@ -3676,6 +6010,31 @@
           "truncated": {
             "type": "boolean",
             "description": "The revision has more options, or more providers, than there are here."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FindingEvidence": {
+        "type": "object",
+        "description": "A place that a finding names.",
+        "required": ["line", "path"],
+        "properties": {
+          "line": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -3825,6 +6184,123 @@
           {
             "type": "null"
           }
+        ]
+      },
+      "FrozenBase": {
+        "type": "string",
+        "enum": ["first-parent", "empty-tree", "range-base"]
+      },
+      "FrozenScope": {
+        "type": "object",
+        "required": [
+          "base",
+          "baseRef",
+          "baseSha",
+          "commitCount",
+          "headRef",
+          "headSha",
+          "kind"
+        ],
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/FrozenBase"
+          },
+          "baseRef": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GitRevision",
+                "description": "Null for the base of one commit."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseSha": {
+            "$ref": "#/components/schemas/GitObjectId"
+          },
+          "commitCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "headRef": {
+            "$ref": "#/components/schemas/GitRevision"
+          },
+          "headSha": {
+            "$ref": "#/components/schemas/GitObjectId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FrozenScopeKind"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FrozenScopeKind": {
+        "type": "string",
+        "enum": ["commit", "range"]
+      },
+      "GitObjectId": {
+        "type": "string",
+        "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+      },
+      "GitRevision": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._/@{}^~+][A-Za-z0-9._/@{}^~+-]{0,255}$"
+      },
+      "GithubAccount": {
+        "type": "object",
+        "required": ["ghUser", "owner"],
+        "properties": {
+          "ghUser": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "owner": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "HarnessSupport": {
+        "type": "object",
+        "required": ["caller", "executor", "harness", "reason"],
+        "properties": {
+          "caller": {
+            "type": "string",
+            "description": "Who can hand work over from it.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "executor": {
+            "$ref": "#/components/schemas/ExecutorSupport",
+            "description": "Whether it can take work."
+          },
+          "harness": {
+            "$ref": "#/components/schemas/KnownHarness"
+          },
+          "reason": {
+            "type": "string",
+            "description": "What makes it read only, or what is missing for that.",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "IdentityEvidence": {
+        "type": "string",
+        "enum": ["declared", "observed"]
+      },
+      "IdentityState": {
+        "type": "string",
+        "enum": [
+          "confirmed",
+          "contradicted",
+          "not-observable",
+          "unobserved",
+          "unpinned"
         ]
       },
       "IncompatibleStoreRefusal": {
@@ -4008,6 +6484,37 @@
         },
         "additionalProperties": false
       },
+      "JiraCoverage": {
+        "type": "object",
+        "required": ["disabled", "failed", "lastRunAt", "observed", "reason"],
+        "properties": {
+          "disabled": {
+            "type": "boolean"
+          },
+          "failed": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "lastRunAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observed": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "reason": {
+            "type": ["string", "null"],
+            "description": "Why it was not looked at, when it is disabled.",
+            "maxLength": 512
+          }
+        },
+        "additionalProperties": false
+      },
       "JiraIntake": {
         "type": "object",
         "description": "The issues that are assigned to the operator and that no open task follows.",
@@ -4155,6 +6662,103 @@
         },
         "additionalProperties": false
       },
+      "JiraIssueFact": {
+        "type": "object",
+        "description": "An issue that a branch names, as Jira tells it.",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "commentCount",
+          "key",
+          "newCommentsSince",
+          "newestCommentAt",
+          "outcome",
+          "status",
+          "statusCategory",
+          "updatedAt",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["jira-issue"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "commentCount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "$ref": "#/components/schemas/JiraKey"
+          },
+          "newCommentsSince": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "Those that came after the last activity of everything that names this issue."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "newestCommentAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RemoteOutcome"
+          },
+          "status": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          },
+          "statusCategory": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StatusCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updatedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "type": "null",
+            "description": "Nothing tells where the site is."
+          }
+        },
+        "additionalProperties": false
+      },
       "JiraIssueMarker": {
         "type": "object",
         "required": ["key", "latest", "latestSuccessful"],
@@ -4188,6 +6792,11 @@
         },
         "additionalProperties": false
       },
+      "JiraKey": {
+        "type": "string",
+        "maxLength": 256,
+        "pattern": "^[A-Z][A-Z0-9]+-\\d+$"
+      },
       "JiraOpenLeft": {
         "type": "object",
         "required": ["key", "kind", "observedAt", "source"],
@@ -4218,6 +6827,727 @@
           }
         },
         "additionalProperties": false
+      },
+      "JobAcceptance": {
+        "type": "string",
+        "enum": ["accepted", "pending", "rejected", "taken-over"]
+      },
+      "JobCoverage": {
+        "type": "object",
+        "description": "What it says it read.",
+        "required": ["notReviewed", "reviewed"],
+        "properties": {
+          "notReviewed": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 50
+          },
+          "reviewed": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobEvaluation": {
+        "type": "object",
+        "description": "What somebody said of the result.",
+        "required": [
+          "author",
+          "authorLabel",
+          "checks",
+          "evaluationId",
+          "kind",
+          "note",
+          "recordedAt",
+          "verdict"
+        ],
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/EvaluationAuthor"
+          },
+          "authorLabel": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "maxItems": 12
+          },
+          "evaluationId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EvaluationKind"
+          },
+          "note": {
+            "type": ["string", "null"],
+            "maxLength": 2000
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/EvaluationVerdict"
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobEvaluations": {
+        "type": "object",
+        "required": [
+          "acceptance",
+          "acceptances",
+          "automatedChecks",
+          "verifications"
+        ],
+        "properties": {
+          "acceptance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobEvaluation",
+                "description": "The last acceptance of a person. That of a model is only in the list."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "acceptances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobEvaluation"
+            },
+            "maxItems": 20
+          },
+          "automatedChecks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobEvaluation"
+            },
+            "maxItems": 20
+          },
+          "verifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobEvaluation"
+            },
+            "maxItems": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobExecution": {
+        "type": "string",
+        "enum": [
+          "cancelled",
+          "failed",
+          "not-run",
+          "running",
+          "succeeded",
+          "unknown"
+        ]
+      },
+      "JobFinding": {
+        "type": "object",
+        "required": ["detail", "evidence", "severity", "title"],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingEvidence"
+            },
+            "maxItems": 8
+          },
+          "severity": {
+            "$ref": "#/components/schemas/Severity"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobGuarantee": {
+        "type": "object",
+        "description": "What the client was started with, which \"it only reads\" rests on.",
+        "required": [
+          "cliVersion",
+          "controls",
+          "effort",
+          "harness",
+          "limits",
+          "model"
+        ],
+        "properties": {
+          "cliVersion": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "controls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "maxItems": 32
+          },
+          "effort": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "harness": {
+            "$ref": "#/components/schemas/ExecutorHarness"
+          },
+          "limits": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "maxItems": 32
+          },
+          "model": {
+            "type": ["string", "null"],
+            "description": "Null for the one that the client takes by itself.",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobQualification": {
+        "type": "object",
+        "required": [
+          "admissibleRoutes",
+          "catalogRevision",
+          "excludedRoutes",
+          "omittedExcludedRoutes",
+          "policyRevision",
+          "qualificationId",
+          "qualifiedAt"
+        ],
+        "properties": {
+          "admissibleRoutes": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "catalogRevision": {
+            "type": ["string", "null"],
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "excludedRoutes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExcludedRoute"
+            },
+            "maxItems": 12
+          },
+          "omittedExcludedRoutes": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The other ones."
+          },
+          "policyRevision": {
+            "type": ["string", "null"],
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "qualificationId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "qualifiedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobQuery": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "How many delegations to give. 20 when it is left out.",
+            "maximum": 50,
+            "minimum": 1
+          },
+          "liveOnly": {
+            "type": "boolean",
+            "description": "Whether only those that still run are asked for."
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobRefusal": {
+        "type": "string",
+        "enum": [
+          "invalid-request",
+          "action-unsupported",
+          "scope-unsupported",
+          "scope-unavailable",
+          "scope-changed",
+          "checkout-unavailable",
+          "checkout-not-admitted",
+          "no-admissible-route",
+          "route-not-admissible",
+          "qualification-unknown",
+          "qualification-expired",
+          "qualification-mismatch",
+          "policy-changed",
+          "identity-changed",
+          "target-reserved",
+          "pool-busy",
+          "attempts-exhausted",
+          "idempotency-conflict",
+          "executor-unavailable",
+          "recursive-delegation",
+          "engine-stopping"
+        ]
+      },
+      "JobRequest": {
+        "type": "object",
+        "description": "What was asked for, in the words of who asked.",
+        "required": [
+          "action",
+          "checkoutPath",
+          "constraints",
+          "criteria",
+          "objective",
+          "scope",
+          "taskCategory"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "checkoutPath": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "constraints": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "maxItems": 12
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "maxItems": 12
+          },
+          "objective": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1
+          },
+          "scope": {
+            "$ref": "#/components/schemas/RequestedScope"
+          },
+          "taskCategory": {
+            "type": "string",
+            "description": "A word that this version does not know is kept.",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobReservation": {
+        "type": "object",
+        "description": "Whether others have to wait for its checkout and its account.",
+        "required": ["evidence", "held", "releasedAt"],
+        "properties": {
+          "evidence": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseEvidence",
+                "description": "What showed that a lost one is over. Its age never does."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "held": {
+            "type": "boolean"
+          },
+          "releasedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobResult": {
+        "type": "object",
+        "description": "What the client answered, in its own words.",
+        "required": [
+          "checks",
+          "coverage",
+          "excerpt",
+          "findings",
+          "kind",
+          "limits",
+          "summary"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "maxItems": 20
+          },
+          "coverage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "excerpt": {
+            "type": ["string", "null"],
+            "description": "The start of an answer that is not in the form that was asked for.",
+            "maxLength": 4000,
+            "minLength": 1
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobFinding"
+            },
+            "maxItems": 50
+          },
+          "kind": {
+            "$ref": "#/components/schemas/JobResultKind"
+          },
+          "limits": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "maxItems": 20
+          },
+          "summary": {
+            "type": ["string", "null"],
+            "maxLength": 4000,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobResultKind": {
+        "type": "string",
+        "enum": ["review", "unstructured", "error", "timeout", "cancelled"]
+      },
+      "JobRoute": {
+        "type": "object",
+        "description": "The account and the model that took the work.",
+        "required": [
+          "accountScope",
+          "context",
+          "effort",
+          "harness",
+          "harnessVersion",
+          "modelRequested",
+          "modelResolved",
+          "poolId",
+          "routeId"
+        ],
+        "properties": {
+          "accountScope": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "context": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RouteContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "effort": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "harness": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecutorHarness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "harnessVersion": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "modelRequested": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "modelResolved": {
+            "type": "string",
+            "description": "`unknown` when the client did not say which model ran.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "poolId": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "routeId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobSelection": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/RouteChoice"
+          },
+          {
+            "$ref": "#/components/schemas/RouteAbstention"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "abstain": "#/components/schemas/RouteAbstention",
+            "choice": "#/components/schemas/RouteChoice"
+          }
+        }
+      },
+      "JobState": {
+        "type": "string",
+        "enum": [
+          "requested",
+          "starting",
+          "running",
+          "failed",
+          "finished",
+          "cancelled",
+          "abstained",
+          "refused",
+          "lost"
+        ]
+      },
+      "JobStatus": {
+        "type": "object",
+        "description": "Three things that do not follow from each other: what ran, what a verification found, and what a person said.",
+        "required": ["accepted", "executed", "verified"],
+        "properties": {
+          "accepted": {
+            "$ref": "#/components/schemas/JobAcceptance"
+          },
+          "executed": {
+            "$ref": "#/components/schemas/JobExecution"
+          },
+          "verified": {
+            "$ref": "#/components/schemas/JobVerification"
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobTruncation": {
+        "type": "object",
+        "description": "How much of each part was cut: entries of the lists, and characters of the texts. The store keeps everything.",
+        "required": [
+          "automatedChecks",
+          "characters",
+          "constraints",
+          "criteria",
+          "evaluationChecks",
+          "evaluations",
+          "evidence",
+          "findings",
+          "guaranteeControls",
+          "guaranteeLimits",
+          "notReviewed",
+          "rationale",
+          "resultChecks",
+          "resultLimits",
+          "scopeFiles"
+        ],
+        "properties": {
+          "automatedChecks": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "characters": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "constraints": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "criteria": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "evaluationChecks": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "evaluations": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "findings": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "guaranteeControls": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "guaranteeLimits": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "notReviewed": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "rationale": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "resultChecks": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "resultLimits": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "scopeFiles": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobUsage": {
+        "type": "object",
+        "description": "Tokens, as the client told them. A null is a number that it did not tell.",
+        "required": [
+          "cachedInputTokens",
+          "inputTokens",
+          "outputTokens",
+          "source"
+        ],
+        "properties": {
+          "cachedInputTokens": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inputTokens": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outputTokens": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/JobUsageSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "JobUsageSource": {
+        "type": "string",
+        "enum": ["harness-reported"]
+      },
+      "JobVerification": {
+        "type": "string",
+        "enum": [
+          "confirmed",
+          "inconclusive",
+          "not-verified",
+          "partially-confirmed",
+          "refuted"
+        ]
+      },
+      "KnownHarness": {
+        "type": "string",
+        "description": "A client that this program knows, whether it can take work or not.",
+        "enum": ["claude-code", "codex", "cursor", "opencode"]
       },
       "LaunchMode": {
         "type": "string",
@@ -4448,6 +7778,15 @@
         },
         "additionalProperties": false
       },
+      "ManagedPolicy": {
+        "type": "string",
+        "enum": ["inherited"]
+      },
+      "ManagedSettings": {
+        "type": "string",
+        "description": "Whether an administrator set something for Claude Code on this machine.",
+        "enum": ["absent", "present"]
+      },
       "MarkKind": {
         "type": "string",
         "enum": ["session", "event"]
@@ -4561,6 +7900,10 @@
           }
         },
         "additionalProperties": false
+      },
+      "ModelProvider": {
+        "type": "string",
+        "enum": ["anthropic", "openai"]
       },
       "ModelSegment": {
         "type": "object",
@@ -4892,6 +8235,52 @@
             "type": "string",
             "description": "A UUID in lower case.",
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ObservationAge": {
+        "type": "string",
+        "description": "Whether what was seen still counts.",
+        "enum": ["observed-now", "stale", "unknown"]
+      },
+      "ObservationOutcome": {
+        "type": "string",
+        "enum": ["invalid", "observed", "timeout", "unavailable"]
+      },
+      "ObservationRead": {
+        "type": "object",
+        "description": "What is missing among the observations.",
+        "required": ["skipped", "truncated"],
+        "properties": {
+          "skipped": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Those that cannot be read."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether there are more clients."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ObservedModel": {
+        "type": "object",
+        "description": "What the delegations that asked for a declared model ran.",
+        "required": ["jobs", "lastSeenAt", "modelResolved"],
+        "properties": {
+          "jobs": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "lastSeenAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "modelResolved": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -5383,6 +8772,236 @@
         "maximum": 5000,
         "minimum": 2
       },
+      "PolicyDefaults": {
+        "type": "object",
+        "description": "What holds where no rule says something else.",
+        "required": [
+          "identityEvidence",
+          "maxAttempts",
+          "maxConcurrentPerPool",
+          "qualificationTtlSeconds",
+          "reservePercent"
+        ],
+        "properties": {
+          "identityEvidence": {
+            "$ref": "#/components/schemas/IdentityEvidence"
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "maximum": 5,
+            "minimum": 1
+          },
+          "maxConcurrentPerPool": {
+            "type": "integer",
+            "maximum": 8,
+            "minimum": 1
+          },
+          "qualificationTtlSeconds": {
+            "type": "integer",
+            "maximum": 3600,
+            "minimum": 60
+          },
+          "reservePercent": {
+            "type": "integer",
+            "maximum": 90,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "PolicyMatch": {
+        "type": "object",
+        "description": "The work that a rule is about. Everything that is said holds together.",
+        "properties": {
+          "checkoutPath": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "gitAuthorEmail": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "githubAccount": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "githubOwner": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "repository": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "PolicyPreferences": {
+        "type": "object",
+        "description": "What comes first among the accounts that may take some work.",
+        "required": ["harnesses", "models", "nearResetMinutes"],
+        "properties": {
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutorHarness"
+            },
+            "maxItems": 2
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1
+            },
+            "maxItems": 16
+          },
+          "nearResetMinutes": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResetMinutes",
+                "description": "An account whose limit starts again before this many minutes comes first. Null when this does not count."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PolicyRequirements": {
+        "type": "object",
+        "properties": {
+          "identityEvidence": {
+            "$ref": "#/components/schemas/IdentityEvidence"
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "maximum": 5,
+            "minimum": 1
+          },
+          "maxConcurrent": {
+            "type": "integer",
+            "maximum": 8,
+            "minimum": 1
+          },
+          "reservePercent": {
+            "type": "integer",
+            "maximum": 90,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "PolicyRoute": {
+        "type": "object",
+        "required": ["accountScope", "context", "harness"],
+        "properties": {
+          "accountScope": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "context": {
+            "$ref": "#/components/schemas/RouteContext"
+          },
+          "harness": {
+            "$ref": "#/components/schemas/ExecutorHarness"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "maxConcurrent": {
+            "type": "integer",
+            "maximum": 8,
+            "minimum": 1
+          },
+          "reservePercent": {
+            "type": "integer",
+            "maximum": 90,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "PolicyRouteChoice": {
+        "type": "object",
+        "description": "Accounts by what they are. Everything that is said holds together.",
+        "properties": {
+          "accountScopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1
+            },
+            "maxItems": 16
+          },
+          "contexts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteContext"
+            },
+            "maxItems": 2
+          },
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutorHarness"
+            },
+            "maxItems": 2
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelProvider"
+            },
+            "maxItems": 2
+          }
+        },
+        "additionalProperties": false
+      },
+      "PolicyRule": {
+        "type": "object",
+        "required": ["effect", "id", "match"],
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "effect": {
+            "$ref": "#/components/schemas/RuleEffect"
+          },
+          "id": {
+            "$ref": "#/components/schemas/RuleId"
+          },
+          "match": {
+            "$ref": "#/components/schemas/PolicyMatch"
+          },
+          "require": {
+            "$ref": "#/components/schemas/PolicyRequirements",
+            "description": "For a rule that requires something."
+          },
+          "routes": {
+            "$ref": "#/components/schemas/PolicyRouteChoice",
+            "description": "The accounts that a rule forbids, or the only ones that it leaves."
+          }
+        },
+        "additionalProperties": false
+      },
       "PriceMeasurement": {
         "type": "object",
         "description": "How much of the tokens has a price.",
@@ -5502,6 +9121,24 @@
         },
         "additionalProperties": false
       },
+      "ProjectScope": {
+        "type": "object",
+        "description": "The work of the projects that have exactly this name.",
+        "required": ["kind", "projectLabel"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["project-label"]
+          },
+          "projectLabel": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^(?!\\.\\.?$)[^/]+$"
+          }
+        },
+        "additionalProperties": false
+      },
       "ProjectSelector": {
         "type": "object",
         "description": "The sources that have every one of these members. It has at least one.",
@@ -5529,6 +9166,65 @@
         "type": "string",
         "description": "Stands for a selector, so that a page sends no path: the SHA-256 of the JSON list of its `machineId`, its `sourcePath`, its `project` in lower case and its `gitRemote`, with an empty text for each that it does not have. The selector is one of a configured group, or that of a source in the report, which has its `project` only without a `sourcePath`.",
         "pattern": "^project-source:[a-f0-9]{64}$"
+      },
+      "ProposalFact": {
+        "type": "object",
+        "description": "Something that a session proposed to do in another one.",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "createdAt",
+          "resolution",
+          "suggestionId",
+          "title",
+          "tldr"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["proposal"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "createdAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/ProposalResolution"
+          },
+          "suggestionId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "tldr": {
+            "type": ["string", "null"],
+            "maxLength": 512
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProposalResolution": {
+        "type": "string",
+        "enum": ["dismissed", "open", "started_notified"]
       },
       "ProviderState": {
         "type": "string",
@@ -5852,6 +9548,32 @@
         "type": "string",
         "enum": ["success", "failure", "pending", "unknown"]
       },
+      "PullRequestCoverage": {
+        "type": "object",
+        "required": ["disabled", "failed", "lastRunAt", "observed"],
+        "properties": {
+          "disabled": {
+            "type": "boolean"
+          },
+          "failed": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "lastRunAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observed": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
       "PullRequestEvent": {
         "type": "object",
         "description": "Something that happened to a pull request, by the date that GitHub gives.",
@@ -5884,6 +9606,111 @@
           "title": {
             "type": ["string", "null"],
             "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
+      "PullRequestFact": {
+        "type": "object",
+        "description": "A pull request, as GitHub tells it. Without an answer, only `outcome` says something.",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "accountLabel",
+          "checksRollup",
+          "draft",
+          "host",
+          "mergedAt",
+          "number",
+          "outcome",
+          "repository",
+          "reviewDecision",
+          "state",
+          "updatedAt",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["pull-request"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "accountLabel": {
+            "type": ["string", "null"],
+            "description": "The account that looked.",
+            "maxLength": 256
+          },
+          "checksRollup": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRequestChecks"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "draft": {
+            "type": ["boolean", "null"]
+          },
+          "host": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          },
+          "mergedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "number": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RemoteOutcome"
+          },
+          "repository": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          },
+          "reviewDecision": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRequestState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updatedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "type": ["string", "null"],
+            "maxLength": 4096
           }
         },
         "additionalProperties": false
@@ -6608,6 +10435,29 @@
           }
         },
         "additionalProperties": false
+      },
+      "RefusedJob": {
+        "type": "object",
+        "required": ["message", "reason"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1
+          },
+          "reason": {
+            "$ref": "#/components/schemas/JobRefusal"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReleaseEvidence": {
+        "type": "string",
+        "enum": [
+          "process-absent",
+          "outcome-recorded-late",
+          "operator-declared-ended"
+        ]
       },
       "Remainder": {
         "oneOf": [
@@ -7422,6 +11272,90 @@
         },
         "additionalProperties": false
       },
+      "RequestedCommit": {
+        "type": "object",
+        "required": ["commit", "kind"],
+        "properties": {
+          "commit": {
+            "$ref": "#/components/schemas/GitRevision"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["commit"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "RequestedModel": {
+        "type": "object",
+        "description": "A model that delegations asked for, and the one that ran.",
+        "required": [
+          "harness",
+          "jobs",
+          "lastSeenAt",
+          "modelRequested",
+          "modelResolved"
+        ],
+        "properties": {
+          "harness": {
+            "$ref": "#/components/schemas/ExecutorHarness"
+          },
+          "jobs": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "lastSeenAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "modelRequested": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "modelResolved": {
+            "type": ["string", "null"],
+            "description": "Null when the client did not say it.",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "RequestedRange": {
+        "type": "object",
+        "required": ["base", "head", "kind"],
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/GitRevision"
+          },
+          "head": {
+            "$ref": "#/components/schemas/GitRevision"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["range"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "RequestedScope": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/RequestedCommit"
+          },
+          {
+            "$ref": "#/components/schemas/RequestedRange"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "commit": "#/components/schemas/RequestedCommit",
+            "range": "#/components/schemas/RequestedRange"
+          }
+        }
+      },
       "ResetAnnouncement": {
         "type": "object",
         "required": ["id", "announcedAt", "kind", "url"],
@@ -7521,6 +11455,11 @@
         "type": "string",
         "enum": ["available", "redeeming", "redeemed", "unknown"]
       },
+      "ResetMinutes": {
+        "type": "number",
+        "maximum": 10080,
+        "minimum": 0
+      },
       "ResponseTooLargeRefusal": {
         "type": "object",
         "required": ["code", "message", "data"],
@@ -7566,6 +11505,287 @@
         "type": "boolean",
         "enum": [true]
       },
+      "ReviewAttempt": {
+        "type": "object",
+        "required": [
+          "acceptance",
+          "attemptId",
+          "candidateId",
+          "declared",
+          "durationMs",
+          "endedAt",
+          "executorHarness",
+          "exitCode",
+          "failureReason",
+          "guarantee",
+          "machineId",
+          "nativeSessionId",
+          "nativeSessionRowId",
+          "nativeTurnId",
+          "numTurns",
+          "requestedAt",
+          "reservation",
+          "resultExcerpt",
+          "resultKind",
+          "scope",
+          "startedAt",
+          "state",
+          "stopConfirmedAt",
+          "stopRequestedAt",
+          "target",
+          "updatedAt",
+          "validations"
+        ],
+        "properties": {
+          "acceptance": {
+            "$ref": "#/components/schemas/AttemptAcceptance"
+          },
+          "attemptId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "candidateId": {
+            "type": "string",
+            "description": "The route that was taken.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "declared": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AttemptAccount",
+                "description": "Null for one that was refused."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "durationMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "endedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "executorHarness": {
+            "$ref": "#/components/schemas/ExecutorHarness"
+          },
+          "exitCode": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failureReason": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "guarantee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AttemptGuarantee",
+                "description": "Null before the client was started, and for one that was refused."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "nativeSessionId": {
+            "type": ["string", "null"],
+            "description": "The session that the client opened for it.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "nativeSessionRowId": {
+            "type": ["string", "null"],
+            "description": "The row that the report has for that session. Null until it was collected.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "nativeTurnId": {
+            "type": ["string", "null"],
+            "description": "The turn in that session, for a client that has several in one.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "numTurns": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requestedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "reservation": {
+            "$ref": "#/components/schemas/AttemptReservation"
+          },
+          "resultExcerpt": {
+            "type": ["string", "null"],
+            "description": "The start of what the client answered.",
+            "maxLength": 4000,
+            "minLength": 1
+          },
+          "resultKind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AttemptResultKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AttemptScope",
+                "description": "The commit that was given. Null when it ended before."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "startedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/AttemptState"
+          },
+          "stopConfirmedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stopRequestedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/AttemptTarget"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "validations": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReviewAuthorization": {
+        "type": "string",
+        "enum": ["allowed", "forbidden"]
+      },
+      "ReviewCapability": {
+        "type": "string",
+        "enum": ["read-only-review"]
+      },
+      "ReviewCheckout": {
+        "type": "object",
+        "description": "Where a review of a Session would run, as far as this machine knows. The engine decides it again.",
+        "required": [
+          "admitted",
+          "checkoutOrigin",
+          "checkoutPath",
+          "harness",
+          "sourceSessionId"
+        ],
+        "properties": {
+          "admitted": {
+            "type": "boolean",
+            "description": "Whether the settings let this checkout be reviewed."
+          },
+          "checkoutOrigin": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckoutOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkoutPath": {
+            "type": ["string", "null"],
+            "description": "Null when nothing says where the Session worked.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "harness": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReviewQuality": {
+        "type": "string",
+        "enum": ["review-capable"]
+      },
       "ReviewRequestedLeft": {
         "type": "object",
         "required": ["key", "kind", "observedAt", "source"],
@@ -7593,6 +11813,69 @@
           },
           "source": {
             "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReviewTarget": {
+        "type": "object",
+        "description": "A checkout that may be reviewed, with everything below it.",
+        "required": ["checkoutPath", "label"],
+        "properties": {
+          "checkoutPath": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "label": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReviewTargetSection": {
+        "type": "object",
+        "description": "The list `routing.reviewTargets`.",
+        "required": ["issues", "targets"],
+        "properties": {
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingIssue"
+            },
+            "maxItems": 256
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewTarget"
+            },
+            "maxItems": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReviewTool": {
+        "type": "string",
+        "description": "A tool that Claude Code had.",
+        "enum": ["Glob", "Grep", "Read"]
+      },
+      "ReviewedSession": {
+        "type": "object",
+        "description": "A Session, as its client names it.",
+        "required": ["harness", "sourceSessionId"],
+        "properties": {
+          "harness": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -7648,6 +11931,443 @@
         },
         "additionalProperties": false
       },
+      "RouteAbstention": {
+        "type": "object",
+        "required": ["kind", "qualificationId", "reason", "selectorVersion"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["abstain"]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1
+          },
+          "qualificationId": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/AbstentionReason"
+          },
+          "selectorVersion": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "RouteAvailability": {
+        "type": "object",
+        "description": "Whether the client can run.",
+        "required": [
+          "authMethod",
+          "authState",
+          "observedAt",
+          "provenance",
+          "state",
+          "version"
+        ],
+        "properties": {
+          "authMethod": {
+            "type": ["string", "null"],
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "authState": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AuthState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/ObservationAge"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AvailabilityState"
+          },
+          "version": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "RouteBilling": {
+        "type": "string",
+        "description": "How the account is paid.",
+        "enum": ["api", "unverified", "verified"]
+      },
+      "RouteBlocker": {
+        "type": "string",
+        "enum": [
+          "context-undeclared",
+          "forbidden-by-rule",
+          "outside-restriction",
+          "incompatible-rules",
+          "authorization",
+          "subscription",
+          "availability",
+          "capability",
+          "identity",
+          "identity-changed",
+          "identity-evidence",
+          "quota",
+          "reserve",
+          "quota-before-account-change",
+          "pool-busy",
+          "attempts-exhausted",
+          "unsettled-fact",
+          "other"
+        ]
+      },
+      "RouteChoice": {
+        "type": "object",
+        "required": ["kind", "qualificationId", "routeId", "selectorVersion"],
+        "properties": {
+          "confidence": {
+            "$ref": "#/components/schemas/Confidence"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["choice"]
+          },
+          "qualificationId": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "rationale": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "maxItems": 4
+          },
+          "routeId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "selectorVersion": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "RouteContext": {
+        "type": "string",
+        "enum": ["professional", "personal"]
+      },
+      "RouteIdentity": {
+        "type": "object",
+        "description": "Which account is declared, and which one its client says is signed in.",
+        "required": ["declared", "observed", "observedAt", "state"],
+        "properties": {
+          "declared": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "observed": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/IdentityState"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RouteQuota": {
+        "type": "object",
+        "description": "What is left of the limits of the account.",
+        "required": ["observedAt", "provenance", "windows"],
+        "properties": {
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/ObservationAge"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteQuotaWindow"
+            },
+            "maxItems": 12
+          }
+        },
+        "additionalProperties": false
+      },
+      "RouteQuotaScope": {
+        "type": "string",
+        "description": "What a limit counts.",
+        "enum": ["account", "model", "unknown"]
+      },
+      "RouteQuotaWindow": {
+        "type": "object",
+        "required": ["label", "remainingPercent", "resetsAt", "scope"],
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1
+          },
+          "remainingPercent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Percent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resetsAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope": {
+            "$ref": "#/components/schemas/RouteQuotaScope"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RouteStatus": {
+        "type": "object",
+        "description": "An account with one of its models, and what is known of both now, whatever the work is.",
+        "required": [
+          "accountScope",
+          "availability",
+          "context",
+          "effort",
+          "harness",
+          "identity",
+          "label",
+          "lastCheckedAt",
+          "missing",
+          "model",
+          "poolId",
+          "provider",
+          "quota",
+          "routeId",
+          "subscription"
+        ],
+        "properties": {
+          "accountScope": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "availability": {
+            "$ref": "#/components/schemas/RouteAvailability"
+          },
+          "context": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RouteContext",
+                "description": "Null when nobody declared it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "effort": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "harness": {
+            "$ref": "#/components/schemas/ExecutorHarness"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/RouteIdentity"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "lastCheckedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "The last look at its client. Null when there was none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "maxItems": 12
+          },
+          "model": {
+            "type": ["string", "null"],
+            "description": "Null for the one that the client takes by itself.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "poolId": {
+            "type": "string",
+            "description": "What the routes that share the limits of one account have in common.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ModelProvider"
+          },
+          "quota": {
+            "$ref": "#/components/schemas/RouteQuota"
+          },
+          "routeId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "subscription": {
+            "$ref": "#/components/schemas/RouteBilling"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingContext": {
+        "type": "object",
+        "required": [
+          "configPath",
+          "declarationErrors",
+          "declarations",
+          "executorObservations",
+          "generatedAt",
+          "machineId",
+          "observationRead",
+          "reviewTargetErrors",
+          "reviewTargets"
+        ],
+        "properties": {
+          "configPath": {
+            "type": "string",
+            "description": "The file of the settings, for whoever wants to change them.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "declarationErrors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 65
+          },
+          "declarations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutorDeclaration"
+            },
+            "maxItems": 64
+          },
+          "executorObservations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutorObservation"
+            },
+            "description": "The last look at each client.",
+            "maxItems": 64
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "machineId": {
+            "type": ["string", "null"],
+            "description": "This machine. Null before its engine ran for the first time.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "observationRead": {
+            "$ref": "#/components/schemas/ObservationRead"
+          },
+          "reviewTargetErrors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 33
+          },
+          "reviewTargets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewTarget"
+            },
+            "maxItems": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "RuleEffect": {
+        "type": "string",
+        "enum": ["forbid", "restrict", "require"]
+      },
+      "RuleId": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+      },
+      "Sandbox": {
+        "type": "string",
+        "enum": ["read-only"]
+      },
       "SavedProjectGroups": {
         "type": "object",
         "required": ["accepted"],
@@ -7658,6 +12378,10 @@
           }
         },
         "additionalProperties": false
+      },
+      "ScopeKind": {
+        "type": "string",
+        "enum": ["commit", "range"]
       },
       "Seconds": {
         "type": "number",
@@ -7763,6 +12487,26 @@
             "type": "string",
             "description": "A UUID in lower case.",
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ServedSessionCoverage": {
+        "type": "object",
+        "description": "How many pieces of work the report has a Session of.",
+        "required": ["joined", "revision", "unmatched"],
+        "properties": {
+          "joined": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "revision": {
+            "type": ["string", "null"],
+            "description": "Null when no report was published. None of them is known then.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "unmatched": {
+            "$ref": "#/components/schemas/Count"
           }
         },
         "additionalProperties": false
@@ -8840,6 +13584,38 @@
         },
         "additionalProperties": false
       },
+      "SettingIssue": {
+        "type": "object",
+        "description": "Something wrong in the settings, and never what it is.",
+        "required": ["path", "reason"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Its place.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SettingSource": {
+        "type": "string",
+        "description": "Settings that Claude Code loaded.",
+        "enum": ["local", "project", "user"]
+      },
+      "Severity": {
+        "type": "string",
+        "enum": ["blocker", "major", "minor", "note"]
+      },
+      "Sha256Digest": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
       "ShapeHarness": {
         "type": "object",
         "required": [
@@ -8930,6 +13706,52 @@
           },
           "unmeasuredSessions": {
             "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ShortWorkName": {
+        "type": "string",
+        "maxLength": 256,
+        "pattern": "\\S"
+      },
+      "SideSessionFact": {
+        "type": "object",
+        "description": "What a session on the side reported.",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "at",
+          "report",
+          "sessionId",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["side-session-note"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "report": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "sessionId": {
+            "$ref": "#/components/schemas/WorkName"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 256
           }
         },
         "additionalProperties": false
@@ -9059,6 +13881,44 @@
           },
           "source": {
             "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SpawnedFromFact": {
+        "type": "object",
+        "description": "The session that started this one.",
+        "required": [
+          "id",
+          "kind",
+          "provenance",
+          "desktopSessionId",
+          "taskId",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["spawned-from"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "desktopSessionId": {
+            "$ref": "#/components/schemas/WorkName"
+          },
+          "taskId": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "title": {
+            "type": ["string", "null"],
+            "maxLength": 256
           }
         },
         "additionalProperties": false
@@ -9252,6 +14112,17 @@
       "TaskBand": {
         "type": "string",
         "enum": ["yours", "in-flight", "to-tidy", "dormant", "done"]
+      },
+      "TaskCategory": {
+        "type": "string",
+        "enum": [
+          "general-review",
+          "correctness",
+          "security",
+          "design",
+          "tests",
+          "documentation"
+        ]
       },
       "TaskChange": {
         "oneOf": [
@@ -10654,6 +15525,37 @@
         },
         "additionalProperties": false
       },
+      "TurnReportFact": {
+        "type": "object",
+        "description": "What a session said when it ended a turn.",
+        "required": ["id", "kind", "provenance", "at", "text"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["turn-report"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
+      "TurnStatus": {
+        "type": "string",
+        "description": "How a turn ended, as its client says it.",
+        "enum": ["blocked", "completed", "review_ready"]
+      },
       "UnavailableActivity": {
         "type": "object",
         "required": ["error", "ok"],
@@ -10770,6 +15672,35 @@
           },
           "count": {
             "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnreadableAttempt": {
+        "type": "object",
+        "description": "A review whose row cannot be read, with the little that is needed to end its reservation.",
+        "required": ["attemptId", "endedAt", "reservationHeld", "state"],
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "endedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reservationHeld": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AttemptState"
           }
         },
         "additionalProperties": false
@@ -10891,6 +15822,10 @@
           }
         },
         "additionalProperties": false
+      },
+      "Uuid": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
       },
       "VcsBranch": {
         "type": "object",
@@ -11080,6 +16015,480 @@
         },
         "additionalProperties": false
       },
+      "WorkAge": {
+        "type": "object",
+        "description": "When something of it was last known.",
+        "required": [
+          "createdAt",
+          "declaredAt",
+          "lastActivityAt",
+          "lastObservedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "declaredAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastActivityAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastObservedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkAttention": {
+        "type": "object",
+        "required": [
+          "coverage",
+          "generatedAt",
+          "machineId",
+          "roots",
+          "totalRoots",
+          "truncated"
+        ],
+        "properties": {
+          "coverage": {
+            "$ref": "#/components/schemas/AttentionCoverage"
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "machineId": {
+            "type": ["string", "null"],
+            "description": "Null when no machine has told anything yet.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "roots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkRoot"
+            },
+            "maxItems": 200
+          },
+          "totalRoots": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Every piece of work that was read, with those that are left out here."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether some that belong here are left out."
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkChildren": {
+        "type": "object",
+        "description": "The sessions that it started. They are not pieces of work of their own.",
+        "required": ["blocked", "completed", "count", "reviewReady", "titles"],
+        "properties": {
+          "blocked": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "completed": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "count": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "reviewReady": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxItems": 5
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkDeclaration": {
+        "type": "object",
+        "description": "What a client said when a turn ended.",
+        "required": ["at", "detail", "needsAction", "status"],
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "needsAction": {
+            "type": ["string", "null"],
+            "description": "What it asks for.",
+            "maxLength": 512
+          },
+          "status": {
+            "$ref": "#/components/schemas/TurnStatus"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkFact": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CodexRequestFact"
+          },
+          {
+            "$ref": "#/components/schemas/CodexSessionFact"
+          },
+          {
+            "$ref": "#/components/schemas/DeclaredTurnFact"
+          },
+          {
+            "$ref": "#/components/schemas/DeclaredPullRequestFact"
+          },
+          {
+            "$ref": "#/components/schemas/PullRequestFact"
+          },
+          {
+            "$ref": "#/components/schemas/CheckoutFact"
+          },
+          {
+            "$ref": "#/components/schemas/JiraIssueFact"
+          },
+          {
+            "$ref": "#/components/schemas/ProposalFact"
+          },
+          {
+            "$ref": "#/components/schemas/WrapUpFact"
+          },
+          {
+            "$ref": "#/components/schemas/TurnReportFact"
+          },
+          {
+            "$ref": "#/components/schemas/WrittenBranchFact"
+          },
+          {
+            "$ref": "#/components/schemas/SpawnedFromFact"
+          },
+          {
+            "$ref": "#/components/schemas/SideSessionFact"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "checkout-status": "#/components/schemas/CheckoutFact",
+            "codex-session-context": "#/components/schemas/CodexSessionFact",
+            "codex-user-request": "#/components/schemas/CodexRequestFact",
+            "declared-pull-request": "#/components/schemas/DeclaredPullRequestFact",
+            "declared-turn": "#/components/schemas/DeclaredTurnFact",
+            "jira-issue": "#/components/schemas/JiraIssueFact",
+            "proposal": "#/components/schemas/ProposalFact",
+            "pull-request": "#/components/schemas/PullRequestFact",
+            "side-session-note": "#/components/schemas/SideSessionFact",
+            "spawned-from": "#/components/schemas/SpawnedFromFact",
+            "turn-report": "#/components/schemas/TurnReportFact",
+            "wrap-up": "#/components/schemas/WrapUpFact",
+            "written-branch": "#/components/schemas/WrittenBranchFact"
+          }
+        }
+      },
+      "WorkFactCoverage": {
+        "type": "string",
+        "description": "Whether the source could be read whole.",
+        "enum": ["complete", "partial"]
+      },
+      "WorkFactProvenance": {
+        "type": "object",
+        "description": "Where a fact comes from.",
+        "required": ["coverage", "machineId", "observedAt", "source"],
+        "properties": {
+          "coverage": {
+            "$ref": "#/components/schemas/WorkFactCoverage"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/WorkName"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "source": {
+            "$ref": "#/components/schemas/WorkFactSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkFactSource": {
+        "type": "string",
+        "enum": [
+          "claude-desktop",
+          "claude-transcript",
+          "codex-rollout",
+          "github",
+          "jira",
+          "local-checkout"
+        ]
+      },
+      "WorkFamilyMember": {
+        "type": "string",
+        "description": "Whether the session of the piece of work said it, or one that it started.",
+        "enum": ["child", "root"]
+      },
+      "WorkInterpretation": {
+        "type": "object",
+        "description": "What some facts mean together.",
+        "required": ["evidence", "kind", "text", "uncertainty"],
+        "properties": {
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 64
+          },
+          "kind": {
+            "$ref": "#/components/schemas/WorkInterpretationKind"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1
+          },
+          "uncertainty": {
+            "type": "string",
+            "description": "What it does not prove.",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkInterpretationKind": {
+        "type": "string",
+        "enum": [
+          "coverage-gap",
+          "declared-status-stale",
+          "earlier-request-answered",
+          "earlier-request-superseded",
+          "external-review-pending",
+          "jira-reply-arrived",
+          "jira-reply-elsewhere",
+          "jira-status-differs",
+          "local-changes-unvalidated",
+          "proposal-expired",
+          "proposal-open",
+          "proposal-resolved",
+          "proposal-superseded",
+          "pull-request-merged",
+          "request-answered",
+          "request-archived",
+          "request-continued-elsewhere",
+          "request-dormant",
+          "request-handled-elsewhere",
+          "request-message-observed",
+          "request-open",
+          "request-satisfied-elsewhere",
+          "review-ready"
+        ]
+      },
+      "WorkName": {
+        "type": "string",
+        "maxLength": 512,
+        "pattern": "\\S"
+      },
+      "WorkProject": {
+        "type": "object",
+        "required": [
+          "branch",
+          "checkoutPath",
+          "label",
+          "servedLabel",
+          "worktreeName"
+        ],
+        "properties": {
+          "branch": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          },
+          "checkoutPath": {
+            "type": ["string", "null"],
+            "maxLength": 4096
+          },
+          "label": {
+            "type": "string",
+            "description": "The name of its directory, or of the one that its worktree was made from.",
+            "maxLength": 4096
+          },
+          "servedLabel": {
+            "type": ["string", "null"],
+            "description": "How the report calls the project of its Session. The two differ for a worktree.",
+            "maxLength": 4096
+          },
+          "worktreeName": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkRoot": {
+        "type": "object",
+        "description": "A piece of work.",
+        "required": [
+          "age",
+          "archived",
+          "attention",
+          "children",
+          "declared",
+          "desktopSessionId",
+          "facts",
+          "interpretations",
+          "key",
+          "project",
+          "reconsidered",
+          "session",
+          "title",
+          "titleSource"
+        ],
+        "properties": {
+          "age": {
+            "$ref": "#/components/schemas/WorkAge"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "attention": {
+            "$ref": "#/components/schemas/AttentionKind"
+          },
+          "children": {
+            "$ref": "#/components/schemas/WorkChildren"
+          },
+          "declared": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkDeclaration",
+                "description": "What its client last said of it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desktopSessionId": {
+            "type": ["string", "null"],
+            "description": "Its id in Claude Desktop.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "facts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkFact"
+            },
+            "maxItems": 64
+          },
+          "interpretations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkInterpretation"
+            },
+            "maxItems": 16
+          },
+          "key": {
+            "$ref": "#/components/schemas/WorkRootKey"
+          },
+          "project": {
+            "$ref": "#/components/schemas/WorkProject"
+          },
+          "reconsidered": {
+            "type": "boolean",
+            "description": "Whether something that came later may have settled what it asks, and nothing proves it."
+          },
+          "session": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkSession",
+                "description": "Its Session in the report. Null until it was collected."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "titleSource": {
+            "$ref": "#/components/schemas/WorkTitleSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkRootKey": {
+        "type": "object",
+        "description": "What tells it from the others.",
+        "required": ["harness", "machineId", "sourceSessionId"],
+        "properties": {
+          "harness": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/WorkName"
+          },
+          "sourceSessionId": {
+            "$ref": "#/components/schemas/WorkName"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkSession": {
+        "type": "object",
+        "required": ["campaignKey", "rowId"],
+        "properties": {
+          "campaignKey": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "rowId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "WorkSource": {
         "type": "object",
         "description": "How one of the sources of the tasks did when it last ran.",
@@ -11119,6 +16528,59 @@
           "task-combined",
           "stale-preview"
         ]
+      },
+      "WorkTitleSource": {
+        "type": "string",
+        "description": "Who gave the title.",
+        "enum": ["auto", "tool", "unknown"]
+      },
+      "WrapUpFact": {
+        "type": "object",
+        "description": "What a session said when it ended its work.",
+        "required": ["id", "kind", "provenance", "at", "text"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["wrap-up"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
+      "WrittenBranchFact": {
+        "type": "object",
+        "description": "A branch that a session wrote.",
+        "required": ["id", "kind", "provenance", "branch"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkName",
+            "description": "What the interpretations name it by."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["written-branch"]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/WorkFactProvenance"
+          },
+          "branch": {
+            "$ref": "#/components/schemas/ShortWorkName"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "responses": {

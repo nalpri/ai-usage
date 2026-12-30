@@ -19,6 +19,7 @@ import {
   evaluations,
   FACTS,
   FINGERPRINTS,
+  halves,
   long,
   MACHINE,
   OTHER_UUID,
@@ -47,6 +48,7 @@ const [
   { parseDelegationConfig },
   { decideDelegationLaunch, parseDelegationQualification, qualifyDelegation },
   { buildDelegationPrompt, DELEGATION_OUTPUT_JSON_SCHEMA, parseDelegationWorkerOutput },
+  { parseReviewTargetDeclarations },
   { parseExecutorDeclarations },
   {
     buildRoutingQualification,
@@ -61,6 +63,7 @@ const [
     'delegation-policy.ts',
     'delegation-qualification.ts',
     'delegation-result.ts',
+    'work-attempts.ts',
     'work-executors.ts',
     'work-routing.ts',
   ].map(load),
@@ -91,6 +94,48 @@ const DECLARATION = {
   quality: 'review-capable',
   subscription: 'verified',
   targets: [{ kind: 'any-local-session' }, { kind: 'project', projectLabel: 'checkout' }],
+};
+/** Settings in which every name is there twice, with one or the other at its end. Some are as long as they can be. */
+const named = (...ends) => {
+  const each = (make) => ends.map((end, index) => make(end, index));
+  const route = { accountScope: 'work', context: 'professional', harness: 'claude-code' };
+  const model = { declaredAt: '2026-10-01T00:00:00Z', provider: 'anthropic' };
+  return {
+    delegation: {
+      models: each((end, index) => ({
+        ...model,
+        alias: `a${end}`,
+        id: `model-${index}`,
+        nativeId: `m${end}`,
+        note: end,
+      })),
+      preferences: { models: each((end) => `model${end}`) },
+      routes: [
+        ...each((end) => ({ ...route, accountScope: `work${end}`, label: `The ${end} account` })),
+        ...each((end) => ({ ...route, machineId: `one${end}` })),
+        ...each((end, index) => ({ ...route, accountScope: `${long(255 + index)}${end}` })),
+      ],
+      rules: [
+        {
+          description: ends[0],
+          effect: 'restrict',
+          id: 'only',
+          routes: { accountScopes: each((end) => `work${end}`) },
+        },
+      ],
+    },
+    executors: [
+      ...each((end) => ({ ...DECLARATION, accountScope: `work${end}` })),
+      ...each((end) => ({
+        ...DECLARATION,
+        alternateModels: [`Small${ends[1]}`],
+        machineId: `one${end}`,
+        model: `small${end}`,
+      })),
+      { ...DECLARATION, targets: each((end) => ({ kind: 'project', projectLabel: `shop${end}` })) },
+    ],
+    reviewTargets: each((end) => ({ checkoutPath: `/work/checkout${end}/`, label: `The ${end} shop` })),
+  };
 };
 const DECLARATION_VALUES = {
   accountFingerprint: ['0123', FINGERPRINTS[0].toUpperCase()],
@@ -729,6 +774,11 @@ const read = {
       throw error;
     }
   },
+  names: ({ delegation, executors, reviewTargets }) => ({
+    delegation: parseDelegationConfig(delegation, { defaultMachineId: MACHINE }),
+    executors: parseExecutorDeclarations({ executors }, { defaultMachineId: MACHINE }),
+    reviewTargets: parseReviewTargetDeclarations(reviewTargets),
+  }),
   output: parseDelegationWorkerOutput,
   prompt: ({ request, ...rest }) =>
     buildDelegationPrompt({ ...rest, request: parseDelegationRequest(request).request }),
@@ -743,6 +793,7 @@ if (seed === undefined) {
   documents.decision.push(...decisions);
   documents.declaration.push(null, [], 'one', ...eachAltered(DECLARATION, DECLARATION_VALUES));
   documents.evaluation.push(...evaluations);
+  documents.names.push(...halves.map(([one, other]) => named(one, other)));
   documents.output.push(...outputs);
   documents.prompt.push(...prompts);
   documents.qualification.push(...questions);

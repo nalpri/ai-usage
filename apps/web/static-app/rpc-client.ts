@@ -1,4 +1,6 @@
-import { labelOverrides } from '@ai-usage/api-client/campaign';
+import { labelOverrides, setLabelOverride } from '@ai-usage/api-client/campaign';
+import { jobs, settings } from '@ai-usage/api-client/delegation';
+import { save } from '@ai-usage/api-client/projectGroup';
 import { announcements, history } from '@ai-usage/api-client/quota';
 import {
   activityRange,
@@ -10,6 +12,9 @@ import {
 } from '@ai-usage/api-client/report';
 import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
 import { fleet, setMachineLabel } from '@ai-usage/api-client/sync';
+import { attention } from '@ai-usage/api-client/work';
+import { list as attempts } from '@ai-usage/api-client/workAttempts';
+import { context } from '@ai-usage/api-client/workRouting';
 import { command, detail, list } from '@ai-usage/api-client/workThreads';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-range';
@@ -18,6 +23,7 @@ import type { SessionOrigin } from '@ai-usage/report-core/session-query';
 import type { WebContractClient } from '@ai-usage/web-contract';
 import { PublicErrorData } from '@ai-usage/web-contract/errors';
 import { rpcErrorFamilies } from '@ai-usage/web-contract/rpc-error-families';
+import type { WorkAttemptGuaranteeWire } from '@ai-usage/web-contract/work-attempts';
 import { type ClientLink, createORPCClient, type InferClientContext, ORPCError } from '@orpc/client';
 import { createORPCSvelteQueryUtils } from '@orpc/svelte-query';
 import { isSuccess } from 'effect/Result';
@@ -56,6 +62,15 @@ type Asked<Value> = Value extends CanonicalInstant
         : Asked<Exclude<Value[Key], undefined>>;
     };
 
+type OfCodex = Extract<WorkAttemptGuaranteeWire, { readonly kind: unknown }>;
+type OfClaude = Exclude<WorkAttemptGuaranteeWire, OfCodex>;
+/**
+ * What a review was started with. The API has one shape for both clients, where what only one of them has may be missing.
+ * The server gives those of one client together.
+ */
+type GuaranteeOfEither = Partial<Omit<OfClaude, keyof OfCodex> & Omit<OfCodex, keyof OfClaude>> &
+  Pick<WorkAttemptGuaranteeWire, keyof WorkAttemptGuaranteeWire>;
+
 /**
  * The API bounds a version to the one there is, gives a cell of the activity (day, hour, Sessions) as a list of three
  * numbers, and writes a moment in one form. A type tells none of it, so they are a number, a list of numbers and a text
@@ -65,7 +80,9 @@ type Told<Value> = Value extends ReportActivityCell
   ? readonly number[]
   : Value extends CanonicalInstant
     ? string
-    : { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
+    : Value extends WorkAttemptGuaranteeWire
+      ? Told<GuaranteeOfEither>
+      : { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
 
 /** Each procedure of the contract that is there takes the same input and gives the same answer. */
 type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]) => Promise<infer Answer>
@@ -74,11 +91,16 @@ type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]
 
 /** The operations of the server, at the place each has in the contract. An operation is moved by adding its line. */
 const served = {
-  campaign: { labelOverrides },
+  campaign: { labelOverrides, setLabelOverride },
+  delegation: { jobs, settings },
+  projectGroup: { save },
   quota: { announcements, history },
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
   session: { campaignChildren, lookup, neighbors, page },
   sync: { fleet, setMachineLabel },
+  work: { attention },
+  workAttempts: { list: attempts },
+  workRouting: { context },
   workThreads: { command, detail, list },
 } satisfies Served<WebContractClient>;
 

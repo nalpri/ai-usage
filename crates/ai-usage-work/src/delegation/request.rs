@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::issues::{Issue, Issues, printable, record, text_reason, unknown_members, words};
 
-const MAX_CHECKOUT_PATH: usize = 4_096;
+pub(crate) const MAX_CHECKOUT_PATH: usize = 4_096;
 const MAX_CLIENT_CORRELATION: usize = 128;
 const MAX_CLIENT_NAME: usize = 64;
 const MAX_CLIENT_SESSION: usize = 256;
@@ -230,7 +230,7 @@ fn read_checkout(value: Option<&Value>, issues: &mut Issues) -> Option<String> {
 
 /// An absolute path without the slashes that say nothing. One with `.` or `..` is none, because whether it is allowed is
 /// told from its text.
-pub(super) fn checkout_path(value: &Value) -> Option<String> {
+pub(crate) fn checkout_path(value: &Value) -> Option<String> {
     let path = printable(value, MAX_CHECKOUT_PATH).filter(|path| path.starts_with('/'))?;
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let is_plain = parts.iter().all(|part| !matches!(*part, "." | ".."));

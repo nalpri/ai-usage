@@ -52,7 +52,9 @@ mod session;
 mod session_vcs;
 mod settings_commands;
 mod sync;
+mod work_attention;
 mod work_commands;
+mod work_routing;
 mod work_threads;
 
 const HISTORY: &str = "/api/v1/quota/history";

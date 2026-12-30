@@ -6,13 +6,14 @@ import { importProviderQuotaBatch } from '@ai-usage/usage-store/testing';
 import { runPromise } from 'effect/Effect';
 import { staticQuotaReadings } from './quota-fixture';
 import { publishReport, staticSessions } from './report-fixture';
+import { REVIEW_SETTINGS, storeReviews } from './review-fixture';
 import { webCommand } from './web-program';
 import { storeTasks } from './work-fixture';
 
 /**
- * A web server and its pages, over a synthetic store in a home made for the run: quotas, a report of 5,000 Sessions, and tasks.
- * The server has the clock of the machine, so everything is dated from the start of the run. Nothing else is in that
- * home, and nothing else is started.
+ * A web server and its pages, over a synthetic store in a home made for the run: quotas, a report of 5,000 Sessions, tasks
+ * and reviews. The server has the clock of the machine, so everything is dated from the start of the run. Nothing else is
+ * in that home, and nothing else is started.
  */
 
 const PORT = '4185';
@@ -30,6 +31,7 @@ try {
     path.join(configuration, 'config.json'),
     `${JSON.stringify({
       campaignLabelOverrides: [{ campaignKey: 'machine-two:claude-code:release', label: 'The spring release' }],
+      ...REVIEW_SETTINGS,
     })}\n`,
     { mode: 0o600 },
   );
@@ -47,6 +49,7 @@ try {
   );
   await publishReport({ dbPath, now, revision: 'revision-one', sessions: staticSessions(now) });
   await storeTasks(dbPath, now);
+  await storeReviews(dbPath, now);
 
   const server = Bun.spawn([...webCommand()], {
     cwd: home,

@@ -12,11 +12,13 @@
 mod coverage;
 pub mod delegations;
 mod error;
+pub mod executors;
 pub mod local_context;
 pub mod local_machine;
 mod local_time;
 pub mod machine_fleet;
 pub mod merge_bundle;
+pub mod native_sessions;
 pub mod peer_bundle;
 pub mod private_files;
 pub mod projects;

@@ -15,6 +15,10 @@ export const at = (minutes) => new Date(NOW + minutes * 60_000).toISOString();
 export const FINGERPRINTS = ['0123456789abcdef', 'fedcba9876543210'];
 export const long = (units) => 'é'.repeat(units);
 
+/** What a program leaves of a character that it cuts, and what others put there. Each with each. */
+const HALVES = ['\ud800', '\udbff', '\udc00', '\udfff', '\ufffd'];
+export const halves = HALVES.flatMap((one) => HALVES.map((other) => [one, other]));
+
 /** What stands in the place of a member, whatever it is. `undefined` leaves it out. */
 const ODD = [undefined, null, 'a\u0007b', 2.5, 0, true, [], {}, '', ' \ufeff', ['one', 1]];
 /** The document with one member at a time replaced. A place is its path with points. */
@@ -684,6 +688,19 @@ export const questions = [
   question({ request: RETRY, reservations: TRIED }),
   question({ reservations: TRIED }),
   question({ request: RETRY, reservations: { ...TRIED, attemptsInChain: 1 } }),
+
+  // The settings may name another account than the one that is there, where only half of a character tells them apart.
+  ...halves.map(([one, other]) =>
+    question({
+      declarations: [{ ...DECLARED, accountScope: `work${one}` }],
+      providers: [{ ...STATUS, key: `claude:work${one}` }],
+      settings: {
+        ...SETTINGS,
+        routes: [{ ...SETTINGS.routes[0], accountScope: `work${other}` }],
+        rules: [{ effect: 'restrict', id: 'work', routes: { accountScopes: [`work${other}`] } }],
+      },
+    }),
+  ),
 
   // As much as can be wrong at once, in the order in which it is told.
   ...[['work'], ['home', 'work']].map((accountScopes) =>

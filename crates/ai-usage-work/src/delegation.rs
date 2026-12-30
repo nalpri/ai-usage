@@ -7,6 +7,7 @@ pub mod qualification;
 pub mod request;
 pub mod result;
 pub mod revision;
+pub mod route_status;
 pub mod rules;
 pub mod selection;
 pub mod settings;

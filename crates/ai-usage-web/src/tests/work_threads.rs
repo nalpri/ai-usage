@@ -13,7 +13,7 @@ const DETAIL: &str = "/api/v1/workThreads/detail";
 const NONE: &str = "<none>";
 
 /// Its rows in full. Each is written as what it has otherwise than the first one of its table.
-fn golden() -> Value {
+pub(super) fn golden() -> Value {
     let mut golden: Value = serde_json::from_str(include_str!("../../tests/golden/work-threads.json")).unwrap();
     let mut first: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     for row in golden["rows"].as_array_mut().unwrap() {
@@ -65,26 +65,36 @@ async fn check(server: &Server, path: &str, exchange: &Value, about: &Value) {
     let context = format!("{about}: {question}");
     server.told.assert(path, exchange, &context);
     assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
+    assert_answer(&canonical(&body), exchange, &context);
+}
+
+/// `exchange` is an answer of `tests/golden`, which has the digest of one that is long.
+pub(super) fn assert_answer(told: &str, exchange: &Value, context: &str) {
     match exchange.get("answer") {
-        Some(expected) => assert_eq!(canonical(&body), canonical(expected), "{context}"),
+        Some(expected) => assert_eq!(told, canonical(expected), "{context}"),
         None => {
-            assert_eq!(canonical(&body).len(), exchange["bytes"], "{context}: {body}");
-            assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}");
+            assert_eq!(told.len(), exchange["bytes"], "{context}: {told}");
+            assert_eq!(sha256_hex(told), exchange["digest"], "{context}: {told}");
         }
+    }
+}
+
+/// Asks each question of a store with the rows of `golden`, changed as the exchange says, at its moment.
+pub(super) async fn check_each(golden: &Value, path: &str, exchanges: &Value) {
+    let mut server: Option<(Value, Server)> = None;
+    for exchange in exchanges.as_array().unwrap() {
+        let about = json!([exchange["store"], exchange["damage"], exchange["now"]]);
+        if server.as_ref().is_none_or(|(served, _)| *served != about) {
+            server = Some((about.clone(), server_of(golden, exchange).await));
+        }
+        check(&server.as_ref().unwrap().1, path, exchange, &about).await;
     }
 }
 
 #[tokio::test]
 async fn tasks_are_listed_as_the_typescript_application_lists_them() {
     let golden = golden();
-    let mut server: Option<(Value, Server)> = None;
-    for exchange in golden["exchanges"].as_array().unwrap() {
-        let about = json!([exchange["store"], exchange["damage"], exchange["now"]]);
-        if server.as_ref().is_none_or(|(served, _)| *served != about) {
-            server = Some((about.clone(), server_of(&golden, exchange).await));
-        }
-        check(&server.as_ref().unwrap().1, LIST, exchange, &about).await;
-    }
+    check_each(&golden, LIST, &golden["exchanges"]).await;
 }
 
 #[tokio::test]
