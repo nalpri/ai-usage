@@ -722,9 +722,9 @@ fn revision(value: &Value) -> String {
     digest
 }
 
-/// The TypeScript application sorts the members into new objects for this digest. With this name it gives such an object a
+/// The TypeScript application copies the members into new objects for some digests. With this name it gives such an object a
 /// prototype and no member.
-fn without_prototypes(value: &Value) -> Value {
+pub fn without_prototypes(value: &Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.iter().map(without_prototypes).collect()),
         Value::Object(members) => {

@@ -100,7 +100,7 @@ async fn carries_the_mark(fixture: &Fixture) -> Child {
     let child = carries(&["--session-id", &fixture.mark]);
     let engine = fixture.engine();
     within("the start of a process", async || {
-        let scan = find_processes(ExecutorHarness::ClaudeCode, &fixture.mark, &engine.environment).await;
+        let scan = find_processes(ExecutorHarness::ClaudeCode, &fixture.mark, &engine.host.environment).await;
         (scan == ProcessScan::Found { pids: vec![child.id()] }).then_some(())
     })
     .await;
@@ -131,7 +131,7 @@ async fn a_review_whose_process_is_gone_gives_its_place_back_at_the_start() {
             "engine restarted while running; no process carries its launch marker, so the reservation is released"
         );
         // Nobody starts it again, and somebody can ask for another one.
-        assert_eq!(fixture.reviewers(), Vec::<u32>::new());
+        assert_eq!(clients(&engine), 0);
         fixture.does(&format!("{INIT}{RESULT}"));
         let next = begun(&engine, ExecutorHarness::ClaudeCode).await;
         ended(&fixture, &engine, &next).await;
@@ -180,7 +180,7 @@ async fn an_answer_names_no_more_processes_than_it_has_room_for() {
     let running: Vec<Child> = (0..=most).map(|_| carries(&["--session-id", &fixture.mark])).collect();
     let engine = fixture.engine();
     within("the start of the processes", async || {
-        let scan = find_processes(ExecutorHarness::ClaudeCode, &fixture.mark, &engine.environment).await;
+        let scan = find_processes(ExecutorHarness::ClaudeCode, &fixture.mark, &engine.host.environment).await;
         matches!(scan, ProcessScan::Found { pids } if pids.len() > most).then_some(())
     })
     .await;
@@ -277,11 +277,11 @@ async fn the_end_of_a_client_is_written_after_its_start() {
     fixture
         .left_running(left(ExecutorHarness::ClaudeCode, Some(&fixture.mark)), "")
         .await;
-    fixture.does(&format!("{INIT}{RESULT}"));
+    fixture.does(&format!("{INIT}{}{RESULT}", until("go")));
     let reviews = fixture.engine();
     let chosen = Chosen {
         checkout: "unused".to_owned(),
-        declaration: reviews.rules().await.unwrap().declarations[0].clone(),
+        declaration: reviews.host.rules().await.unwrap().declarations[0].clone(),
         model: None,
     };
     let spec = Spec {
@@ -296,13 +296,16 @@ async fn the_end_of_a_client_is_written_after_its_start() {
     let stopping = reviews.runs.token();
     let launch = reviews.start_client(OLD, &chosen, &spec, &stopping).await.unwrap();
     let pid = launch.pid;
-    let (identified, is_identified) = oneshot::channel();
+    let (beginning, ending) = one_after_the_other();
     let followed = reviews.runs.follow(OLD, pid, stopping.clone());
-    let following = tokio::spawn(Arc::clone(&reviews).follow(followed, launch, is_identified));
+    let following = tokio::spawn(Arc::clone(&reviews).follow(followed, launch, ending));
+    // The test holds the service, and so does whoever waits for the end.
+    ends(&fixture, &reviews, 2).await;
     is_gone(pid).await;
-    tokio::time::sleep(SHORT).await;
+    // Whatever was asked of the store before is done after this.
+    fixture.holds_the_store(|_| ()).await.ends().await;
     assert_eq!(fixture.held(), is("running", None, None));
-    drop(identified);
+    drop(beginning);
     following.await.unwrap();
     assert_eq!(fixture.held(), is("finished", None, None));
 
@@ -338,17 +341,21 @@ async fn a_review_that_nobody_saw_the_end_of_keeps_its_place() {
     let fixture = Fixture::new().await;
     fixture.left_running(left(ExecutorHarness::Codex, None), "").await;
     let engine = fixture.engine();
+    // Whoever started it waits for nothing any more.
+    let ending = || one_after_the_other().1;
     // A defect of the engine itself ends no client.
-    engine.write_end(OLD, None, false).await;
+    engine.write_end(OLD, None, false, ending()).await;
     assert_eq!(fixture.held(), is("lost", None, None));
     let row = fixture.columns(OLD, ["failure_reason", "ended_at", "result_kind"]);
     let reason = "executor-unavailable: the process supervisor stopped unexpectedly";
     assert_eq!(row, [Some(reason.to_owned()), Some(NOW.to_owned()), None]);
 
-    engine.write_end(OLD, Some(outcome(Kind::Lost)), false).await;
-    engine.write_end(OLD, None, true).await;
+    engine.write_end(OLD, Some(outcome(Kind::Lost)), false, ending()).await;
+    engine.write_end(OLD, None, true, ending()).await;
     assert_eq!(fixture.held(), is("lost", None, None));
-    engine.write_end(OLD, Some(outcome(Kind::Failed)), false).await;
+    engine
+        .write_end(OLD, Some(outcome(Kind::Failed)), false, ending())
+        .await;
     assert_eq!(fixture.held(), is("lost", Some(NOW), Some("outcome-recorded-late")));
     let row = fixture.columns(OLD, ["result_kind", "result_excerpt"]);
     assert_eq!(row, ["error", "Half of it"].map(|text| Some(text.to_owned())));
@@ -406,7 +413,7 @@ async fn a_host_that_does_not_show_its_processes_frees_nothing() {
         .left_running(left(ExecutorHarness::ClaudeCode, Some(&fixture.mark)), "")
         .await;
     let mut reviews = fixture.unshared();
-    reviews.environment = reviews.environment.with("PATH", &fixture.home);
+    has_variable(&mut reviews.host, "PATH", &fixture.home);
     let engine = Arc::new(reviews);
     engine.recover().await.unwrap();
     assert_eq!(fixture.held(), is("lost", None, None));
@@ -445,40 +452,28 @@ async fn a_release_tells_what_the_store_holds_and_not_what_it_wanted_to_write() 
             declared,
         ),
     ] {
-        let began = Moment::now();
-        let mut wait = SHORT;
-        loop {
-            let fixture = Fixture::new().await;
-            fixture.left_running(left(ExecutorHarness::ClaudeCode, None), "").await;
-            let engine = fixture.engine();
-            engine.recover().await.unwrap();
-            let statement = format!(
-                "UPDATE review_attempts SET released_at = '{before}', release_evidence = {elsewhere}, updated_at = '{before}'"
-            );
-            let held = fixture
-                .holds_the_store(move |writer| {
-                    let changed = writer.transaction("fixture", |store| Ok(store.execute(&statement, [])?));
-                    assert_eq!(changed.unwrap(), 1);
-                })
-                .await;
-            let releasing = tokio::spawn({
-                let engine = Arc::clone(&engine);
-                async move { release(&engine, OLD).await }
-            });
-            tokio::time::sleep(wait).await;
-            held.ends().await;
-            let told = releasing.await.unwrap();
-            let [updated] = fixture.columns(OLD, ["updated_at"]);
-            if updated.as_deref() == Some(NOW) {
-                // It wrote after the other one, so it had looked before.
-                assert_eq!(told, expected);
-                assert_eq!(fixture.held(), is("lost", Some(before), kept));
-                break;
-            }
-            // A slow machine looked too late, and then there is nothing to release. It gets more time.
-            assert_eq!(told, not_held);
-            assert!(began.elapsed() < PATIENCE, "the look at the review takes too long");
-            wait *= 2;
-        }
+        let fixture = Fixture::new().await;
+        fixture.left_running(left(ExecutorHarness::ClaudeCode, None), "").await;
+        let engine = fixture.engine();
+        engine.recover().await.unwrap();
+        let statement = format!(
+            "UPDATE review_attempts SET released_at = '{before}', release_evidence = {elsewhere}, updated_at = '{before}'"
+        );
+        let held = fixture
+            .holds_the_store(move |writer| {
+                let changed = writer.transaction("fixture", |store| Ok(store.execute(&statement, [])?));
+                assert_eq!(changed.unwrap(), 1);
+            })
+            .await;
+        let releasing = tokio::spawn({
+            let engine = Arc::clone(&engine);
+            async move { release(&engine, OLD).await }
+        });
+        // It has looked, and wants to write what the person says.
+        fixture.store_is_wanted_by(1).await;
+        held.ends().await;
+        assert_eq!(releasing.await.unwrap(), expected);
+        assert_eq!(fixture.columns(OLD, ["updated_at"]), [Some(NOW.to_owned())]);
+        assert_eq!(fixture.held(), is("lost", Some(before), kept));
     }
 }

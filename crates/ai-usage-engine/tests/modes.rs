@@ -127,7 +127,7 @@ async fn a_report_has_the_histories_that_are_there() {
 
 #[tokio::test]
 async fn one_command_that_is_interrupted_says_so_with_its_code() {
-    for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130)] {
+    for (signal, code) in [(Signal::HUP, 129), (Signal::TERM, 143), (Signal::INT, 130)] {
         let machine = Machine::new(WAITING);
         let command = run_codex();
         let engine = machine.start(&["once", &command]);
@@ -139,26 +139,34 @@ async fn one_command_that_is_interrupted_says_so_with_its_code() {
     }
 }
 
-/// What the command changed is there already, so what follows from it is done before the engine ends.
+/// What the command changed is there already, so what follows from it is done before the engine ends. That is so too when
+/// the terminal is closed, of which the host and the shell tell, and whoever started the engine wants it to end as well.
 #[tokio::test]
 async fn one_command_that_has_changed_something_is_interrupted_after_its_source() {
-    let waits = "arrive; while [ ! -e \"$HOME/go\" ]; do sleep 0.01; done";
-    let machine = Machine::new(&format!("{waits}\n{}", answering()));
-    let policy = |enabled| {
-        let command = "set-source-enabled";
-        request(&json!({ "command": command, "enabled": enabled, "sourceId": "codex.usage-limits" }))
-    };
-    assert_eq!(machine.run(&["once", &policy(false)]).await.status.code(), Some(0));
-    let engine = machine.start(&["once", &policy(true)]);
-    machine.has("home/arrived").await;
-    engine.signal(Signal::TERM);
-    // An engine that stopped its source at once would end it meanwhile.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    std::fs::write(machine.path("home/go"), "").unwrap();
-    assert_eq!(engine.ended().await, (Some(143), String::new()));
-    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
-    let count = "SELECT count(*) FROM provider_quota_latest_heads";
-    assert_eq!(store.query_row(count, (), |row| row.get::<_, u64>(0)).unwrap(), 1);
+    for (signals, code) in [
+        (&[Signal::TERM, Signal::HUP][..], 143),
+        (&[Signal::HUP, Signal::HUP, Signal::TERM], 129),
+    ] {
+        let waits = "arrive; while [ ! -e \"$HOME/go\" ]; do sleep 0.01; done";
+        let machine = Machine::new(&format!("{waits}\n{}", answering()));
+        let policy = |enabled| {
+            let command = "set-source-enabled";
+            request(&json!({ "command": command, "enabled": enabled, "sourceId": "codex.usage-limits" }))
+        };
+        assert_eq!(machine.run(&["once", &policy(false)]).await.status.code(), Some(0));
+        let engine = machine.start(&["once", &policy(true)]);
+        machine.has("home/arrived").await;
+        for signal in signals {
+            engine.signal(*signal);
+            // An engine that stopped its source at once would end it meanwhile.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        std::fs::write(machine.path("home/go"), "").unwrap();
+        assert_eq!(engine.ended().await, (Some(code), String::new()));
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let count = "SELECT count(*) FROM provider_quota_latest_heads";
+        assert_eq!(store.query_row(count, (), |row| row.get::<_, u64>(0)).unwrap(), 1);
+    }
 }
 
 #[tokio::test]
@@ -169,7 +177,12 @@ async fn an_outcome_that_nobody_reads_keeps_neither_the_store_nor_the_signals() 
     let engine = machine.start_with(&["once", &command], output.try_clone().unwrap());
     // Fills the pipe, then waits like the engine until the end of the test.
     let filling = std::thread::spawn(move || while output.write_all(&[b' '; 4096]).is_ok() {});
-    machine.has("home/processes").await;
+    // The file is there a moment before its first line.
+    let deadline = Instant::now() + LONGEST;
+    while machine.noted("processes").is_empty() {
+        assert!(Instant::now() < deadline, "no client was started");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     machine.has_no_client_left().await;
     let deadline = Instant::now() + LONGEST;
     while machine.stored() != ["usage.sqlite"] {
@@ -239,6 +252,21 @@ async fn an_engine_goes_on_while_the_program_that_started_it_does() {
 
     let engine = machine.serve().await;
     engine.signal(Signal::USR2);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(machine.status().await.readiness, Readiness::Ready);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
+/// Only Linux tells a program that it was started so.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_engine_that_was_told_to_outlive_its_terminal_does() {
+    let machine = Machine::new(&answering());
+    let mut engine = machine.program("/bin/sh");
+    engine.args(["-c", "trap '' HUP; exec \"$0\" serve --port 0"]);
+    engine.arg(env!("CARGO_BIN_EXE_ai-usage-engine")).stdout(Stdio::null());
+    let engine = machine.ready(machine.start_program(engine)).await;
+    engine.signal(Signal::HUP);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(machine.status().await.readiness, Readiness::Ready);
     assert_eq!(engine.stop().await.0, Some(0));

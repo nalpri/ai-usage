@@ -309,7 +309,6 @@ pub(crate) fn end_command(event: Execution, failure: Option<CommandFailure>) {
 fn of_command(failure: CommandFailure) -> Cause {
     let refused = |code| Cause::new("UsageEngineCommandError").with_code(code);
     match failure {
-        CommandFailure::NotPorted => refused("not-ported"),
         CommandFailure::MergeRefused(code) => refused(code.as_str()),
         CommandFailure::ConfigurationRefused(cause) | CommandFailure::NotStored(cause) => cause,
         CommandFailure::Inconsistent => Cause::new("UsageEngineFatalConsistencyError"),

@@ -40,6 +40,17 @@ pub fn is_not_started(status: std::process::ExitStatus) -> bool {
     status.code() == Some(i32::from(NOT_STARTED))
 }
 
+/// Whether this process was started with `SIGHUP` ignored, as `nohup` does: it goes on once its terminal is closed. Only
+/// Linux tells.
+pub fn is_hang_up_ignored() -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    // One bit for each signal, from the first one, in hexadecimal.
+    ignored
+        .and_then(|signals| u64::from_str_radix(signals.trim(), 16).ok())
+        .is_some_and(|signals| signals & 1 == 1)
+}
+
 /// The first step of the program. The arguments of that one follow.
 pub(super) fn first_step(program: &Path) -> io::Result<tokio::process::Command> {
     let mut command = tokio::process::Command::new(std::env::current_exe()?);

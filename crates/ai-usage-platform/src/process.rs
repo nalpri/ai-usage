@@ -6,8 +6,9 @@
 //! session of its own leaves the group and is out of reach.
 //! ([`session`] is for a child that gets one from here, and leads the group in it.)
 //!
-//! The other side of a group of its own is that Ctrl-C in a terminal does not reach it. A program that is ended by a
-//! signal runs none of this either, so it has to take `SIGINT` and `SIGTERM`, cancel what it waits for and then end.
+//! The other side of a group of its own is that a terminal does not reach it, neither with Ctrl-C nor when it is closed. A
+//! program that is ended by a signal runs none of this either, so it has to take `SIGHUP`, `SIGINT` and `SIGTERM`, cancel
+//! what it waits for and then end.
 //!
 //! [`bounded`] runs a program to its end and reads its output. [`interactive`] talks with one in lines. Both are made of a
 //! [`group`], for a caller that has something else to do with its child. [`owner`] tells whether the process that left a

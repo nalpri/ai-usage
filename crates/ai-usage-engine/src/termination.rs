@@ -1,12 +1,15 @@
 //! How the engine is told to stop. The first signal stops it in order. The second one ends it at once, for an operator
 //! who will not wait: the next start then recovers what was left.
 //!
-//! The end of the program that started it stops it too, but it is no second signal. A Ctrl-C in a terminal reaches both of
-//! them, and one of them ends first.
+//! The end of the program that started it stops it too, and so does the end of its terminal, but neither is somebody who
+//! insists. A Ctrl-C in a terminal reaches both programs, and one of them ends first. A terminal that is closed is often
+//! told of twice, by the host and by the shell, and whoever started the engine there can then ask it to stop as well. So
+//! what somebody sends after that is a first signal: the engine goes on to stop in order, and only the next one ends it.
 
 use std::cell::Cell;
 use std::io;
 
+use ai_usage_platform::process::session;
 use rustix::process::{Pid, getppid};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio_util::sync::CancellationToken;
@@ -35,10 +38,13 @@ pub(crate) fn end_with_parent() -> io::Result<Option<Parent>> {
 }
 
 /// What a shell reports for a process that a signal ended.
+const HUNG_UP: u8 = 128 + 1;
 const INTERRUPTED: u8 = 128 + 2;
 const TERMINATED: u8 = 128 + 15;
 
 pub(crate) struct Signals {
+    /// The terminal was closed. `None` when whoever started this program had it ignored, as `nohup` does.
+    hang_up: Option<Signal>,
     interrupt: Signal,
     orphaned: Signal,
     terminate: Signal,
@@ -50,6 +56,9 @@ impl Signals {
     pub(crate) fn listen() -> io::Result<Self> {
         drop(signal(SignalKind::from_raw(rustix::process::Signal::XFSZ.as_raw()))?);
         Ok(Self {
+            hang_up: (!session::is_hang_up_ignored())
+                .then(|| signal(SignalKind::hangup()))
+                .transpose()?,
             interrupt: signal(SignalKind::interrupt())?,
             orphaned: signal(SignalKind::user_defined2())?,
             terminate: signal(SignalKind::terminate())?,
@@ -66,15 +75,24 @@ impl Signals {
     ) -> u8 {
         let mut was_asked = false;
         loop {
+            let hang_up = async {
+                match &mut self.hang_up {
+                    Some(hang_up) => hang_up.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
             let (code, is_asked) = tokio::select! {
+                _ = hang_up => (HUNG_UP, false),
                 _ = self.interrupt.recv() => (INTERRUPTED, true),
                 _ = self.terminate.recv() => (TERMINATED, true),
-                _ = self.orphaned.recv() => (TERMINATED, false),
+                _ = self.orphaned.recv() => {
+                    // The host also tells the end of the thread that started this process, and anybody can send the signal.
+                    if !parent.is_some_and(Parent::has_ended) {
+                        continue;
+                    }
+                    (TERMINATED, false)
+                }
             };
-            // The host also tells the end of the thread that started this process, and anybody can send the signal.
-            if !is_asked && !parent.is_some_and(Parent::has_ended) {
-                continue;
-            }
             if first.get().is_none() {
                 first.set(Some(code));
                 stopping.cancel();

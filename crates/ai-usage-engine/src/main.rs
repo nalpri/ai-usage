@@ -25,6 +25,7 @@ mod recovery;
 mod rendezvous_file;
 mod report;
 mod reviews;
+mod runs;
 mod schedule;
 mod sources;
 mod store;
