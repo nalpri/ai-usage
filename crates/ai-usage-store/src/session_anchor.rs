@@ -14,7 +14,7 @@ use crate::local_machine::local_machine;
 use crate::served::{ServedRevision, text};
 use crate::source_row::is_source_row;
 use crate::text_order::TextOrder;
-use crate::usage_row::{has_cut_address, is_source_member};
+use crate::usage_row::told_context;
 use crate::{StoreError, StoreFailure, StoreSnapshot};
 
 const MAX_KEY_UNITS: usize = 256;
@@ -84,10 +84,10 @@ impl SessionAnchor {
         }
         // Of a source that is no object nothing is told, and that is no fault.
         let member = |name: &str| source.as_ref().and_then(|source| source.as_object()?.get(name));
-        let vcs = member("vcs");
-        if vcs.is_some_and(|context| !is_source_member("vcs", context, order) || has_cut_address(context, &json)) {
-            return None;
-        }
+        let vcs = match member("vcs") {
+            Some(context) => Some(told_context(context, &json, order)?),
+            None => None,
+        };
         let identity = |name: &str| member(name).and_then(Value::as_str).filter(|text| !text.is_empty());
         let stored = |name: &str, most: usize| match identity(name).map(|text| json.stored(text)) {
             Some(text) if is_longer(&text, most) => None,
@@ -97,7 +97,7 @@ impl SessionAnchor {
             harness_key: stored("harnessKey", MAX_KEY_UNITS)?,
             machine_id: stored("machineId", MAX_IDENTITY_UNITS)?,
             source_session_id: stored("sourceSessionId", MAX_IDENTITY_UNITS)?,
-            vcs: vcs.map(|context| json.with_value(context.clone()).stored_value().into_owned()),
+            vcs,
             row: json.stored_value().into_owned(),
             was_read_here,
             has_cut_machine: identity("machineId").is_some_and(|text| json.is_cut(text)),

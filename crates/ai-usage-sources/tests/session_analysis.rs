@@ -437,6 +437,49 @@ fn codex_links_trimmed_thread_ids_once_and_reports_a_lost_metadata_table() {
     );
 }
 
+/// SQLite would wait for somebody to write to such a journal, and the other application takes no such log either.
+#[test]
+fn codex_has_no_threads_when_a_pipe_is_beside_their_database() {
+    let tmp = TempDir::new().unwrap();
+    put(
+        tmp.path(),
+        ".codex/sessions/s.jsonl",
+        r#"{"type":"session_meta","timestamp":"2026-01-01T00:00:00Z","payload":{"id":"s"}}"#,
+    );
+    let state = tmp.path().join(".codex/state_5.sqlite");
+    let db = rusqlite::Connection::open(&state).unwrap();
+    db.execute_batch(
+        "CREATE TABLE threads(id,cwd,first_user_message,source,thread_source,model,created_at,updated_at);
+        CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id);
+        INSERT INTO thread_spawn_edges VALUES ('s','child');",
+    )
+    .unwrap();
+    db.close().unwrap();
+    for (beside, children, reasons) in [
+        (None, 1, json!(["harness-no-spawn-evidence"])),
+        (Some("sqlite-journal"), 0, json!(["thread-metadata-unreadable"])),
+        (Some("sqlite-wal"), 0, json!(["thread-metadata-unreadable"])),
+    ] {
+        let pipe = beside.map(|ending| state.with_extension(ending));
+        if let Some(pipe) = &pipe {
+            assert!(Command::new("mkfifo").arg(pipe).status().unwrap().success());
+        }
+        let answer = analyse(tmp.path(), Harness::Codex, "s").unwrap().unwrap();
+        assert_eq!(
+            answer["detail"]["children"].as_array().unwrap().len(),
+            children,
+            "{beside:?}"
+        );
+        assert_eq!(
+            answer["detail"]["coverage"]["childDiscovery"]["reasons"], reasons,
+            "{beside:?}"
+        );
+        if let Some(pipe) = pipe {
+            fs::remove_file(pipe).unwrap();
+        }
+    }
+}
+
 #[test]
 fn claude_names_workflow_agents_from_the_run_that_started_them() {
     let tmp = TempDir::new().unwrap();

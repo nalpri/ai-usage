@@ -3,13 +3,14 @@
 //!
 //! This crate is the only way from the web server to `ai-usage-sources`, and it leaves one read open: [`read`] takes a home,
 //! one of three tools and the identity of a Session there. It gives a detail that keeps every rule of the page, or nothing,
-//! or an error without a path or a text. Nothing of the sources is exported again.
+//! or an error without a path or a text.
 //!
 //! `ai-usage-web` depends on it. The CLI and the MCP server never do, directly or not. It reaches neither the usage database
 //! nor the engine: what a report says of the Session comes from the caller, as [`Facts`].
-//! `tools/check-rust-boundaries.ts` holds all of this.
+//! `tools/check-rust-boundaries.ts` holds which crate reaches which.
 //!
-//! What a history holds is private. So no type that carries a part of it can be printed for debugging.
+//! The rest is for a review to see. Nothing of the sources is exported again. What a history holds is private, so no type
+//! that carries a part of it can be printed for debugging.
 
 mod detail;
 mod facts;

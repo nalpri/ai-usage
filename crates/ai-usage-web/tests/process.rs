@@ -239,13 +239,18 @@ fn ask(port: u16, path: &str, question: &str) -> String {
     answer
 }
 
-/// Asks for what only the engine does. None comes, so the server waits.
-fn ask_for_an_engine(port: u16) -> TcpStream {
-    let mut connection = asking(port, "/api/v1/sync/setMachineLabel", r#"{"label":"Study desk"}"#);
+/// Asks for what does not come.
+fn ask_in_vain(port: u16, path: &str, question: &str) -> TcpStream {
+    let mut connection = asking(port, path, question);
     connection.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
     let waited = connection.read(&mut [0; 512]).unwrap_err();
     assert_eq!(waited.kind(), ErrorKind::WouldBlock);
     connection
+}
+
+/// Asks for what only the engine does. None comes, so the server waits.
+fn ask_for_an_engine(port: u16) -> TcpStream {
+    ask_in_vain(port, "/api/v1/sync/setMachineLabel", r#"{"label":"Study desk"}"#)
 }
 
 /// Waits until a server listens whose output nobody here reads.
@@ -557,6 +562,39 @@ fn home_with_histories(golden: &Value, names: &[&str]) -> TempDir {
     home
 }
 
+/// What a page sends to ask for the history of the Session with this name.
+fn question_about(golden: &Value, name: &str) -> String {
+    let exchanges = golden["exchanges"].as_array().unwrap();
+    let exchange = exchanges.iter().find(|exchange| exchange["name"] == name).unwrap();
+    exchange["input"].to_string()
+}
+
+/// SQLite is what holds up the thread that reads this one, and nobody waits for that thread.
+#[test]
+fn it_stops_in_the_middle_of_a_history_that_does_not_end() {
+    let golden: Value = serde_json::from_str(include_str!("golden/session-detail.json")).unwrap();
+    let home = home_with_histories(&golden, &[".codex/sessions/rollout-codex-same.jsonl"]);
+    Connection::open(home.path().join(".codex/state_5.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE VIEW threads AS
+               WITH RECURSIVE endless(n) AS (SELECT 1 UNION ALL SELECT n FROM endless)
+               SELECT n AS id, n AS cwd, n AS first_user_message, n AS source, n AS thread_source, n AS model,
+                 n AS created_at, n AS updated_at FROM endless WHERE random() IS NULL",
+        )
+        .unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let question = question_about(&golden, "codex-same");
+    let mut connection = ask_in_vain(port, "/api/v1/session/detail", &question);
+
+    running.terminate();
+    assert_eq!(running.end().code(), Some(0));
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 500 "), "{answer}");
+}
+
 /// What a history holds, and where it is, is for the page that asks for it and for nobody else.
 #[test]
 fn it_tells_what_a_history_holds_only_to_the_page() {
@@ -567,7 +605,11 @@ fn it_tells_what_a_history_holds_only_to_the_page() {
     ];
     let home = home_with_histories(&golden, &histories);
     let port = free_port();
-    let mut running = Running::start(&home, port);
+    // The histories are those of the home that the engine has, and never those of whoever starts the server.
+    let elsewhere = TempDir::new().unwrap();
+    let mut server = server(&home, &port.to_string());
+    server.env("AI_USAGE_HOME", home.path()).env("HOME", elsewhere.path());
+    let mut running = Running::spawn(server, port);
     for (name, told) in [
         ("codex-same", "Run the checks"),
         ("codex-broken", "The local Codex history could not be read safely."),
@@ -576,9 +618,7 @@ fn it_tells_what_a_history_holds_only_to_the_page() {
             "The local Codex history for this session is no longer available.",
         ),
     ] {
-        let exchanges = golden["exchanges"].as_array().unwrap();
-        let exchange = exchanges.iter().find(|exchange| exchange["name"] == name).unwrap();
-        let answer = ask(port, "/api/v1/session/detail", &exchange["input"].to_string());
+        let answer = ask(port, "/api/v1/session/detail", &question_about(&golden, name));
         assert!(
             answer.starts_with("HTTP/1.1 200 OK\r\n") && answer.contains(told),
             "{answer}"

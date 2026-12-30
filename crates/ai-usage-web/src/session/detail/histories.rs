@@ -13,7 +13,8 @@ use tokio_util::sync::CancellationToken;
 use crate::readers::Readers;
 
 /// More requests than this wait for their turn. A history may hold a gigabyte, in records of 32 MiB, and a page looks at one
-/// Session at a time: a long one does not hold up the page beside it, and all of them leave the disk to the engine.
+/// Session at a time: a long one does not hold up the page beside it, and all of them leave the disk to the engine. Only
+/// those of OpenCode are read one after the other, whatever the number of turns.
 const MOST_AT_ONCE: usize = 2;
 
 /// The name of the threads that read them.

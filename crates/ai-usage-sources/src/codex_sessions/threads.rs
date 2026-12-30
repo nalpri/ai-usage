@@ -14,6 +14,7 @@ use super::Reading;
 use super::fields::{instant_of_seconds, is_name, some_text};
 use super::origin::{Subagent, reviewed_session};
 use super::session::{CodexSession, SubagentKind, UNNAMED_MODEL};
+use crate::foreign_database::beside;
 use crate::input::{HistoryError, HistoryFault, database_path, go_on};
 use crate::session_label::{derived_label, is_usable};
 
@@ -103,8 +104,12 @@ fn open(path: &Path) -> Result<Connection, HistoryFault> {
     if !path.symlink_metadata()?.is_file() {
         return Err(HistoryFault::NotAFile);
     }
+    let path = database_path(path)?;
+    for ending in ["-wal", "-journal"] {
+        beside(&path, ending)?;
+    }
     let connection = Connection::open_with_flags(
-        database_path(path)?,
+        path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(BUSY_TIMEOUT)?;

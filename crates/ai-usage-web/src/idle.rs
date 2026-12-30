@@ -22,8 +22,9 @@ pub(crate) const IDLE: Duration = Duration::from_secs(45);
 /// answer is awaited, unless that one [holds](ClientConnection::hold) it. A stream of events has to send something more
 /// often than that.
 ///
-/// Nobody looks at a connection whose next request came before the answer to this one. So this ends no work: whatever may
-/// last has an end of its own.
+/// Nobody looks at a connection whose next request came before the answer to this one. So this ends no work, except for the
+/// read of a history that takes longer: it is given up with its connection, as in the other server. Whatever else may last
+/// has an end of its own.
 pub(crate) struct IdleListener {
     pub(crate) limit: Duration,
     pub(crate) listener: TcpListener,

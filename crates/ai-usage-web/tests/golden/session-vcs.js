@@ -158,7 +158,7 @@ const main = async () => {
       createDependencies: () => Promise.resolve({ report: {}, session: { resolveVcs }, skills: {}, sync: {} }),
     }),
   );
-  await writeFile(file('gh'), '#!/bin/sh\necho "[]"\n');
+  await writeFile(file('gh'), '#!/bin/sh\n/bin/cat "$HOME/output"\n');
   const update = (expression) => `UPDATE served_report_rows SET source_row_json = ${expression}`;
   const used = JSON.parse(original);
   const nothing = { costApprox: 0, costKnown: true, tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 };
@@ -171,6 +171,10 @@ const main = async () => {
     const text = JSON.stringify(segments);
     return update(`json_set(source_row_json, '$.model', '${models[0]}', '$.modelSegments', json('${text}'))`);
   };
+  const setRepository = (told) =>
+    `json_set(source_row_json, '$.source.vcs.repository', json('${JSON.stringify({ ...repository, ...told })}'))`;
+  /** An address may be written with characters that its canonical text encodes. */
+  const inCharacters = (name) => update(setRepository({ ownerPath: name, webUrl: `https://github.com/${name}` }));
   const long = 'm'.repeat(257);
   // Whoever has these models is asked about.
   for (const [name, change] of Object.entries({
@@ -186,6 +190,10 @@ const main = async () => {
   })) {
     await record(name, { change, stdout: '[]' });
   }
+  await record('address that is not canonical', {
+    change: inCharacters('\u00e9quipe/projet'),
+    stdout: JSON.stringify([{ number: 9, url: 'https://github.com/%C3%A9quipe/projet/pull/9' }]),
+  });
   for (const [name, change] of Object.entries({
     portable: "UPDATE served_report_rows SET source_authority = 'portable-opaque'",
     'other machine': update("json_set(source_row_json, '$.source.machineId', 'machine-b')"),
@@ -198,6 +206,19 @@ const main = async () => {
     'malformed context': update("json_set(source_row_json, '$.source.vcs.extra', 1)"),
     // The application makes an address of the name.
     'half of a character in a branch': update(`replace(source_row_json, '"name":"first"', '"name":"\\ud800"')`),
+    // Of a host without pages there is no address to make.
+    'half of a character that ends the longest branch': update(
+      `replace(${setRepository({ host: 'example.invalid', webUrl: null })},
+        '"name":"first"', '"name":"${'b'.repeat(255)}\\ud800"')`,
+    ),
+    'address that is too long once it is canonical': inCharacters(`a/${'\u754c'.repeat(230)}`),
+    'context that is too large once its addresses are canonical': update(
+      `json_set(source_row_json, '$.source.vcs.branches', (
+        WITH RECURSIVE places(place) AS (SELECT 10 UNION ALL SELECT place + 1 FROM places WHERE place < 41),
+          names(name) AS (SELECT place || replace(hex(zeroblob(200)), '00', '\u754c') FROM places)
+        SELECT json_group_array(json_object('firstObservedAt', NULL, 'lastObservedAt', NULL, 'name', name,
+          'provenance', 'harness-recorded', 'webUrl', '${webUrl}/tree/' || name)) FROM names))`,
+    ),
     'no source': update("json_remove(source_row_json, '$.source')"),
     'source that is nothing': update("json_set(source_row_json, '$.source', NULL)"),
     'long model': update(`json_set(source_row_json, '$.model', '${long}')`),

@@ -234,7 +234,7 @@ fn is_held_alone(file: &File) -> bool {
 }
 
 /// The file that SQLite looks for beside a database. Anything else of that name could hold it up for ever.
-fn beside(path: &Path, suffix: &str) -> Result<Option<Stamp>, HistoryFault> {
+pub(crate) fn beside(path: &Path, suffix: &str) -> Result<Option<Stamp>, HistoryFault> {
     let path = with_suffix(path, suffix);
     match path.symlink_metadata() {
         Ok(_) => Stamp::of(&path).map(Some).ok_or(HistoryFault::NotAFile),

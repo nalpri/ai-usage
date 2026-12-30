@@ -174,6 +174,26 @@ fn is_consistent(context: &Map<String, Value>, order: &TextOrder) -> bool {
     are_branch_urls_right && are_branches_ordered && is_commit_url_right
 }
 
+/// A valid context with the addresses of its repository, branches and commit in their canonical text, as
+/// `parseSessionVcsContext` gives it back. The pull requests stay as they are told.
+pub(super) fn with_canonical_addresses(mut context: Value) -> Value {
+    let make_canonical = |owner: &mut Value| {
+        if let Some(address) = owner.get_mut("webUrl")
+            && let Some(url) = address.as_str().and_then(safe_url)
+        {
+            *address = Value::String(url);
+        }
+    };
+    for name in ["repository", "headCommit"] {
+        if let Some(owner) = context.get_mut(name) {
+            make_canonical(owner);
+        }
+    }
+    let branches = context.get_mut("branches").and_then(Value::as_array_mut);
+    branches.into_iter().flatten().for_each(make_canonical);
+    context
+}
+
 /// Whether half of a character is left in what an address of a valid context is made of. JavaScript makes no address of
 /// that, and refuses the row, also when its branch says that it has none.
 pub(super) fn has_cut_address(context: &Value, is_cut: impl Fn(&str) -> bool) -> bool {

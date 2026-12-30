@@ -19,9 +19,10 @@
 //! - A client that closes its half of the connection after a request gets no answer: this is how a page that leaves looks,
 //!   and its read of the store is given up.
 //! - A read of the store fails after 45 seconds.
-//! - `session.detail` reads two histories at a time, and another page waits for its turn. The other server reads as many
-//!   as it is asked for. They are in the home of the engine, which `AI_USAGE_HOME` can name, where the other server looks in
-//!   `HOME` only. A server that has to stop gives them up, and refuses.
+//! - `session.detail` reads two histories at a time, and another page waits for its turn, within the 45 seconds that its
+//!   connection has. The other server reads as many as it is asked for. They are in the home of the engine, which
+//!   `AI_USAGE_HOME` can name, where the other server looks in `HOME` only. A server that has to stop gives them up, and
+//!   refuses.
 //! - `workAttempts.start`, `workRouting.qualify`, `delegation.saveSettings` and `delegation.simulate` refuse a request with
 //!   half of a surrogate pair in it. The other server hands it to its engine as it is.
 //! - A change of the files of the Skills that has begun has ten more seconds once the server has to stop. The other server

@@ -175,7 +175,8 @@ IDs. The engine rechecks containment, identity, ownership and size.
 
 The web server binds to `127.0.0.1` and trusts **every process that can
 reach that port**, including other local users and agents with loopback access.
-They can read reports and perform UI actions, including worker launches.
+They can read reports and the local histories of the Sessions in them, and perform
+UI actions, including worker launches.
 The engine token protects direct control requests. It does not authenticate
 callers of the web server.
 
@@ -309,9 +310,9 @@ when it is asked, as the TypeScript server does. The anchor and the identity of 
 come from one snapshot of the store, which is given back before a history is opened. Two
 histories at most are read at once, on threads of their own, so that a long one holds up
 neither the panel of another page nor any other request, and the engine keeps most of the
-disk. A page that leaves gives its read up, and so does a server that has to stop. What is
-wrong with a history is told without a word of it, also where a program would tell its own
-defects.
+disk. Only the databases of OpenCode are read one after the other. A page that leaves gives
+its read up, and so does a server that has to stop. What is wrong with a history is told
+without a word of it, also where a program would tell its own defects.
 
 The files of the [Skills](skills-management.md) are the ones that the web server changes
 itself, as in the TypeScript server. Four requests at most work on them at once, on threads
