@@ -195,7 +195,7 @@ async fn a_command_whose_page_left_is_taken_back_as_in_the_typescript_applicatio
     for (usual, leaving) in by_operation(&golden("leaving")) {
         let path = path_of(&usual);
         for is_early in [true, false] {
-            // The server gives up nothing by itself here, however slow the machine is.
+            // Nobody gives up by himself here, however slow the machine is.
             let timing = Timing {
                 request: LONGEST,
                 event_idle: LONGEST,
@@ -204,6 +204,7 @@ async fn a_command_whose_page_left_is_taken_back_as_in_the_typescript_applicatio
             };
             let engine = Engine {
                 timing,
+                idle: LONGEST,
                 ..Engine::ending(None)
             };
             engine.is_silent.send_replace(is_early);

@@ -154,6 +154,23 @@ async fn a_command_that_was_cancelled_before_is_not_sent() {
     assert!(engine.requests().is_empty());
 }
 
+/// Nothing is there to take back as long as the engine has not said how it is.
+#[tokio::test]
+async fn a_command_that_is_cancelled_before_it_is_sent_is_not_taken_back() {
+    let engine = Engine::start([json(&status()), Answer::Never]).await;
+    let client = engine.client(QUICK);
+    let cancelled = CancellationToken::new();
+    let execution = detect_all();
+    let (outcome, ()) = tokio::join!(client.complete(&execution, &cancelled), async {
+        while engine.requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancelled.cancel();
+    });
+    assert_eq!(outcome.unwrap_err().code(), ErrorCode::Aborted);
+    assert_eq!(engine.requests(), FOLLOWED[..2]);
+}
+
 #[tokio::test]
 async fn an_engine_that_cannot_take_it_gets_no_command() {
     let mut degraded = status();

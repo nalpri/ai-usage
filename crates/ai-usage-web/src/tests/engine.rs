@@ -56,6 +56,8 @@ pub(super) struct Engine {
     pub(super) inbox: PathBuf,
     /// How long the server beside it gives it for each thing.
     pub(super) timing: Timing,
+    /// How long that server keeps a connection that is idle.
+    pub(super) idle: Duration,
     /// What the server beside it reads. This one writes nothing there.
     pub(super) configuration: ConfigFiles,
     /// Whether the server asked for its events, as it does before it sends a command.
@@ -90,6 +92,7 @@ impl Engine {
             files: watch::Sender::default(),
             inbox: PathBuf::new(),
             timing: QUICK,
+            idle: SHORT,
             configuration: no_configuration(),
             is_followed: watch::Sender::default(),
             is_silent: watch::Sender::default(),
@@ -152,7 +155,7 @@ impl Engine {
         tokio::spawn(axum::serve(listener, router).into_future());
         let client = Client::new(&file, target()).unwrap().with_timing(self.timing);
         let configuration = self.configuration.clone();
-        let server = Server::with_inbox(SHORT, inbox, configuration, client).await;
+        let server = Server::with_inbox(self.idle, inbox, configuration, client).await;
         (server, directory)
     }
 
