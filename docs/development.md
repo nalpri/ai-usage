@@ -580,7 +580,9 @@ make it first; before one of those scripts by hand in a new checkout, run
 Open the static pages of a production candidate, served by its Rust web server
 over a synthetic store. A part of the suite starts an engine on a machine of its
 own, once the Rust one of the candidate and once the TypeScript one of the
-checkout, with a script in the place of the Codex client:
+checkout, with a script in the place of the Codex client. What a page asks about
+reviews and delegations is for the TypeScript one only, as the other one does not
+do all of it yet:
 
 ```sh
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
@@ -593,7 +595,7 @@ the application's or only that of its port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
-  bun run --cwd apps/web test:e2e-static campaigns names observatory overview refused reviews sync e2e/work
+  bun run --cwd apps/web test:e2e-static campaigns names observatory overview refused review sync e2e/work
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

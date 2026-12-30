@@ -7,7 +7,7 @@ use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::{RefOr, Schema};
 use utoipa::{PartialSchema, ToSchema};
 
-use super::{ExecutorHarness, READ_FAMILIES, RouteContext};
+use super::{ExecutorHarness, READ_FAMILIES, RouteContext, TaskCategory};
 use crate::number::{Count, Percent};
 use crate::operation::{Access, Operation};
 use crate::refusal::Family;
@@ -20,7 +20,6 @@ use crate::work_routing::{AuthState, ExecutorDeclaration, ReviewTarget};
 type IdentityEvidence = Word<delegation::IdentityEvidence>;
 type ModelProvider = Word<delegation::ModelProvider>;
 type RuleEffect = Word<delegation::RuleEffect>;
-type TaskCategory = Word<delegation::TaskCategory>;
 
 /// The settings, read again at each request.
 #[derive(Clone, Copy, Debug)]

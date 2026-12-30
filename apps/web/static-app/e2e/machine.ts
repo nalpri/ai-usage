@@ -1,12 +1,13 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { createStore, publishReport, storeSessions, upgradeStore } from './report-fixture';
+import { createStore, LOCAL_MACHINE, publishReport, storeSessions, upgradeStore } from './report-fixture';
 import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
 import { type CommandRecord, followTasks, recordOf, type TaskOf } from './work-fixture';
 
@@ -39,20 +40,104 @@ const freePort = async (): Promise<number> => {
   return address.port;
 };
 
-/** What the Codex client answers: this much of its weekly allowance is used. */
-const answering = (usedPercent: number): string => {
-  const account = { account: { email: 'person@example.test', planType: 'pro', type: 'chatgpt' } };
-  const resetsAt = Math.floor(Date.now() / 1000) + 3 * 24 * 60 * 60;
-  const limits = {
-    accountId: 'account-one',
-    rateLimits: {
-      limitId: 'codex',
-      planType: 'pro',
-      primary: { resetsAt, usedPercent, windowDurationMins: 7 * 24 * 60 },
+/** What the Codex client tells of its allowance: this much of the week is used, and nothing is paid with credits. */
+export const codexLimits = (usedPercent: number): Readonly<Record<string, unknown>> => ({
+  accountId: 'account-one',
+  ordinaryUsageAllowed: true,
+  rateLimits: {
+    credits: { hasCredits: false, unlimited: false },
+    limitId: 'codex',
+    normalModelSlug: null,
+    planType: 'pro',
+    primary: {
+      resetsAt: Math.floor(Date.now() / 1000) + 3 * 24 * 60 * 60,
+      usedPercent,
+      windowDurationMins: 7 * 24 * 60,
     },
-  };
-  const say = (id: number, result: unknown): string => `say '${JSON.stringify({ id, result })}'`;
-  return ['ask', say(1, {}), 'ask', 'ask', say(2, account), 'ask', say(3, limits), 'ask'].join('\n');
+    rateLimitReachedType: null,
+    secondary: null,
+    spendControlReached: false,
+  },
+  rateLimitsByLimitId: null,
+});
+
+const says = (message: Readonly<Record<string, unknown>>): string => `say '${JSON.stringify(message)}'`;
+
+/** What the Codex client answers to who asks for its account and its allowance. */
+const answering = (usedPercent: number): readonly string[] => [
+  'ask',
+  says({ id: 1, result: {} }),
+  'ask',
+  'ask',
+  says({ id: 2, result: { account: { email: 'person@example.test', planType: 'pro', type: 'chatgpt' } } }),
+  'ask',
+  says({ id: 3, result: codexLimits(usedPercent) }),
+];
+
+/** What Codex reviews with. */
+export const REVIEWER = 'gpt-5.4';
+/** What an engine has Codex turn off before it reviews. */
+const TURNED_OFF = [
+  'apps',
+  'browser_use',
+  'computer_use',
+  'goals',
+  'hooks',
+  'image_generation',
+  'memories',
+  'multi_agent',
+  'plugins',
+  'shell_tool',
+];
+
+/** What the Codex client does when it reviews: it confirms what it may do, and goes on until it is told to stop. */
+const reviewing = (): readonly string[] => [
+  `case "$1" in`,
+  `--version) say 'codex-cli 0.164.0'; exit ;;`,
+  `login) say 'Logged in using ChatGPT'; exit ;;`,
+  'esac',
+  ...answering(20),
+  // Nothing more is asked of a client that only tells its allowance.
+  'ask || exit 0',
+  says({
+    id: 4,
+    result: {
+      config: {
+        features: Object.fromEntries(TURNED_OFF.map((feature) => [feature, false])),
+        project_doc_max_bytes: 0,
+        web_search: 'disabled',
+      },
+    },
+  }),
+  'ask',
+  says({
+    id: 5,
+    result: {
+      approvalPolicy: 'never',
+      model: REVIEWER,
+      modelProvider: 'openai',
+      sandbox: { networkAccess: false, type: 'readOnly' },
+      thread: { id: 'thread-one' },
+    },
+  }),
+  'ask',
+  says({ id: 6, result: { data: [], nextCursor: null } }),
+  'ask',
+  says({ id: 7, result: { turn: { id: 'turn-one' } } }),
+  'ask || exit 0',
+  says({ id: 8, result: {} }),
+  says({
+    method: 'turn/completed',
+    params: { threadId: 'thread-one', turn: { id: 'turn-one', status: 'interrupted' } },
+  }),
+];
+
+/** Who wrote the commits of a checkout. */
+const AUTHOR = {
+  GIT_AUTHOR_EMAIL: 'person@example.test',
+  GIT_AUTHOR_NAME: 'Person',
+  GIT_COMMITTER_EMAIL: 'person@example.test',
+  GIT_COMMITTER_NAME: 'Person',
 };
 
 /** Ends a program as its user does. It fails when the program ended before, or does not end well by itself. */
@@ -136,7 +221,7 @@ export class Machine {
 
   /** From now on the Codex client tells this much of its weekly allowance. */
   async codexUses(usedPercent: number): Promise<void> {
-    await this.#codexDoes(answering(usedPercent));
+    await this.#codexDoes(...answering(usedPercent), 'ask');
   }
 
   /** From now on the Codex client ends before it tells anything. */
@@ -149,10 +234,65 @@ export class Machine {
     await this.#codexDoes('stay');
   }
 
+  /** From now on the Codex client reviews what an engine gives it, until the engine tells it to stop. */
+  async codexReviews(): Promise<void> {
+    await this.#codexDoes(...reviewing(), 'ask');
+  }
+
   /** How often the Codex client was started. */
   async codexStarts(): Promise<number> {
     const notes = path.join(this.#root, 'home/processes');
     return existsSync(notes) ? (await readFile(notes, 'utf8')).trim().split('\n').length : 0;
+  }
+
+  /** What the operator writes in the settings. The machine is then the one of the fixtures. */
+  async configure(settings: Readonly<Record<string, unknown>>): Promise<void> {
+    for (const [name, value] of [
+      ['machine.json', LOCAL_MACHINE],
+      ['config.json', settings],
+    ] as const) {
+      await writeFile(path.join(this.#root, 'home/.config/ai-usage', name), `${JSON.stringify(value)}\n`, {
+        mode: 0o600,
+      });
+    }
+  }
+
+  /** The settings as they are in their file. */
+  async settings(): Promise<unknown> {
+    return JSON.parse(await readFile(path.join(this.#root, 'home/.config/ai-usage/config.json'), 'utf8'));
+  }
+
+  /** A checkout of two commits, which the programs of the machine can read. */
+  async checkout(): Promise<string> {
+    const git = Bun.which('git');
+    if (git === null) {
+      throw new Error('There is no git.');
+    }
+    await symlink(git, path.join(this.#root, 'programs/git'));
+    const directory = path.join(this.#root, 'home/atlas');
+    await mkdir(directory);
+    // Neither the settings of who runs the test nor their hooks have a say here.
+    const env = {
+      ...AUTHOR,
+      GIT_CONFIG_NOSYSTEM: '1',
+      HOME: path.join(this.#root, 'home'),
+      PATH: process.env.PATH ?? '',
+    };
+    const run = async (...args: readonly string[]): Promise<void> => {
+      await promisify(execFile)(git, [...args], { cwd: directory, env });
+    };
+    await run('init', '--quiet', '--initial-branch', 'main');
+    for (const line of ['export const tokens = 1;', 'export const tokens = 2;']) {
+      await writeFile(path.join(directory, 'parser.ts'), `${line}\n`);
+      await run('add', 'parser.ts');
+      await run('commit', '--quiet', '--message', 'Keep the last token once');
+    }
+    return directory;
+  }
+
+  /** Puts into the store what a fixture has of now. */
+  async store(fixture: (dbPath: string, now: Date) => Promise<void>): Promise<void> {
+    await fixture(this.#storePath, new Date());
   }
 
   /** A store that has no report yet. */
@@ -241,8 +381,8 @@ export class Machine {
     }
   }
 
-  async #codexDoes(behaviour: string): Promise<void> {
-    await writeFile(path.join(this.#root, 'home/behaviour'), behaviour);
+  async #codexDoes(...behaviour: readonly string[]): Promise<void> {
+    await writeFile(path.join(this.#root, 'home/behaviour'), behaviour.join('\n'));
   }
 
   #start(name: 'engine' | 'web', [program, ...args]: readonly string[]): void {

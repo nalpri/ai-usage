@@ -201,6 +201,35 @@ impl Reader {
         }
     }
 
+    /// A text of at least one unit that names something the engine then acts on. Half of a character reads as U+FFFD, so a
+    /// name with one could stand for another.
+    pub(crate) fn name(&mut self, value: Value, maximum: usize) -> Option<String> {
+        let name = self.bounded_text(value, 1, maximum)?;
+        if name.contains(char::REPLACEMENT_CHARACTER) {
+            return self.refuse("a name without U+FFFD, which is also what half of a character reads as");
+        }
+        Some(name)
+    }
+
+    /// The same, in a member that may be null or left out.
+    pub(crate) fn loose_name(&mut self, value: Value, maximum: usize) -> Option<Option<String>> {
+        match value {
+            Value::Null => Some(None),
+            Value::String(_) => self.name(value, maximum).map(Some),
+            Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+                self.refuse("string | null | undefined")
+            }
+        }
+    }
+
+    /// A text of at least one unit that is only read, in a member that may be left out.
+    pub(crate) fn optional_text(&mut self, value: Value, maximum: usize) -> Option<String> {
+        if value.is_string() {
+            return self.bounded_text(value, 1, maximum);
+        }
+        self.refuse("string | undefined")
+    }
+
     /// A whole number of the range. All that is wrong with another one is told.
     pub(crate) fn whole_within(&mut self, value: &Value, range: RangeInclusive<u32>) -> Option<u32> {
         let number = self.number(value)?;

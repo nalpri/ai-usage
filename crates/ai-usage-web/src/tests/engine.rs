@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ai_usage_config::files::ConfigFiles;
-use ai_usage_control::client::Client;
+use ai_usage_control::client::{Client, Timing};
 use ai_usage_control::identity::{InstanceId, TargetId};
 use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::token::Token;
@@ -47,13 +47,15 @@ pub(super) struct Engine {
     pub(super) is_unreadable: bool,
     /// What it says when a command is taken back.
     pub(super) disposition: &'static str,
-    /// What the event says of the end of the command. A command without one stays under way.
-    pub(super) end: Option<Value>,
+    /// What the event says of the end of a command. A command without one stays under way.
+    pub(super) end: watch::Sender<Option<Value>>,
     /// Whether it takes away the file of a command, as an engine does.
     pub(super) takes_files: bool,
     /// Each file that it was handed.
     pub(super) files: watch::Sender<Vec<Vec<u8>>>,
     pub(super) inbox: PathBuf,
+    /// How long the server beside it gives it for each thing.
+    pub(super) timing: Timing,
     /// What the server beside it reads. This one writes nothing there.
     pub(super) configuration: ConfigFiles,
     /// Whether the server asked for its events, as it does before it sends a command.
@@ -65,6 +67,8 @@ pub(super) struct Engine {
     pub(super) ended: watch::Sender<Option<Value>>,
     /// The method and the path of each request that is none of a status or of events, with its command.
     pub(super) asked: watch::Sender<Vec<(Method, String, Value)>>,
+    /// The text of each command, as it was sent.
+    pub(super) texts: watch::Sender<Vec<String>>,
     /// The command that is under way, and the one that was taken back.
     pub(super) under_way: watch::Sender<Option<String>>,
     pub(super) taken_back: watch::Sender<Option<String>>,
@@ -81,16 +85,18 @@ impl Engine {
             is_of_another_store: false,
             is_unreadable: false,
             disposition: "cancelled",
-            end,
+            end: watch::Sender::new(end),
             takes_files: true,
             files: watch::Sender::default(),
             inbox: PathBuf::new(),
+            timing: QUICK,
             configuration: no_configuration(),
             is_followed: watch::Sender::default(),
             is_silent: watch::Sender::default(),
             is_left: CancellationToken::new(),
             ended: watch::Sender::default(),
             asked: watch::Sender::default(),
+            texts: watch::Sender::default(),
             under_way: watch::Sender::default(),
             taken_back: watch::Sender::default(),
         }
@@ -144,7 +150,7 @@ impl Engine {
             ..self.clone()
         });
         tokio::spawn(axum::serve(listener, router).into_future());
-        let client = Client::new(&file, target()).unwrap().with_timing(QUICK);
+        let client = Client::new(&file, target()).unwrap().with_timing(self.timing);
         let configuration = self.configuration.clone();
         let server = Server::with_inbox(SHORT, inbox, configuration, client).await;
         (server, directory)
@@ -153,13 +159,25 @@ impl Engine {
     pub(super) fn asked(&self) -> Vec<(Method, String, Value)> {
         self.asked.borrow().clone()
     }
+
+    /// The text of each command that it was sent since the last look.
+    pub(super) fn take_texts(&self) -> Vec<String> {
+        self.texts.send_replace(Vec::new())
+    }
+}
+
+/// The text of the command in the one of a request.
+fn command_in(request: &str) -> &str {
+    let (_, command) = request.split_once(r#""command":"#).unwrap();
+    command.rsplit_once(r#","commandId":""#).unwrap().0
 }
 
 async fn play(State(engine): State<Engine>, request: Request) -> Response {
     let document = |document: &Value| respond(200, "application/json", document.to_string());
     let (method, path) = (request.method().clone(), request.uri().path().to_owned());
     let body = to_bytes(request.into_body(), usize::MAX).await.unwrap();
-    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    let body: Value = serde_json::from_str(&text).unwrap_or_default();
     match path.as_str() {
         "/v1/status" => return document(&engine.status),
         "/v1/events" => {
@@ -167,8 +185,12 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
             engine.is_followed.send_replace(true);
             let mut silent = engine.is_silent.subscribe();
             silent.wait_for(|is_silent| !is_silent).await.unwrap();
+            // A command is sent once its events are awaited, so the end of an earlier one is none of them.
             let mut ended = engine.ended.subscribe();
-            let end = async move { ended.wait_for(Option::is_some).await.unwrap().clone().unwrap() };
+            let end = async move {
+                ended.changed().await.unwrap();
+                ended.borrow().clone().unwrap()
+            };
             let told = stream::iter([status_event("status:0", 0, &engine.status)])
                 .chain(stream::once(end))
                 .chain(stream::pending())
@@ -194,6 +216,9 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
         return document(&answer);
     }
     let command_id = body["commandId"].as_str().unwrap();
+    engine
+        .texts
+        .send_modify(|texts| texts.push(command_in(&text).to_owned()));
     engine.under_way.send_replace(Some(command_id.to_owned()));
     sleep(engine.busy).await;
     if let Some(id) = body["command"]["input"]["handoffId"].as_str() {
@@ -215,7 +240,8 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
         let error = json!({ "code": code, "message": "in /home/somebody" });
         members.insert("error".to_owned(), error);
     }
-    if let Some(end) = &engine.end {
+    let end = engine.end.borrow().clone();
+    if let Some(end) = &end {
         let mut event = completed_event(body["command"]["command"].as_str().unwrap(), command_id, 1);
         let completion = event["completion"].as_object_mut().unwrap();
         completion.remove("output");

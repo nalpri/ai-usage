@@ -12,12 +12,15 @@
 //!   page. It answers 403, and not 400, to an `application/x-sveltekit-formdata` without an origin.
 //! - A `Content-Length` with leading zeros is a length. The other server refuses it with 413. A body without a length is
 //!   refused with 413 too, once it is past the limit.
-//! - JSON of more than 127 levels is no JSON: the code and the status are the same, the message is another.
+//! - JSON of more than 127 levels is no JSON: the code and the status are the same, the message is another. Settings that
+//!   deep are refused so here. The other server hands them to its engine, which refuses them.
 //! - A body of the largest size, 12 MiB, can take 1.8 GB of memory while it is read, when it is made of numbers out of the
 //!   range of a double. The other server takes 0.3 GB. No page of another site gets that far.
 //! - A client that closes its half of the connection after a request gets no answer: this is how a page that leaves looks,
 //!   and its read of the store is given up.
 //! - A read of the store fails after 45 seconds.
+//! - A command that names a checkout, a Session or a candidate with U+FFFD is refused, and so are settings with it anywhere.
+//!   It may stand for half of a surrogate pair, which the other server hands to its engine as it is.
 //! - The issues of a refused request stand in the order of its members. The other server puts names that are numbers first.
 //! - A date in an answer of the public page is one of ISO 8601 or of RFC 2822. The other server also reads the older form
 //!   of HTTP, `Wednesday, 15-Jul-26 13:00:00 GMT`, and refuses the names of zones that RFC 2822 does not know, which count
