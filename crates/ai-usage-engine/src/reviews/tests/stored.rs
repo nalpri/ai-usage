@@ -281,7 +281,7 @@ async fn the_end_of_a_client_is_written_after_its_start() {
     let reviews = fixture.engine();
     let chosen = Chosen {
         checkout: "unused".to_owned(),
-        declaration: reviews.rules(MACHINE).await.unwrap().declarations[0].clone(),
+        declaration: reviews.rules().await.unwrap().declarations[0].clone(),
         model: None,
     };
     let spec = Spec {
@@ -293,7 +293,7 @@ async fn the_end_of_a_client_is_written_after_its_start() {
         revision: None,
         limits: Limits::default(),
     };
-    let stopping = CancellationToken::new();
+    let stopping = reviews.runs.token();
     let launch = reviews.start_client(OLD, &chosen, &spec, &stopping).await.unwrap();
     let pid = launch.pid;
     let (identified, is_identified) = oneshot::channel();
@@ -433,48 +433,52 @@ async fn a_host_that_does_not_show_its_processes_frees_nothing() {
 #[tokio::test]
 async fn a_release_tells_what_the_store_holds_and_not_what_it_wanted_to_write() {
     let before = "2026-10-22T09:59:00.000Z";
-    let elsewhere = |evidence: &str| {
-        let evidence = if evidence.is_empty() {
-            "NULL".to_owned()
-        } else {
-            format!("'{evidence}'")
-        };
-        format!("UPDATE review_attempts SET released_at = '{before}', release_evidence = {evidence}")
-    };
-    let expected = [
+    let not_held = release_of(OLD, "not-held", None, &[], None);
+    let declared = Some("operator-declared-ended");
+    for (elsewhere, expected, kept) in [
         // It was known that no process is left. The declaration is not kept, and it is not told either.
-        (
-            elsewhere("process-absent"),
-            release_of(OLD, "not-held", None, &[], None),
-        ),
+        ("'process-absent'", not_held.clone(), Some("process-absent")),
         // Half of a release holds no place. The declaration completes it, with the time that it has.
         (
-            elsewhere(""),
-            release_of(OLD, "released", Some("operator-declared-ended"), &[], Some(before)),
+            "NULL",
+            release_of(OLD, "released", declared, &[], Some(before)),
+            declared,
         ),
-    ];
-    for (statement, expected) in expected {
-        let fixture = Fixture::new().await;
-        fixture.left_running(left(ExecutorHarness::ClaudeCode, None), "").await;
-        let engine = fixture.engine();
-        engine.recover().await.unwrap();
-        let held = fixture
-            .holds_the_store(move |writer| {
-                let changed = writer.transaction("fixture", |store| Ok(store.execute(&statement, [])?));
-                assert_eq!(changed.unwrap(), 1);
-            })
-            .await;
-        let releasing = tokio::spawn({
-            let engine = Arc::clone(&engine);
-            async move { release(&engine, OLD).await }
-        });
-        // It has looked by then, as a rule. A slow machine looks later, and then there is nothing to release.
-        tokio::time::sleep(SHORT).await;
-        held.ends().await;
-        let told = releasing.await.unwrap();
-        assert!(
-            told == expected || told == release_of(OLD, "not-held", None, &[], None),
-            "{told}"
-        );
+    ] {
+        let began = Moment::now();
+        let mut wait = SHORT;
+        loop {
+            let fixture = Fixture::new().await;
+            fixture.left_running(left(ExecutorHarness::ClaudeCode, None), "").await;
+            let engine = fixture.engine();
+            engine.recover().await.unwrap();
+            let statement = format!(
+                "UPDATE review_attempts SET released_at = '{before}', release_evidence = {elsewhere}, updated_at = '{before}'"
+            );
+            let held = fixture
+                .holds_the_store(move |writer| {
+                    let changed = writer.transaction("fixture", |store| Ok(store.execute(&statement, [])?));
+                    assert_eq!(changed.unwrap(), 1);
+                })
+                .await;
+            let releasing = tokio::spawn({
+                let engine = Arc::clone(&engine);
+                async move { release(&engine, OLD).await }
+            });
+            tokio::time::sleep(wait).await;
+            held.ends().await;
+            let told = releasing.await.unwrap();
+            let [updated] = fixture.columns(OLD, ["updated_at"]);
+            if updated.as_deref() == Some(NOW) {
+                // It wrote after the other one, so it had looked before.
+                assert_eq!(told, expected);
+                assert_eq!(fixture.held(), is("lost", Some(before), kept));
+                break;
+            }
+            // A slow machine looked too late, and then there is nothing to release. It gets more time.
+            assert_eq!(told, not_held);
+            assert!(began.elapsed() < PATIENCE, "the look at the review takes too long");
+            wait *= 2;
+        }
     }
 }

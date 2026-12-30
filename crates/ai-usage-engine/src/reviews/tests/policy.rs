@@ -851,3 +851,52 @@ async fn settings_that_cannot_be_read_start_nothing() {
     );
     assert_eq!(fixture.rows(), Vec::<Value>::new());
 }
+
+/// What names no machine in the settings is about the one that the file beside them names by now, and about none without
+/// that file. The engine goes on as the machine that it began as.
+#[tokio::test]
+async fn the_settings_follow_the_identity_of_the_machine_and_the_engine_keeps_its_own() {
+    let fixture = Fixture::new().await;
+    fixture.does(&format!("{INIT}{RESULT}"));
+    let reviews = fixture.engine();
+    let identity = fixture.home.join(".config/ai-usage/machine.json");
+    let own = fs::read(&identity).unwrap();
+    let undeclared =
+        format!("no routing.executors[] declaration exists for machine {MACHINE}; add one before launching");
+    let is_undeclared = async || {
+        let told = refused(&fixture, &reviews, &route(CLAUDE)).await;
+        assert_eq!(told, (AttemptRefusal::NoDeclaration, undeclared.clone()));
+    };
+    fs::write(&identity, r#"{"id":"another-machine","label":"Another Machine"}"#).unwrap();
+    is_undeclared().await;
+    fs::remove_file(&identity).unwrap();
+    is_undeclared().await;
+
+    // Here only the account names its machine, and no delegation could use it.
+    fixture.change_settings(|settings| settings["routing"]["executors"][0]["machineId"] = json!(MACHINE));
+    let told = refused(&fixture, &reviews, &route(CLAUDE)).await;
+    let expected = format!(
+        "The delegation policy does not admit route {} for {}: Declare the context (professional or personal) of this route \
+         in Delegation › Routes",
+        route(CLAUDE),
+        fixture.checkout.display()
+    );
+    assert_eq!(told, (AttemptRefusal::PolicyRefused, expected));
+    fixture.change_settings(|settings| settings["delegation"]["routes"][0]["machineId"] = json!(MACHINE));
+    let id = begun(&reviews, CLAUDE).await;
+    ended(&fixture, &reviews, &id).await;
+
+    let kept = fixture.rows();
+    for unreadable in ["{", r#"{"label":"Without a name"}"#] {
+        fs::write(&identity, unreadable).unwrap();
+        let failed = reviews.start(&route(CLAUDE), &session()).await;
+        assert!(
+            matches!(failed, Err(CommandFailure::ConfigurationRefused(_))),
+            "{failed:?}"
+        );
+    }
+    assert_eq!(fixture.rows(), kept);
+    fs::write(&identity, own).unwrap();
+    let id = begun(&reviews, CLAUDE).await;
+    ended(&fixture, &reviews, &id).await;
+}

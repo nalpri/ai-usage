@@ -84,6 +84,34 @@ pub async fn observe(
     Ok(observations)
 }
 
+/// Who is signed in to Claude Code, and how that is known.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaudeAccount {
+    pub evidence: String,
+    /// `None` when nobody is, when the client names no account, and when it did not say.
+    pub fingerprint: Option<String>,
+}
+
+/// Asks Claude Code who is signed in to it now, as a review would start it, and asks nothing else of any client. What was
+/// observed is as old as the last look at the clients, so a review that one account is meant for asks once more.
+pub async fn claude_account(environment: &Environment) -> ClaudeAccount {
+    let never = CancellationToken::new();
+    let answer = match Client::of(ExecutorHarness::ClaudeCode, environment, &never) {
+        Ok(client) => client.claude_sign_in().await.map_err(|error| error.to_string()),
+        Err(refused) => Err(refused),
+    };
+    match answer {
+        Ok(SignIn { account, evidence, .. }) => ClaudeAccount {
+            evidence,
+            fingerprint: account.map(|identity| account_scope(&identity)),
+        },
+        Err(evidence) => ClaudeAccount {
+            evidence,
+            fingerprint: None,
+        },
+    }
+}
+
 /// How a client is found, and where it signs in from.
 struct Installation {
     /// Its name on the `PATH`, unless the variable names another one.
@@ -152,37 +180,20 @@ async fn look_at(
     environment: &Environment,
     cancellation: &CancellationToken,
 ) -> Result<Seen, ExecutorError> {
-    let installation = Installation::of(harness);
-    let program = environment.get(installation.executable_variable);
-    let program = program.unwrap_or(OsStr::new(installation.program));
-    let name = program.to_string_lossy();
+    let client = match Client::of(harness, environment, cancellation) {
+        Ok(client) => client,
+        Err(refused) => return Ok(unavailable(refused)),
+    };
+    let name = client.program.to_string_lossy();
     let path = if name.starts_with('/') {
         Some(name.clone().into_owned())
-    } else if name.contains('/') {
-        let variable = installation.executable_variable;
-        return Ok(unavailable(format!(
-            "{variable} must be an absolute path or a bare command name; got \"{name}\""
-        )));
     } else {
-        let found = environment.find(program);
+        let found = environment.find(client.program);
         found.map(|path| path.to_string_lossy().into_owned())
     };
     if path.is_none() {
         return Ok(unavailable(format!("{name} binary not found on PATH")));
     }
-    let mut bounded = environment.bounded();
-    if let Some(home) = environment
-        .get(installation.home_variable)
-        .filter(|home| !home.is_empty())
-    {
-        bounded = bounded.with(installation.home_variable, home);
-    }
-    let client = Client {
-        program,
-        environment,
-        bounded,
-        cancellation,
-    };
     let version = match client.version().await? {
         Ok(version) => Ok(version),
         Err(Unanswered::Unavailable) => {
@@ -251,7 +262,38 @@ struct Client<'observation> {
     cancellation: &'observation CancellationToken,
 }
 
-impl Client<'_> {
+impl<'observation> Client<'observation> {
+    /// An error says why this name of a program is not used. Whether there is one is only known when it is asked.
+    fn of(
+        harness: ExecutorHarness,
+        environment: &'observation Environment,
+        cancellation: &'observation CancellationToken,
+    ) -> Result<Self, String> {
+        let installation = Installation::of(harness);
+        let program = environment.get(installation.executable_variable);
+        let program = program.unwrap_or(OsStr::new(installation.program));
+        let name = program.to_string_lossy();
+        if name.contains('/') && !name.starts_with('/') {
+            let variable = installation.executable_variable;
+            return Err(format!(
+                "{variable} must be an absolute path or a bare command name; got \"{name}\""
+            ));
+        }
+        let mut bounded = environment.bounded();
+        if let Some(home) = environment
+            .get(installation.home_variable)
+            .filter(|home| !home.is_empty())
+        {
+            bounded = bounded.with(installation.home_variable, home);
+        }
+        Ok(Self {
+            program,
+            environment,
+            bounded,
+            cancellation,
+        })
+    }
+
     /// Runs one command of the client. It is looked for each time, for it can be replaced or removed at any moment.
     async fn ask(&self, arguments: &[&str]) -> Result<Result<Completed<()>, Unanswered>, ExecutorError> {
         let Some(program) = self.environment.find(self.program) else {

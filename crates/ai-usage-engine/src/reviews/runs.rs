@@ -7,15 +7,20 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Default)]
-pub(super) struct Runs(Arc<watch::Sender<State>>);
+pub(super) struct Runs {
+    /// Cancelled once the engine ends, and with it what stops each review.
+    ending: CancellationToken,
+    state: Arc<watch::Sender<State>>,
+}
 
 #[derive(Default)]
 struct State {
-    is_stopping: bool,
     /// By the id of their attempts.
     runs: HashMap<String, Run>,
     /// Those that may still start a client.
     starts: usize,
+    /// How many clients had their end written after the engine was told to end.
+    stopped: usize,
 }
 
 struct Run {
@@ -23,7 +28,7 @@ struct Run {
     stopping: CancellationToken,
 }
 
-/// A start that the end of the engine waits for, and that stops what it starts.
+/// A start that the end of the engine waits for.
 pub(super) struct Start(Runs);
 
 /// A client that may still run. The end of the engine waits for it until this is dropped.
@@ -35,15 +40,22 @@ pub(super) struct Followed {
 impl Runs {
     /// `None` once the engine ends.
     pub(super) fn hold_start(&self) -> Option<Start> {
-        let is_held = self.0.send_if_modified(|state| {
-            state.starts += usize::from(!state.is_stopping);
-            !state.is_stopping
+        let is_held = self.state.send_if_modified(|state| {
+            let is_held = !self.is_stopping();
+            state.starts += usize::from(is_held);
+            is_held
         });
         is_held.then(|| Start(self.clone()))
     }
 
+    /// Stops one review, from the moment that its client is asked anything. The end of the engine does it too.
+    pub(super) fn token(&self) -> CancellationToken {
+        self.ending.child_token()
+    }
+
+    /// `stopping` is the token that the client was started with.
     pub(super) fn follow(&self, attempt_id: &str, pid: u32, stopping: CancellationToken) -> Followed {
-        self.0
+        self.state
             .send_modify(|state| drop(state.runs.insert(attempt_id.to_owned(), Run { pid, stopping })));
         Followed {
             attempt_id: attempt_id.to_owned(),
@@ -52,38 +64,28 @@ impl Runs {
     }
 
     pub(super) fn is_stopping(&self) -> bool {
-        self.0.borrow().is_stopping
+        self.ending.is_cancelled()
     }
 
     pub(super) fn pid_of(&self, attempt_id: &str) -> Option<u32> {
-        self.0.borrow().runs.get(attempt_id).map(|run| run.pid)
+        self.state.borrow().runs.get(attempt_id).map(|run| run.pid)
     }
 
     pub(super) fn stop(&self, attempt_id: &str) {
-        if let Some(run) = self.0.borrow().runs.get(attempt_id) {
+        if let Some(run) = self.state.borrow().runs.get(attempt_id) {
             run.stopping.cancel();
         }
     }
 
-    /// Lets nothing start any more, stops every client and waits until the end of each one is written. Says how many there
-    /// were. A start that is under way goes on until its client runs, or has failed.
+    /// Lets nothing start any more, stops every client, and waits until the end of each one is written. Says how many there
+    /// were. A client that is still asked what it can do is stopped as well: it gets nothing to do once this has begun.
     pub(super) async fn stop_all(&self) -> usize {
-        self.0.send_modify(|state| state.is_stopping = true);
-        self.until(|state| state.starts == 0).await;
-        let stopped = {
-            let state = self.0.borrow();
-            for run in state.runs.values() {
-                run.stopping.cancel();
-            }
-            state.runs.len()
-        };
-        self.until(|state| state.runs.is_empty()).await;
-        stopped
-    }
-
-    async fn until(&self, is_so: impl FnMut(&State) -> bool) {
+        // Nobody starts or ends in between.
+        self.state.send_modify(|_| self.ending.cancel());
+        let mut state = self.state.subscribe();
+        let over = state.wait_for(|state| state.starts == 0 && state.runs.is_empty());
         // It cannot fail: whoever changes the state is here.
-        drop(self.0.subscribe().wait_for(is_so).await);
+        over.await.map_or(0, |state| state.stopped)
     }
 }
 
@@ -95,15 +97,16 @@ impl Followed {
 
 impl Drop for Start {
     fn drop(&mut self) {
-        self.0.0.send_modify(|state| state.starts -= 1);
+        self.0.state.send_modify(|state| state.starts -= 1);
     }
 }
 
 impl Drop for Followed {
     fn drop(&mut self) {
-        self.runs
-            .0
-            .send_modify(|state| drop(state.runs.remove(&self.attempt_id)));
+        self.runs.state.send_modify(|state| {
+            state.stopped += usize::from(self.runs.is_stopping());
+            state.runs.remove(&self.attempt_id);
+        });
     }
 }
 
@@ -114,32 +117,37 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn the_end_waits_for_the_starts_then_stops_what_they_started_and_waits_for_its_end() {
+    async fn the_end_stops_what_runs_and_what_starts_at_once_and_waits_for_the_end_of_both() {
         let runs = Runs::default();
+        // It has its end already, and is none of those that are stopped.
+        drop(runs.follow("before", 5, runs.token()));
+        let (running, starting) = (runs.token(), runs.token());
+        let followed = runs.follow("running", 6, running.clone());
         let start = runs.hold_start().unwrap();
+        assert!(!runs.is_stopping() && !running.is_cancelled() && !starting.is_cancelled());
+
         let mut stopping = Box::pin(runs.stop_all());
         assert!(poll!(&mut stopping).is_pending());
         assert!(runs.is_stopping() && runs.hold_start().is_none());
-
-        // It had begun, so it may still start its client.
-        let stop = CancellationToken::new();
-        let followed = runs.follow("attempt", 7, stop.clone());
-        assert_eq!((runs.pid_of("attempt"), runs.pid_of("other")), (Some(7), None));
+        assert!(running.is_cancelled() && starting.is_cancelled() && runs.token().is_cancelled());
+        // One is over before the other is, and counts all the same.
+        drop(followed);
         assert!(poll!(&mut stopping).is_pending());
-        assert!(!stop.is_cancelled());
+
+        // This one had its client a moment earlier.
+        let followed = runs.follow("starting", 7, starting);
+        assert_eq!((runs.pid_of("starting"), runs.pid_of("running")), (Some(7), None));
         drop(start);
         assert!(poll!(&mut stopping).is_pending());
-        assert!(stop.is_cancelled());
-
         drop(followed);
-        assert_eq!(stopping.await, 1);
-        assert_eq!(runs.pid_of("attempt"), None);
+        assert_eq!(stopping.await, 2);
+        assert_eq!(runs.pid_of("starting"), None);
     }
 
     #[test]
     fn only_the_review_that_is_named_is_stopped() {
         let runs = Runs::default();
-        let (one, other) = (CancellationToken::new(), CancellationToken::new());
+        let (one, other) = (runs.token(), runs.token());
         let _followed = [
             runs.follow("one", 1, one.clone()),
             runs.follow("other", 2, other.clone()),

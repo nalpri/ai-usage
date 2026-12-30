@@ -31,7 +31,7 @@ use ai_usage_domain::review::{AttemptResultKind, AttemptState};
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_platform::time_zone;
-use ai_usage_sources::executors::observe;
+use ai_usage_sources::executors::{ClaudeAccount, claude_account};
 use ai_usage_sources::reviews::{
     self as clients, Event, Events, Harness, Kind, Launch, Limits, ProcessScan, ResultKind, Spec, find_processes,
 };
@@ -66,8 +66,6 @@ const LIVE: [AttemptState; 3] = [AttemptState::Requested, AttemptState::Starting
 const WITHOUT_PROCESS: &str =
     "engine stopped before this attempt had a tracked process; verify in the harness (the target stays reserved)";
 const STOPPED_HERE: &str = "stopped at engine shutdown: the engine terminated its process and saw it exit";
-/// No name of a program and no place for one, so that nobody is asked who is signed in to Codex.
-const NO_PROGRAM: &str = "no/program";
 
 type Answer = Result<Output, CommandFailure>;
 
@@ -267,7 +265,7 @@ impl Reviews {
             return Err(CommandFailure::NotAnswered);
         }
         let at = self.now();
-        let rules = self.rules(&machine_id).await?;
+        let rules = self.rules().await?;
         let (here, wanted) = (machine_id.clone(), session.clone());
         let facts = self.look(move |store| Facts::read(store, &here, &wanted)).await?;
         let checkout = NamedCheckout::of(&facts.session);
@@ -338,7 +336,7 @@ impl Reviews {
         let admission = self
             .admit(&asked.machine_id, &asked.candidate_id, &chosen.checkout)
             .await?;
-        self.confirm_account(&asked.machine_id, &chosen.declaration).await?;
+        self.confirm_account(&chosen.declaration).await?;
 
         let Admission {
             checkout,
@@ -429,23 +427,13 @@ impl Reviews {
 
     /// Asks Claude Code who is signed in, right before a review that one account is meant for. What was observed is as old
     /// as the last look at the clients, and nobody else may pay for the review. Codex says it in the process that reviews.
-    async fn confirm_account(&self, machine_id: &str, declaration: &Declaration) -> Result<(), NotStarted> {
+    async fn confirm_account(&self, declaration: &Declaration) -> Result<(), NotStarted> {
         let pin = declaration.account_fingerprint.as_deref();
         let Some(pin) = pin.filter(|_| declaration.harness == ExecutorHarness::ClaudeCode) else {
             return Ok(());
         };
-        let environment = self.environment.clone().with("AI_USAGE_CODEX_EXECUTABLE", NO_PROGRAM);
-        let seen = observe(&environment, machine_id, &self.clock, &CancellationToken::new()).await;
-        let (account, evidence) = match seen {
-            Ok(seen) => {
-                let claude = seen
-                    .into_iter()
-                    .find(|seen| seen.harness == ExecutorHarness::ClaudeCode);
-                claude.map_or_else(Default::default, |seen| (seen.account_fingerprint, seen.auth_evidence))
-            }
-            Err(error) => (None, error.to_string()),
-        };
-        let message = match account {
+        let ClaudeAccount { evidence, fingerprint } = claude_account(&self.environment).await;
+        let message = match fingerprint {
             Some(account) if account == pin => return Ok(()),
             Some(account) => format!(
                 "Claude Code is now signed in to another account (fingerprint {account}) than the pin {pin}: sign back in \
@@ -460,20 +448,19 @@ impl Reviews {
 
     /// Starts the client of an attempt that has its place, and follows it from the moment that it is there.
     async fn launch(self: &Arc<Self>, id: &str, chosen: &Chosen, spec: &Spec) -> Answer {
-        let stopping = CancellationToken::new();
+        let stopping = self.runs.token();
         let launch = match self.start_client(id, chosen, spec, &stopping).await {
             Ok(launch) => launch,
             Err(reason) => {
                 let kind = reason.split(':').next().unwrap_or_default().to_owned();
-                let outcome = Outcome {
-                    ended_at: Field::Set(Some(self.now().to_string())),
-                    failure_reason: Field::Set(Some(reason)),
-                    result_kind: Field::Set(Some(AttemptResultKind::Error)),
-                    ..Outcome::default()
-                };
-                let failed = Patch {
+                let failed = |at: &str| Patch {
                     state: Field::Set(AttemptState::Failed),
-                    outcome,
+                    outcome: Outcome {
+                        ended_at: Field::Set(Some(at.to_owned())),
+                        failure_reason: Field::Set(Some(reason)),
+                        result_kind: Field::Set(Some(AttemptResultKind::Error)),
+                        ..Outcome::default()
+                    },
                     ..Patch::default()
                 };
                 self.change(id, failed).await?;
@@ -702,12 +689,11 @@ impl Reviews {
                 AttemptStop::NotOwned
             });
         }
-        let outcome = Outcome {
-            stop_requested_at: Field::Set(Some(self.now().to_string())),
-            ..Outcome::default()
-        };
-        let asked = Patch {
-            outcome,
+        let asked = |at: &str| Patch {
+            outcome: Outcome {
+                stop_requested_at: Field::Set(Some(at.to_owned())),
+                ..Outcome::default()
+            },
             ..Patch::default()
         };
         if !self.change(id, asked).await? {
@@ -834,12 +820,15 @@ impl Reviews {
     }
 
     fn now(&self) -> Instant {
-        Instant::from(self.clock.now())
+        let now = self.clock.now();
+        #[cfg(test)]
+        let now = now + tests::gone_by();
+        Instant::from(now)
     }
 
-    async fn rules(&self, machine_id: &str) -> Result<Rules, CommandFailure> {
-        let (files, machine_id) = (self.files.clone(), machine_id.to_owned());
-        let reading = tokio::task::spawn_blocking(move || Rules::read(&files, &machine_id));
+    async fn rules(&self) -> Result<Rules, CommandFailure> {
+        let files = self.files.clone();
+        let reading = tokio::task::spawn_blocking(move || Rules::read(&files));
         let rules = reading.await.map_err(|_| CommandFailure::Panicked)?;
         rules.map_err(|error| CommandFailure::ConfigurationRefused(events::of_configuration(&error)))
     }
@@ -874,13 +863,14 @@ impl Reviews {
         attempt.map(|attempt| attempt.state).ok_or(CommandFailure::NotAnswered)
     }
 
-    /// Changes a review that is not over. `false` when it is.
-    async fn change(&self, id: &str, patch: Patch) -> Result<bool, WriteError> {
-        let id = id.to_owned();
+    /// Changes a review that is not over. `false` when it is. The patch gets the time of the change, which is read once: no
+    /// date in it is another one.
+    async fn change(&self, id: &str, patch: impl FnOnce(&str) -> Patch) -> Result<bool, WriteError> {
+        let (id, at) = (id.to_owned(), self.now().to_string());
         let transition = Transition {
-            at: self.now().to_string(),
+            patch: patch(&at),
+            at,
             from_states: None,
-            patch,
         };
         self.store.write(move |writer| change(writer, &id, &transition)).await
     }
@@ -999,7 +989,7 @@ impl Events for Telling {
         };
         let (reviews, id) = (Arc::clone(&self.reviews), self.attempt_id.clone());
         // Whoever waits for it may be done with the client, and the store leaves out what nobody waits for.
-        let writing = tokio::spawn(async move { reviews.change(&id, patch).await });
+        let writing = tokio::spawn(async move { reviews.change(&id, |_| patch).await });
         matches!(writing.await, Ok(Ok(_)))
     }
 }

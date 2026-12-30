@@ -7,13 +7,14 @@ mod policy;
 mod reviewed;
 mod stored;
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant as Moment};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rustix::process::{Pid, test_kill_process};
 use tempfile::TempDir;
 
@@ -31,6 +32,18 @@ const CLIENTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ai-usage-sources/
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Long enough for what most machines do at once. No test fails where that takes longer.
 const SHORT: Duration = Duration::from_millis(250);
+
+thread_local! {
+    /// How many milliseconds have gone by, in a test where time goes on.
+    static GONE_BY: Cell<Option<i64>> = const { Cell::new(None) };
+}
+
+/// How far the time of a test is ahead of its clock: not at all, or one millisecond more with each look at it.
+pub(super) fn gone_by() -> SignedDuration {
+    let gone_by = GONE_BY.get().map(|gone_by| gone_by + 1);
+    GONE_BY.set(gone_by);
+    SignedDuration::from_millis(gone_by.unwrap_or_default())
+}
 
 /// A machine with one session, whose Claude Code does what the test wrote.
 struct Fixture {
@@ -63,6 +76,8 @@ impl Fixture {
 
     /// One where no source has found out anything of the clients.
     async fn unseen(harness: ExecutorHarness) -> Self {
+        // One thread may run every test.
+        GONE_BY.set(None);
         let place = TempDir::new().unwrap();
         let root = place.path().canonicalize().unwrap();
         let home = root.join("home");
@@ -333,6 +348,13 @@ async fn begun(reviews: &Arc<Reviews>, harness: ExecutorHarness) -> String {
     attempt.attempt_id
 }
 
+/// How often Codex was given something to do, which is what costs something.
+fn turns(fixture: &Fixture) -> usize {
+    let asked = fixture.noted("trace");
+    let turns = asked.iter().filter(|line| line.contains(r#""method":"turn/start""#));
+    turns.count()
+}
+
 /// Why there is no review. That is kept with the session, and nothing was started.
 async fn refused(fixture: &Fixture, reviews: &Arc<Reviews>, candidate: &str) -> (AttemptRefusal, String) {
     let before = fixture.reviewers();
@@ -535,6 +557,48 @@ async fn a_client_that_cannot_be_started_has_failed() {
     assert!(reason.starts_with("executor-unavailable"), "{reason}");
 }
 
+/// A row says when it was changed last. Were that after the end of its review, something would have happened since.
+#[tokio::test]
+async fn every_date_of_a_change_is_the_time_of_the_change() {
+    for harness in ExecutorHarness::ALL {
+        let fixture = Fixture::of(harness).await;
+        let dates = [
+            "started_at",
+            "stop_requested_at",
+            "stop_confirmed_at",
+            "ended_at",
+            "released_at",
+        ];
+        let is_another = dates.map(|date| format!("NEW.{date} IS NOT OLD.{date} AND NEW.{date} <> NEW.updated_at"));
+        fixture.change_rows(&format!(
+            "CREATE TRIGGER once BEFORE UPDATE ON review_attempts WHEN {}
+             BEGIN SELECT RAISE(ABORT, 'a change has two dates'); END",
+            is_another.join(" OR ")
+        ));
+        GONE_BY.set(Some(0));
+
+        let mut reviews = fixture.unshared();
+        for program in ["AI_USAGE_CLAUDE_EXECUTABLE", "AI_USAGE_CODEX_EXECUTABLE"] {
+            let missing = fixture.home.join("no-such-program");
+            reviews.environment = reviews.environment.with(program, missing);
+        }
+        let (attempt, refusal) = ask(&Arc::new(reviews), &route(harness)).await;
+        assert_eq!((attempt.state, refusal), (AttemptState::Failed, None));
+        let row = fixture.row(&attempt.attempt_id);
+        assert!(row["endedAt"].as_str() > row["requestedAt"].as_str(), "{row}");
+
+        fixture.does(&format!("{INIT}stay"));
+        fs::write(fixture.home.join("mode"), "wait").unwrap();
+        let reviews = fixture.engine();
+        let id = begun(&reviews, harness).await;
+        fixture.is(&id, "running").await;
+        assert_eq!(stop(&reviews, &id).await, AttemptStop::Requested);
+        let row = ended(&fixture, &reviews, &id).await;
+        let dates = ["requestedAt", "startedAt", "stopRequestedAt", "endedAt"].map(|name| row[name].as_str());
+        assert!(dates.is_sorted_by(|one, next| one.is_some() && one < next), "{row}");
+    }
+}
+
 /// It can be faster than the store. What it said is kept, and the answer says it.
 #[tokio::test]
 async fn a_client_that_runs_or_ends_before_it_is_written_down_is_never_set_back() {
@@ -638,27 +702,38 @@ async fn nothing_is_started_with_another_account_than_the_one_that_is_pinned() {
     let reviews = fixture.engine();
     let candidate = route(ExecutorHarness::ClaudeCode);
 
+    // It is started for one question alone.
+    let is_refused = async |reviews: &Arc<Reviews>, expected: String, questions: usize| {
+        let before = fixture.noted("processes").len();
+        let told = refused(&fixture, reviews, &candidate).await;
+        assert_eq!(told, (AttemptRefusal::IdentityChanged, expected));
+        assert_eq!(fixture.noted("processes").len(), before + questions);
+    };
+
     is_signed_in(&account("other").to_string());
-    let (reason, message) = refused(&fixture, &reviews, &candidate).await;
-    assert_eq!(reason, AttemptRefusal::IdentityChanged);
     let expected = format!(
         "Claude Code is now signed in to another account (fingerprint {}) than the pin {pin}: sign back in to that \
          account, or re-declare accountFingerprint and declaredAt",
         digest("other")
     );
-    assert_eq!(message, expected);
+    is_refused(&reviews, expected, 1).await;
+    let unconfirmed = |evidence: &str| {
+        format!(
+            "the signed-in account could not be confirmed against the pin {pin} at start ({evidence}); qualify again"
+        )
+    };
     for (answer, evidence) in [
         (r#"{"loggedIn":false}"#, "claude auth status exit 0 loggedIn=false"),
         ("nothing", "claude auth status exit 0 without a loggedIn field"),
     ] {
         is_signed_in(answer);
-        let (reason, message) = refused(&fixture, &reviews, &candidate).await;
-        assert_eq!(reason, AttemptRefusal::IdentityChanged);
-        let expected = format!(
-            "the signed-in account could not be confirmed against the pin {pin} at start ({evidence}); qualify again"
-        );
-        assert_eq!(message, expected);
+        is_refused(&reviews, unconfirmed(evidence), 1).await;
     }
+    // Where it was looked for is told to nobody.
+    let mut elsewhere = fixture.unshared();
+    let missing = fixture.home.join("no-such-claude");
+    elsewhere.environment = elsewhere.environment.with("AI_USAGE_CLAUDE_EXECUTABLE", missing);
+    is_refused(&Arc::new(elsewhere), unconfirmed("claude auth status unavailable"), 0).await;
 
     is_signed_in(&account("one").to_string());
     let id = begun(&reviews, ExecutorHarness::ClaudeCode).await;
@@ -1046,11 +1121,59 @@ async fn the_end_of_the_engine_waits_for_what_a_client_says_and_not_the_other_wa
         drop(asking.await.unwrap());
         let rows = fixture.rows();
         assert_eq!(rows.len(), 1);
-        assert!(
-            ["failed", "lost"].contains(&rows[0]["state"].as_str().unwrap()),
-            "{}",
-            rows[0]
+        assert_eq!(rows[0]["state"], "failed", "{}", rows[0]);
+        // Codex has its session by then, and nothing to do in it yet.
+        assert_eq!(turns(&fixture), 0);
+    }
+}
+
+/// Nobody would hear of a review that begins once the engine is told to end.
+#[tokio::test]
+async fn a_client_that_is_still_asked_what_it_can_do_gets_nothing_to_do_once_the_engine_ends() {
+    for harness in ExecutorHarness::ALL {
+        let fixture = Fixture::of(harness).await;
+        let slowly = match harness {
+            ExecutorHarness::ClaudeCode => answers_late(&format!("{INIT}{RESULT}")),
+            ExecutorHarness::Codex => {
+                // It answers as in the other tests once it is let.
+                fs::write(fixture.home.join("mode"), "success").unwrap();
+                let codex = fixture.home.with_file_name("bin").join("codex");
+                fs::remove_file(&codex).unwrap();
+                symlink(Path::new(CLIENTS).join("client"), codex).unwrap();
+                let wait = until("answer");
+                format!(
+                    "if [ \"$1\" = app-server ]; then echo > \"$HOME/asked\"\n{wait}fi\nexec '{CLIENTS}/reviewer' \"$@\""
+                )
+            }
+        };
+        fs::write(fixture.home.join("behaviour"), slowly).unwrap();
+        let reviews = fixture.engine();
+        let asking = tokio::spawn({
+            let reviews = Arc::clone(&reviews);
+            async move { ask(&reviews, &route(harness)).await }
+        });
+        fixture.has("asked").await;
+        let ending = tokio::spawn({
+            let reviews = Arc::clone(&reviews);
+            async move { reviews.shut_down().await }
+        });
+        within("the end", async || reviews.runs.is_stopping().then_some(())).await;
+        fixture.lets("answer");
+        let ended = tokio::time::timeout(PATIENCE, ending).await;
+        ended.expect("the engine never ends").unwrap().unwrap();
+
+        let (attempt, refusal) = asking.await.unwrap();
+        assert_eq!((attempt.state, refusal), (AttemptState::Failed, None));
+        let row = fixture.row(&attempt.attempt_id);
+        let reason = "executor-unavailable: launch was cancelled before generation";
+        assert_eq!(
+            json!([row["state"], row["failureReason"], row["endedAt"], row["pid"]]),
+            json!(["failed", reason, NOW, null])
         );
+        assert_eq!((turns(&fixture), fixture.reviewers()), (0, Vec::new()));
+        for pid in fixture.noted("processes") {
+            is_gone(pid.parse().unwrap()).await;
+        }
     }
 }
 
@@ -1123,15 +1246,6 @@ mod codex {
         let fixture = Fixture::of(HARNESS).await;
         fs::write(fixture.home.join("mode"), mode).unwrap();
         fixture
-    }
-
-    /// How often a turn was asked for, which is what costs something.
-    fn turns(fixture: &Fixture) -> usize {
-        let asked = fixture.noted("trace");
-        asked
-            .iter()
-            .filter(|line| line.contains(r#""method":"turn/start""#))
-            .count()
     }
 
     async fn has_its_turn(fixture: &Fixture, id: &str) {

@@ -190,6 +190,23 @@ async fn tell(machine: &Machine, start: &dyn Fn() -> Engine) -> Told {
     std::fs::write(machine.path("home/.config/ai-usage/config.json"), "{").unwrap();
     teller.asks(review()).await;
 
+    // What names no machine in the settings is about the one that the file beside them names by now. The engine keeps its
+    // own.
+    let identity = machine.path("home/.config/ai-usage/machine.json");
+    let own = std::fs::read(&identity).unwrap();
+    changed(&|_| ());
+    std::fs::write(&identity, r#"{"id":"another-machine","label":"Another Machine"}"#).unwrap();
+    teller.asks(review()).await;
+    std::fs::remove_file(&identity).unwrap();
+    teller.asks(review()).await;
+    changed(&|settings| settings["routing"]["executors"][0]["machineId"] = json!(MACHINE));
+    teller.asks(review()).await;
+    for unreadable in ["{", r#"{"label":"Without a name"}"#] {
+        std::fs::write(&identity, unreadable).unwrap();
+        teller.asks(review()).await;
+    }
+    std::fs::write(&identity, own).unwrap();
+
     // Only the account that is pinned may review, and it is asked for right before. It stays pinned from now on.
     let mut pin = sha256_hex(&claude_account_identity(&account("one")).unwrap());
     pin.truncate(16);
@@ -206,6 +223,11 @@ async fn tell(machine: &Machine, start: &dyn Fn() -> Engine) -> Told {
         std::fs::write(machine.path("home/account"), answer).unwrap();
         teller.asks(review()).await;
     }
+    // Nobody says it when the client is gone.
+    let [client, away] = ["programs/claude", "programs/away"].map(|name| machine.path(name));
+    std::fs::rename(&client, &away).unwrap();
+    teller.asks(review()).await;
+    std::fs::rename(&away, &client).unwrap();
     std::fs::write(machine.path("home/account"), account("one").to_string()).unwrap();
     teller.starts(&format!("{INIT}{RESULT}")).await;
     is(machine, "finished").await;

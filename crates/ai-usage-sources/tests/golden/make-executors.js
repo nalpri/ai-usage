@@ -1,8 +1,9 @@
 /**
- * What the TypeScript application observes of clients that behave in every way, for `../executors.rs`. The clients are the
- * stand-in of `../clients`, which does what a case says. `docs/development.md` has the command.
+ * What the TypeScript application observes of clients that behave in every way, for `../executors.rs`, and what it finds
+ * out when it only asks who is signed in to Claude Code. The clients are the stand-in of `../clients`, which does what a
+ * case says. `docs/development.md` has the command.
  *
- * Each case runs in a process of its own, whose variables lead to nothing else: no installed client can be started.
+ * Each case runs in processes of its own, whose variables lead to nothing else: no installed client can be started.
  */
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,13 @@ import path from 'node:path';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 
+if (process.argv[2] === 'account') {
+  const { probeClaudeAccount } = await import(
+    path.join(root, 'packages/local-collectors/src/executor-observations.ts')
+  );
+  console.log(JSON.stringify(await probeClaudeAccount({})));
+  process.exit(0);
+}
 if (process.argv[2] === 'observe') {
   const { observeExecutors } = await import(path.join(root, 'packages/local-collectors/src/executor-observations.ts'));
   try {
@@ -197,6 +205,10 @@ const CASES = [
     variables: { AI_USAGE_CLAUDE_EXECUTABLE: '<root>/home/behaviour', AI_USAGE_CODEX_EXECUTABLE: '<root>/bin/none' },
   },
   {
+    name: 'clients that a variable names and that are gone',
+    variables: { AI_USAGE_CLAUDE_EXECUTABLE: '<root>/bin/gone', AI_USAGE_CODEX_EXECUTABLE: 'gone' },
+  },
+  {
     name: 'clients that a variable leaves without a name',
     variables: { AI_USAGE_CLAUDE_EXECUTABLE: '', AI_USAGE_CODEX_EXECUTABLE: 'é'.repeat(300) },
   },
@@ -232,7 +244,8 @@ const CASES = [
 const files = path.resolve(import.meta.dir, '../clients');
 const tools = `PATH='${process.env.PATH}'\n`;
 
-const observed = async ({ behaviour, clients, files: broken = {}, variables }) => {
+/** What one of the questions above finds out in a place of its own, and what the clients were asked for it. */
+const foundOut = async (question, { behaviour, clients, files: broken = {}, variables }) => {
   const place = await realpath(await mkdtemp(path.join(tmpdir(), 'executors-')));
   try {
     await Promise.all(['bin', 'home'].map((directory) => mkdir(path.join(place, directory))));
@@ -242,14 +255,14 @@ const observed = async ({ behaviour, clients, files: broken = {}, variables }) =
     await writeFile(path.join(place, 'home/behaviour'), behaviour);
     await writeFile(path.join(place, 'home/tools'), tools);
     const placed = Object.entries(variables).map(([name, value]) => [name, value.replaceAll('<root>', place)]);
-    const child = Bun.spawn([process.execPath, '--no-env-file', import.meta.path, 'observe'], {
+    const child = Bun.spawn([process.execPath, '--no-env-file', import.meta.path, question], {
       cwd: place,
       env: { HOME: path.join(place, 'home'), PATH: path.join(place, 'bin'), ...Object.fromEntries(placed) },
       stdout: 'pipe',
     });
-    const observations = JSON.parse((await new Response(child.stdout).text()).replaceAll(place, '<root>'));
+    const found = JSON.parse((await new Response(child.stdout).text()).replaceAll(place, '<root>'));
     const calls = await readFile(path.join(place, 'home/calls'), 'utf8').catch(() => '');
-    return { calls: calls.replaceAll(place, '<root>').split('\n').slice(0, -1), observations };
+    return { calls: calls.replaceAll(place, '<root>').split('\n').slice(0, -1), found };
   } finally {
     // What a client left behind ends with its home.
     await rm(place, { force: true, recursive: true });
@@ -268,6 +281,15 @@ const cases = CASES.map(({ clients = BOTH, does = {}, files: broken, name, varia
   ].join('\n');
   return { behaviour, clients, files: broken, name, variables };
 });
-const results = await Promise.all(cases.map(observed));
-const lines = cases.map((given, index) => JSON.stringify({ ...given, ...results[index] }));
+// One question after the other: a machine that is too busy would make a client miss its time.
+const observed = await Promise.all(cases.map((given) => foundOut('observe', given)));
+const asked = await Promise.all(cases.map((given) => foundOut('account', given)));
+const lines = cases.map((given, index) =>
+  JSON.stringify({
+    ...given,
+    calls: observed[index].calls,
+    observations: observed[index].found,
+    account: { ...asked[index].found, calls: asked[index].calls },
+  }),
+);
 await Bun.write(path.join(import.meta.dir, 'executors.json'), `[\n${lines.join(',\n')}\n]\n`);

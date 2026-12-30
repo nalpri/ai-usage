@@ -104,11 +104,14 @@ pub(super) struct Rules {
 }
 
 impl Rules {
-    pub(super) fn read(files: &ConfigFiles, machine_id: &str) -> Result<Self, ConfigError> {
+    /// What does not name its machine is about the one that the files name by now, and about none when they name none. The
+    /// engine goes on as the machine that it began as, so nothing of another one lets it review.
+    pub(super) fn read(files: &ConfigFiles) -> Result<Self, ConfigError> {
         let home = files.read_home()?;
+        let machine = files.read_machine()?;
         let zone = time_zone::of_host();
         let here = Here {
-            machine: Some(machine_id),
+            machine: machine.as_ref().map(|machine| &*machine.id),
             zone: &zone,
         };
         let catalog_revision = catalog_revision(home.delegation.as_ref());
@@ -228,7 +231,7 @@ impl Reviews {
         let asked = asked.map_err(|_| CommandFailure::NotAnswered)?;
         self.settle_delegations(machine_id).await?;
         let now = self.now();
-        let rules = self.rules(machine_id).await?;
+        let rules = self.rules().await?;
         let here = machine_id.to_owned();
         let observed = self.look(move |store| Observed::read(store, &here)).await?;
 
