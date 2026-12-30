@@ -4,7 +4,9 @@
 //! Nothing that is told of a failure names a path, or repeats what the system says of it.
 
 mod codex;
+mod document;
 mod file;
+mod json;
 mod jsonc;
 mod open_code;
 
@@ -53,6 +55,13 @@ pub(crate) fn register(client: &[OsString], paths: &RuntimePaths, program: &str)
         [client] if client == "codex" => {
             let home = variable("CODEX_HOME").unwrap_or_else(|| paths.home.join(".codex"));
             codex::register(&absolute(&home)?, &paths.state, program)
+        }
+        [client, file] if client == "json" => {
+            // Only OpenCode reports the reason and a snippet to merge by hand.
+            json::register(absolute(Path::new(file))?, &paths.state, program).map_err(|failure| match failure {
+                Failure::Refused { .. } => Failure::Other,
+                Failure::Other | Failure::Stopped { .. } | Failure::TemporaryFileLeft => failure,
+            })
         }
         [client] if client == "opencode" => {
             let directory = filled("OPENCODE_CONFIG_DIR").unwrap_or_else(|| {

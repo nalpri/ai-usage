@@ -1,17 +1,15 @@
 //! The configuration of OpenCode. It reads two files of a directory as if they were one, so both are looked at. The one
 //! that is written again has to be plain JSON: nothing the person wrote may be lost.
 
-use std::fs::{OpenOptions, Permissions};
-use std::hash::{BuildHasher as _, RandomState};
-use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use ai_usage_domain::json_output::pretty;
 use serde_json::{Map, Value, json};
 
-use super::file::{Directory, LARGEST, Seen, look, read, require_same, require_writable};
-use super::{Failure, OF_A_DIRECTORY, OF_A_READ, OF_A_WRITE, Reason, Registered, SERVER, alone, jsonc};
+use super::document::{Document, Syntax};
+use super::file::{Directory, Seen, look, require_writable};
+use super::{Failure, OF_A_DIRECTORY, OF_A_WRITE, Reason, Registered, SERVER, alone};
 use crate::message::object;
 
 const FILES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
@@ -43,10 +41,11 @@ fn register_in(directory: &Directory, target: &Target, program: &str) -> Result<
         Target::File(file) => *file == second,
     };
     let (written, beside) = if is_second { (second, first) } else { (first, second) };
-    let mut written = Document::read(written, program)?;
-    let beside = Document::read(beside, program)?;
+    let mut written = Document::read(written, Syntax::Jsonc)?;
+    let first_entry = entry_in(&written, program)?;
+    let beside = Document::read(beside, Syntax::Jsonc)?;
 
-    let entries = [written.entry, beside.entry];
+    let entries = [first_entry, entry_in(&beside, program)?];
     if entries.contains(&Entry::Another) {
         return Ok(Registered::NameTaken);
     }
@@ -80,48 +79,16 @@ enum Entry {
     Another,
 }
 
-struct Document {
-    path: PathBuf,
-    seen: Seen,
-    content: Map<String, Value>,
-    entry: Entry,
-    /// Without comments or trailing commas.
-    is_plain: bool,
-}
-
-impl Document {
-    fn read(path: PathBuf, program: &str) -> Result<Self, Failure> {
-        let seen = look(&path).map_err(|error| Failure::of_system(&error, OF_A_DIRECTORY))?;
-        let (content, is_plain) = match seen {
-            Seen::Nothing => (json!({}), true),
-            Seen::SomethingElse => return Err(Reason::TargetNotRegularFile.into()),
-            Seen::File(file) if file.size > LARGEST => return Err(Reason::TargetTooLarge.into()),
-            Seen::File(file) => {
-                let text = read(&path, file).map_err(|error| Failure::of_system(&error, OF_A_READ))?;
-                match serde_json::from_slice(&text) {
-                    Ok(content) => (content, true),
-                    Err(_) => (jsonc::read(&text).ok_or(Reason::MalformedDocument)?, false),
-                }
-            }
-        };
-        let content = object(&content).ok_or(Reason::MalformedDocument)?;
-        let mcp = part(content, "mcp")?;
-        let servers = mcp.map(|mcp| part(mcp, "servers")).transpose()?.flatten();
-        // Older versions of OpenCode had the servers in `mcp` itself, and it still reads them there.
-        let older = mcp.and_then(|mcp| mcp.get(SERVER));
-        let entry = match (older, servers.and_then(|servers| servers.get(SERVER))) {
-            (None, None) => Entry::Nothing,
-            (None, Some(found)) if *found == entry(program) => Entry::Ours,
-            _ => Entry::Another,
-        };
-        Ok(Self {
-            path,
-            seen,
-            content: content.clone(),
-            entry,
-            is_plain,
-        })
-    }
+fn entry_in(document: &Document, program: &str) -> Result<Entry, Failure> {
+    let mcp = part(&document.content, "mcp")?;
+    let servers = mcp.map(|mcp| part(mcp, "servers")).transpose()?.flatten();
+    // Older versions of OpenCode had the servers in `mcp` itself, and it still reads them there.
+    let older = mcp.and_then(|mcp| mcp.get(SERVER));
+    Ok(match (older, servers.and_then(|servers| servers.get(SERVER))) {
+        (None, None) => Entry::Nothing,
+        (None, Some(found)) if *found == entry(program) => Entry::Ours,
+        _ => Entry::Another,
+    })
 }
 
 /// A member that is an object, if there is one of that name.
@@ -130,41 +97,14 @@ fn part<'a>(of: &'a Map<String, Value>, name: &str) -> Result<Option<&'a Map<Str
     part.transpose()
 }
 
-/// Writes the document beside its place and gives it the name at the end, so that nobody finds a part of it there.
 fn write(document: &Document, beside: &Document, directory: &Directory) -> Result<(), Failure> {
     let of_system = |error: io::Error| Failure::of_system(&error, OF_A_WRITE);
     require_writable(&directory.path).map_err(of_system)?;
-    let mode = match document.seen {
-        Seen::File(file) => {
-            // The name can be given away even if the file is closed to writing. Whoever closed it does not want that.
-            require_writable(&document.path).map_err(of_system)?;
-            file.mode
-        }
-        Seen::Nothing | Seen::SomethingElse => 0o600,
-    };
-    let name = document.path.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = format!(".{name}.{:016x}.tmp", RandomState::new().hash_one(name.as_bytes()));
-    let temporary = directory.path.join(temporary);
-    let mut options = OpenOptions::new();
-    let created = options.write(true).create_new(true).mode(mode).open(&temporary);
-    let mut file = created.map_err(of_system)?;
-    let mut replace = || {
-        // The umask may have taken some of it.
-        file.set_permissions(Permissions::from_mode(mode))?;
-        file.write_all(format!("{}\n", pretty(&document.content)).as_bytes())?;
-        file.sync_all()?;
-        directory.require_same()?;
-        require_same(&document.path, document.seen)?;
-        require_same(&beside.path, beside.seen)?;
-        std::fs::rename(&temporary, &document.path)
-    };
-    let Err(failure) = replace() else {
-        return Ok(());
-    };
-    match std::fs::remove_file(&temporary) {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(Failure::TemporaryFileLeft),
-        _ => Err(of_system(failure)),
+    // Only OpenCode refuses to replace a read-only file in a writable directory.
+    if matches!(document.seen, Seen::File(_)) {
+        require_writable(&document.path).map_err(of_system)?;
     }
+    document.replace(directory, Some(beside))
 }
 
 #[cfg(test)]
@@ -200,7 +140,7 @@ mod tests {
             fs::create_dir(&path).unwrap();
             fs::write(path.join("opencode.json"), "{}").unwrap();
             let directory = Directory::look(&path).unwrap();
-            let [document, beside] = FILES.map(|name| Document::read(path.join(name), "program").unwrap());
+            let [document, beside] = FILES.map(|name| Document::read(path.join(name), Syntax::Jsonc).unwrap());
 
             change(&path).unwrap();
             let files = files_in(&path);

@@ -2568,5 +2568,926 @@
  "output": "",
  "errors": "ai-usage MCP registration failed.\n"
 }
+],
+"withJson": [
+{
+ "about": "no file",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "only the named file",
+ "line": [
+  "json",
+  "<home>/project/mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {
+  "project/mcp.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a path with dots",
+ "line": [
+  "json",
+  "<home>/missing/../project/./.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "an empty object",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a finite number and complete characters",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e300,\"\\ud800\\udc00\",\"�\"]}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": [\n    1e+300,\n    \"𐀀\",\n    \"�\"\n  ],\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "an empty server map",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "664",
+   "text": "{\"mcpServers\":{}}\r\n"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "664",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "other settings and servers",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"b\": 1, \"1\": 2, \"mcp\": null, \"path\": \"caf\\u00e9 \\/ \\ud83d\\ude00\",\n  \"mcpServers\": {\"other\": {\"command\":\"other\",\"args\":[]}, \"10\": true, \"2\": false, \"01\": null},\n  \"last\": [{\"b\":1,\"1\":2},1.0,1e21,0.10,-0,1e-7,12345678901234567890], \"b\": 3\n}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"1\": 2,\n  \"b\": 3,\n  \"mcp\": null,\n  \"path\": \"café / 😀\",\n  \"mcpServers\": {\n    \"2\": false,\n    \"10\": true,\n    \"other\": {\n      \"command\": \"other\",\n      \"args\": []\n    },\n    \"01\": null,\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  },\n  \"last\": [\n    {\n      \"1\": 2,\n      \"b\": 1\n    },\n    1,\n    1e+21,\n    0.1,\n    0,\n    1e-7,\n    12345678901234567000\n  ]\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a read-only file in a writable directory",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "444",
+   "text": "{}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "444",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "registered already",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "registered in another order",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"command\":\"<command>\",\"args\":[\"<arguments>\"]}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "another command",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"another\"}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "other arguments",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"another\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a member more",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\",\"enabled\":true}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "no arguments member",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a null entry",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":null}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "comments",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "// Mine\n{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a trailing comma",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{},}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a byte order mark",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "﻿{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: ",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": ""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: []",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "[]"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: null",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "null"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: 3",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "3"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: {\"mcpServers\":null}",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":null}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: {\"mcpServers\":[]}",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":[]}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: {\"mcpServers\":3}",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":3}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "the largest file",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":\"<x*1048568>\"}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": \"<x*1048568>\",\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a file that is too large",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":\"<x*1048568>\"} "
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a file that nobody may read",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "0",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a directory that nobody may write",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "555"
+  },
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the file",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "link",
+   "target": "actual"
+  },
+  "project/actual": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a directory in place of the file",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the directory",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "project": {
+   "kind": "link",
+   "target": "elsewhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link above the directory",
+ "line": [
+  "json",
+  "<home>/parent/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "elsewhere/project": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "parent": {
+   "kind": "link",
+   "target": "elsewhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no directory",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {},
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "another name",
+ "line": [
+  "json",
+  "<home>/project/settings.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a relative path",
+ "line": [
+  "json",
+  "../project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no path",
+ "line": [
+  "json"
+ ],
+ "environment": {},
+ "before": {},
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "two paths",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json",
+  "<home>/project/mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the lock of project",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "kept/skills-projection-locks/<lock of project>.lock": {
+   "kind": "link",
+   "target": "nowhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the lock of .codex",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "kept/skills-projection-locks/<lock of .codex>.lock": {
+   "kind": "link",
+   "target": "nowhere"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+}
+],
+"notRewritable": [
+{
+ "about": "a number out of range",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":1e400}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": null,\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "half of a character",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":\"\\ud800\"}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": \"\\ud800\",\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a byte outside UTF-8",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":\"<ff>\"}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": \"�\",\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+}
 ]
 }

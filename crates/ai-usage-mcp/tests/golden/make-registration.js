@@ -9,8 +9,8 @@
  *
  * `<home>` stands for the home of the case, and `<lock of .codex>` for how the lock of that directory in it is called.
  * `<program>` is the command that starts the server: `"<program>"` is the one text of the Rust command, and the two texts of
- * `bun main.ts` here. Where Codex keeps them apart, they are `"<command>"` and `"<arguments>"`. A run of one letter is
- * written `<x*1000>`.
+ * `bun main.ts` here. Where JSON and Codex keep them apart, they are `"<command>"` and `"<arguments>"`. A run of one letter is
+ * written `<x*1000>`. `<ff>` is one byte outside UTF-8.
  *
  * No client is ever touched. The homes are made for the run and removed after it, and everything in them is synthetic.
  */
@@ -42,11 +42,15 @@ const expanded = (text, home) =>
     .replace(/<(.)\*(\d+)>/gu, (_, letter, count) => letter.repeat(Number(count)));
 
 const BOTH = new RegExp(`${RegExp.escape(COMMAND_TEXT)},\\s*${RegExp.escape(PROGRAM_TEXT)}`, 'gu');
+const ARGUMENTS = new RegExp(`\\[\\s*${RegExp.escape(PROGRAM_TEXT)}\\s*\\]`, 'gu');
 const shortened = (text, home) =>
   text
     .replace(lockOf('.codex', home), '<lock of .codex>')
     .replace(lockOf('.config/opencode', home), '<lock of .config/opencode>')
+    .replace(lockOf('project', home), '<lock of project>')
     .replace(BOTH, '"<program>"')
+    .replace(ARGUMENTS, '["<arguments>"]')
+    .replaceAll(COMMAND_TEXT, '"<command>"')
     .replaceAll(`${COMMAND} ${PROGRAM}`, '<program>')
     .replaceAll(home, '<home>')
     .replace(/(.)\1{999,}/gu, (run, letter) => `<${letter}*${run.length}>`);
@@ -73,7 +77,12 @@ const build = async (home, before, answers) => {
     } else if (entry.kind === 'link') {
       await symlink(expanded(entry.target, home), place);
     } else {
-      await writeFile(place, expanded(entry.text, home));
+      const text = expanded(entry.text, home);
+      const [start, end] = text.split('<ff>');
+      await writeFile(
+        place,
+        end === undefined ? text : Buffer.concat([Buffer.from(start), Buffer.from([255]), Buffer.from(end)]),
+      );
     }
   }
   if (answers !== undefined) {
@@ -340,6 +349,76 @@ const OPEN_CODE_CASES = [
   ),
 ];
 
+const PROJECT = 'project/.mcp.json';
+const json = (about, before, line = [`<home>/${PROJECT}`], environment = {}) => ({
+  about,
+  before,
+  line: ['json', ...line],
+  environment,
+});
+const project = (about, text, mode) => json(about, { [PROJECT]: file(text, mode) });
+const named = (entry) => `{"mcpServers":{"ai-usage-memory":${entry}}}`;
+const MANAGED = named('{"args":["<arguments>"],"command":"<command>"}');
+const PROJECT_SETTINGS = `{
+  "b": 1, "1": 2, "mcp": null, "path": "caf\\u00e9 \\/ \\ud83d\\ude00",
+  "mcpServers": {"other": {"command":"other","args":[]}, "10": true, "2": false, "01": null},
+  "last": [{"b":1,"1":2},1.0,1e21,0.10,-0,1e-7,12345678901234567890], "b": 3
+}`;
+const JSON_CASES = [
+  json('no file', { project: directory() }),
+  json('only the named file', { [PROJECT]: file(MANAGED) }, ['<home>/project/mcp.json']),
+  json('a path with dots', { project: directory() }, ['<home>/missing/../project/./.mcp.json']),
+  project('an empty object', '{}'),
+  project('a finite number and complete characters', '{"x":[1e300,"\\ud800\\udc00","�"]}'),
+  project('an empty server map', '{"mcpServers":{}}\r\n', '664'),
+  project('other settings and servers', PROJECT_SETTINGS),
+  project('a read-only file in a writable directory', '{}', '444'),
+  project('registered already', MANAGED),
+  project('registered in another order', named('{"command":"<command>","args":["<arguments>"]}')),
+  project('another command', named('{"args":["<arguments>"],"command":"another"}')),
+  project('other arguments', named('{"args":["another"],"command":"<command>"}')),
+  project('a member more', named('{"args":["<arguments>"],"command":"<command>","enabled":true}')),
+  project('no arguments member', named('{"command":"<command>"}')),
+  project('a null entry', named('null')),
+  project('comments', `// Mine\n${MANAGED}`),
+  project('a trailing comma', '{"mcpServers":{},}'),
+  project('a byte order mark', '\ufeff{}'),
+  ...['', '[]', 'null', '3', '{"mcpServers":null}', '{"mcpServers":[]}', '{"mcpServers":3}'].map((text) =>
+    project(`no configuration: ${text}`, text),
+  ),
+  project('the largest file', '{"x":"<x*1048568>"}'),
+  // Its first MiB is valid JSON even if a reader truncates it.
+  project('a file that is too large', '{"x":"<x*1048568>"} '),
+  project('a file that nobody may read', '{}', '0'),
+  json('a directory that nobody may write', { project: directory('555'), [PROJECT]: file('{}') }),
+  json('a link in place of the file', { [PROJECT]: link('actual'), 'project/actual': file('{}') }),
+  json('a directory in place of the file', { [PROJECT]: directory() }),
+  json('a link in place of the directory', { elsewhere: directory(), project: link('elsewhere') }),
+  json('a link above the directory', { 'elsewhere/project': directory(), parent: link('elsewhere') }, [
+    '<home>/parent/project/.mcp.json',
+  ]),
+  json('no directory', {}),
+  json('another name', { project: directory() }, ['<home>/project/settings.json']),
+  json('a relative path', { project: directory() }, ['../project/.mcp.json']),
+  json('no path', {}, []),
+  json('two paths', { project: directory() }, [`<home>/${PROJECT}`, '<home>/project/mcp.json']),
+  ...['project', '.codex'].map((locked) =>
+    json(
+      `a link in place of the lock of ${locked}`,
+      { project: directory(), kept: directory(), [LOCKS]: directory('700'), [lockFile(locked)]: link('nowhere') },
+      ['<home>/project/.mcp.json'],
+      { AI_USAGE_ENGINE_STATE_DIR: '<home>/kept' },
+    ),
+  ),
+];
+
+// The TypeScript application can write these again. The Rust application leaves them alone.
+const NOT_REWRITABLE = [
+  project('a number out of range', '{"x":1e400}'),
+  project('half of a character', '{"x":"\\ud800"}'),
+  project('a byte outside UTF-8', '{"x":"<ff>"}'),
+];
+
 const CONFIGURATION = '.codex/config.toml';
 const TOML = '# Mine\nmodel = "x"\n';
 const EMPTY = { [CONFIGURATION]: file(TOML, '600') };
@@ -412,7 +491,9 @@ const recorded = async (cases) => {
 };
 const withOpenCode = await recorded(OPEN_CODE_CASES);
 const withCodex = await recorded(CODEX_CASES);
+const withJson = await recorded(JSON_CASES);
+const notRewritable = await recorded(NOT_REWRITABLE);
 await Bun.write(
   path.join(import.meta.dir, 'registration.json'),
-  `{\n"codex": ${JSON.stringify(CODEX)},\n"withOpenCode": ${withOpenCode},\n"withCodex": ${withCodex}\n}\n`,
+  `{\n"codex": ${JSON.stringify(CODEX)},\n"withOpenCode": ${withOpenCode},\n"withCodex": ${withCodex},\n"withJson": ${withJson},\n"notRewritable": ${notRewritable}\n}\n`,
 );

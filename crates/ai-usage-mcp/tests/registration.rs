@@ -28,7 +28,7 @@ use support::{Home, LONGEST, program};
 const OWN: [&str; 4] = ["programs", "state", "temporary", "work"];
 const OPEN_CODE: &str = ".config/opencode/opencode.json";
 /// The directories of the clients. Each has a lock, which the TypeScript application takes as well.
-const LOCKED: [&str; 2] = [".codex", ".config/opencode"];
+const LOCKED: [&str; 3] = [".codex", ".config/opencode", "project"];
 const CREATED: &str = "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n";
 const UNCHANGED: &str = "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n";
 const REFUSED: &str =
@@ -41,6 +41,8 @@ struct Recorded {
     codex: String,
     with_open_code: Vec<Case>,
     with_codex: Vec<Case>,
+    with_json: Vec<Case>,
+    not_rewritable: Vec<Case>,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +88,34 @@ fn codex_is_asked_what_it_was_asked_in_typescript() {
     }
 }
 
+#[test]
+fn a_json_configuration_becomes_what_it_became_in_typescript() {
+    for case in recorded().with_json {
+        replay(case, "");
+    }
+}
+
+#[test]
+fn a_document_that_cannot_be_written_again_stays_byte_for_byte() {
+    let cases = recorded();
+    // The same fixed failure as for any other invalid JSON.
+    let failure = cases.with_json.iter().find(|case| case.code == 1).unwrap();
+    for case in cases.not_rewritable {
+        let home = Home::new();
+        let about = &case.about;
+        let name = case.before.keys().next().unwrap();
+        assert!(case.after.contains_key(name), "TypeScript did not rewrite {about}");
+        build(&home, &case, "");
+        let path = home.at(name);
+        let bytes = fs::read(&path).unwrap();
+        let output = register(&home).arg("json").arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(failure.code), "{about}");
+        assert_eq!(output.stdout, failure.output.as_bytes(), "{about}");
+        assert_eq!(output.stderr, failure.errors.as_bytes(), "{about}");
+        assert_eq!(fs::read(path).unwrap(), bytes, "{about}");
+    }
+}
+
 fn replay(case: Case, codex: &str) {
     let home = Home::new();
     let owner = home.path().metadata().unwrap().uid();
@@ -94,6 +124,14 @@ fn replay(case: Case, codex: &str) {
         return;
     }
     build(&home, &case, codex);
+    let untouched = case.before.iter().filter(|(name, entry)| {
+        case.line.first().is_some_and(|client| client == "json")
+            && matches!(entry, Entry::File { .. })
+            && !case.after.contains_key(*name)
+    });
+    let originals: Vec<_> = untouched
+        .map(|(name, _)| (name, home.at(name).metadata().unwrap().ino()))
+        .collect();
     let environment = case.environment.iter();
     let output = register(&home)
         .args(case.line.iter().map(|word| expanded(&home, word)))
@@ -110,6 +148,9 @@ fn replay(case: Case, codex: &str) {
     let asked = (0..).map_while(asked).map(|call| shortened(&home, call.trim_end()));
     assert_eq!(asked.collect::<Vec<_>>(), case.asked.unwrap_or_default(), "{about}");
 
+    for (name, inode) in originals {
+        assert_eq!(home.at(name).metadata().unwrap().ino(), inode, "{about}");
+    }
     let mut found = BTreeMap::new();
     look(&home, "", &mut found);
     let is_parent = |name: &String| {
@@ -123,6 +164,11 @@ fn replay(case: Case, codex: &str) {
             Some(entry) => expected.insert(name, entry),
             None => expected.remove(&name),
         };
+    }
+    for entry in expected.values_mut() {
+        if let Entry::File { text, .. } = entry {
+            *text = expanded(&home, text);
+        }
     }
     assert_eq!(found, expected, "{about}");
 }
@@ -148,7 +194,10 @@ fn build(home: &Home, case: &Case, codex: &str) {
         fs::create_dir_all(place.parent().unwrap()).unwrap();
         match entry {
             Entry::Directory { .. } => fs::create_dir(place),
-            Entry::File { text, .. } => fs::write(place, expanded(home, text)),
+            Entry::File { text, .. } => match text.split_once("<ff>") {
+                Some((start, end)) => fs::write(place, [start.as_bytes(), &[0xff], end.as_bytes()].concat()),
+                None => fs::write(place, expanded(home, text)),
+            },
             Entry::Link { target } => symlink(expanded(home, target), place),
         }
         .unwrap();
@@ -190,7 +239,7 @@ fn look(home: &Home, place: &str, found: &mut BTreeMap<String, Entry>) {
             Entry::Directory { mode }
         } else {
             fs::set_permissions(entry.path(), Permissions::from_mode(0o600)).unwrap();
-            let text = shortened(home, &fs::read_to_string(entry.path()).unwrap());
+            let text = fs::read_to_string(entry.path()).unwrap();
             Entry::File { mode, text }
         };
         found.insert(name, entry);

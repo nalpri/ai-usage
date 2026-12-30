@@ -31,6 +31,7 @@ use store::Store;
 
 const USAGE: &str = "Usage: ai-usage-mcp
        ai-usage-mcp register codex
+       ai-usage-mcp register json <absolute path of .mcp.json or mcp.json>
        ai-usage-mcp register opencode [absolute path of opencode.json or opencode.jsonc]
 ";
 /// `EX_USAGE` of sysexits.h: nothing was attempted.
