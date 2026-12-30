@@ -6,6 +6,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_control::client::Timing;
 use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::execution::Execution;
@@ -77,12 +78,17 @@ async fn the_events_are_followed_while_the_engine_admits_the_command() {
         ),
     ])
     .await;
-    // Whoever asks once more gets no events, and would wait for them.
+    // The answer waits for the client to ask again. Whoever asks once more gets no events, and would wait for them.
+    let patience = Duration::from_secs(60);
     let execution = Execution {
-        timeout: Duration::from_secs(60),
+        timeout: patience,
         ..detect_all()
     };
-    let client = engine.client(QUICK);
+    let client = engine.client(Timing {
+        request: patience,
+        event_idle: patience,
+        ..QUICK
+    });
     let completed = client.complete(&execution, &CancellationToken::new()).await.unwrap();
     assert_eq!(completed.output, Output::None);
     let asked = engine.requests();

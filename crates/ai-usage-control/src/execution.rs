@@ -134,7 +134,7 @@ impl Client {
             () = sleep(execution.timeout) => {
                 Err(CompletionError::command(ErrorCode::Timeout, "Usage engine command completion timed out."))
             }
-            outcome = self.follow(execution, &mut progress) => outcome,
+            outcome = Box::pin(self.follow(execution, &mut progress)) => outcome,
         };
         if outcome.is_err() && matches!(progress, Progress::Sent) {
             // Whatever comes of it, the first failure is the one to tell.
