@@ -1562,21 +1562,22 @@ mod codex {
         );
     }
 
+    /// Codex hears of a stop once that is written, and so of none that the store refuses.
     #[tokio::test]
     async fn a_stop_is_written_before_codex_hears_of_it_and_what_was_said_is_kept() {
         let fixture = fixture("wait").await;
         let reviews = fixture.engine();
         let id = begun(&reviews, HARNESS).await;
         has_its_turn(&fixture, &id).await;
-        let held = fixture.holds_the_store(|_| ()).await;
-        let stopping = tokio::spawn({
-            let (reviews, id) = (Arc::clone(&reviews), id.clone());
-            async move { stop(&reviews, &id).await }
-        });
-        fixture.store_is_wanted_by(1).await;
+        fixture.change_rows(
+            "CREATE TRIGGER refuse BEFORE UPDATE OF stop_requested_at ON review_attempts WHEN NEW.stop_requested_at IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 'a fixture refuses'); END",
+        );
+        let failed = reviews.stop(&id).await;
+        assert!(matches!(failed, Err(CommandFailure::NotStored(_))), "{failed:?}");
         assert!(!reviews.runs.is_told_to_stop(&id));
-        held.ends().await;
-        assert_eq!(stopping.await.unwrap(), AttemptStop::Requested);
+        fixture.change_rows("DROP TRIGGER refuse");
+        assert_eq!(stop(&reviews, &id).await, AttemptStop::Requested);
         let row = ended(&fixture, &reviews, &id).await;
         assert_eq!(
             json!([
