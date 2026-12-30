@@ -452,40 +452,28 @@ async fn a_release_tells_what_the_store_holds_and_not_what_it_wanted_to_write() 
             declared,
         ),
     ] {
-        let began = Moment::now();
-        let mut wait = SHORT;
-        loop {
-            let fixture = Fixture::new().await;
-            fixture.left_running(left(ExecutorHarness::ClaudeCode, None), "").await;
-            let engine = fixture.engine();
-            engine.recover().await.unwrap();
-            let statement = format!(
-                "UPDATE review_attempts SET released_at = '{before}', release_evidence = {elsewhere}, updated_at = '{before}'"
-            );
-            let held = fixture
-                .holds_the_store(move |writer| {
-                    let changed = writer.transaction("fixture", |store| Ok(store.execute(&statement, [])?));
-                    assert_eq!(changed.unwrap(), 1);
-                })
-                .await;
-            let releasing = tokio::spawn({
-                let engine = Arc::clone(&engine);
-                async move { release(&engine, OLD).await }
-            });
-            tokio::time::sleep(wait).await;
-            held.ends().await;
-            let told = releasing.await.unwrap();
-            let [updated] = fixture.columns(OLD, ["updated_at"]);
-            if updated.as_deref() == Some(NOW) {
-                // It wrote after the other one, so it had looked before.
-                assert_eq!(told, expected);
-                assert_eq!(fixture.held(), is("lost", Some(before), kept));
-                break;
-            }
-            // A slow machine looked too late, and then there is nothing to release. It gets more time.
-            assert_eq!(told, not_held);
-            assert!(began.elapsed() < PATIENCE, "the look at the review takes too long");
-            wait *= 2;
-        }
+        let fixture = Fixture::new().await;
+        fixture.left_running(left(ExecutorHarness::ClaudeCode, None), "").await;
+        let engine = fixture.engine();
+        engine.recover().await.unwrap();
+        let statement = format!(
+            "UPDATE review_attempts SET released_at = '{before}', release_evidence = {elsewhere}, updated_at = '{before}'"
+        );
+        let held = fixture
+            .holds_the_store(move |writer| {
+                let changed = writer.transaction("fixture", |store| Ok(store.execute(&statement, [])?));
+                assert_eq!(changed.unwrap(), 1);
+            })
+            .await;
+        let releasing = tokio::spawn({
+            let engine = Arc::clone(&engine);
+            async move { release(&engine, OLD).await }
+        });
+        // It has looked, and wants to write what the person says.
+        fixture.store_is_wanted_by(1).await;
+        held.ends().await;
+        assert_eq!(releasing.await.unwrap(), expected);
+        assert_eq!(fixture.columns(OLD, ["updated_at"]), [Some(NOW.to_owned())]);
+        assert_eq!(fixture.held(), is("lost", Some(before), kept));
     }
 }

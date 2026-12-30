@@ -180,13 +180,17 @@ fn launches(fixture: &Fixture) -> usize {
     fixture.noted("launches").len()
 }
 
-/// Lets both wait for the store, so that neither hears of the other before it is asked.
+/// Lets both wait for the store, so that neither hears of the other before it is asked. It has its turn for `one` first.
 async fn at_once<One, Other>(
     fixture: &Fixture,
     one: impl Future<Output = One>,
     other: impl Future<Output = Other>,
 ) -> (One, Other) {
     let held = fixture.holds_the_store(|_| ()).await;
+    let other = async {
+        fixture.store_is_wanted_by(1).await;
+        other.await
+    };
     let release = async {
         fixture.store_is_wanted_by(2).await;
         held.ends().await;
@@ -204,13 +208,12 @@ async fn of_two_jobs_that_want_one_place_at_once_one_starts_and_the_other_is_tol
         let (engine, work) = ready(&fixture, CLAUDE).await;
         let other = chosen(&fixture, &engine, CLAUDE, commit).await;
         let (one, other) = at_once(&fixture, ask(&engine, "one", &work), ask(&engine, "other", &other)).await;
-        let (started, refused) = if one.1.is_none() { (one, other) } else { (other, one) };
-        let id = &started.0.unwrap().job_id;
-        assert_eq!(started.1, None);
-        let Refused { message, reason } = refused.1.unwrap();
+        let id = &one.0.unwrap().job_id;
+        assert_eq!(one.1, None);
+        let Refused { message, reason } = other.1.unwrap();
         assert_eq!(reason, taken);
         assert!(message.contains(id), "{message}");
-        assert_eq!(refused.0.unwrap().state, JobState::Refused);
+        assert_eq!(other.0.unwrap().state, JobState::Refused);
 
         fixture.lets("go");
         assert_eq!(ended(&fixture, &engine, id).await["state"], "finished");
@@ -230,14 +233,17 @@ async fn of_a_review_and_a_job_that_want_one_target_at_once_one_starts_and_the_o
             (job, review)
         };
         let id = job.unwrap().job_id;
-        let (reason, message, holder) = match (no_job, no_review) {
-            (Some(refusal), None) => (refusal.reason.as_str(), refusal.message, &attempt.attempt_id),
-            (None, Some(refusal)) => (refusal.reason.as_str(), refusal.message, &id),
-            both => panic!("{both:?}"),
+        let (reason, message, holder) = match (is_job_first, no_job, no_review) {
+            (true, None, Some(refusal)) => (refusal.reason.as_str(), refusal.message, &id),
+            (false, Some(refusal), None) => (refusal.reason.as_str(), refusal.message, &attempt.attempt_id),
+            all => panic!("{all:?}"),
         };
         assert_eq!(reason, AttemptRefusal::TargetReserved.as_str());
         assert!(message.contains(holder), "{message}");
-        fixture.has("launches").await;
+        within("the start of the client", async || {
+            (launches(&fixture) == 1).then_some(())
+        })
+        .await;
         fixture.lets("go");
         shut_down(&engine).await;
         reviews.shut_down().await.unwrap();
@@ -253,7 +259,8 @@ async fn one_request_that_comes_twice_at_once_is_one_job() {
     let (one, other) = at_once(&fixture, ask(&engine, "one", &work), ask(&engine, "one", &work)).await;
     assert_eq!((one.1, other.1), (None, None));
     let [one, other] = [one.0, other.0].map(Option::unwrap);
-    assert_eq!((&one.job_id, one.reused), (&other.job_id, !other.reused));
+    assert_eq!(one.job_id, other.job_id);
+    assert_eq!((one.reused, other.reused), (false, true));
     fixture.lets("go");
     ended(&fixture, &engine, &one.job_id).await;
     only(&fixture).await;

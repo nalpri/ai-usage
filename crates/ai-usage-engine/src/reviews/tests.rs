@@ -38,7 +38,7 @@ pub(crate) const CLIENTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ai-usa
 /// Far longer than a busy machine needs for anything that is waited for here.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 /// Long enough for what most machines do at once. No test fails where that takes longer.
-pub(crate) const SHORT: Duration = Duration::from_millis(250);
+const SHORT: Duration = Duration::from_millis(250);
 
 thread_local! {
     /// How many milliseconds a test has let go by.
