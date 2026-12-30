@@ -149,7 +149,7 @@ Linux x64 and nobody here waits for it.
 | C4 | The page of the Skills, through the web server, on top of #390 and #403 | Reviewed, draft #404 |
 | C4 | How each Skill is used, on that page, on top of #397 and #404 | Reviewed, draft #405 |
 | C5 | The pull requests of a Session on its static page, on top of #389 | Reviewed, draft #406 |
-| C3 | Registering the tool server in a `.mcp.json` file, on top of #398 | In progress |
+| C3 | Registering the tool server in a `.mcp.json` file, on top of #398 | Reviewed, draft #407 |
 | C3 | What the pages of Work, routing and delegation read, through the web server, on top of #381, #386 and #389 to #392 | Reviewed, draft #400 |
 | C3 | Judging a delegated job and saving the rules of delegation, on top of #400 | Reviewed, draft #401 |
 | C3 | Having the engine do something from the pages of Work and delegation, on top of #400 | Reviewed, draft #403 |
