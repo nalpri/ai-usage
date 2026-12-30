@@ -39,6 +39,7 @@ impl Operation for Simulate {
     const SUMMARY: &'static str = "Says which accounts a delegation could take to review a change, and why it could not take others. Starts nothing.";
     const ACCESS: Access = Access::Mutation;
     const FAMILIES: &'static [(Family, u16)] = COMMAND_FAMILIES;
+    const ACTS_ON_NAMES: bool = true;
 
     type Request = Simulation;
     type Answer = DelegationQualification;
@@ -84,7 +85,7 @@ impl Request for Simulation {
 /// Its length and its first character are told both.
 fn checkout_path(reader: &mut Reader, value: Value) -> Option<AbsolutePath> {
     let is_relative = value.as_str().is_some_and(|text| !text.starts_with('/'));
-    let path = reader.name(value, MAX_PATH);
+    let path = reader.bounded_text(value, 1, MAX_PATH);
     if is_relative {
         return reader.refuse("an absolute path.");
     }

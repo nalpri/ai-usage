@@ -220,54 +220,42 @@ async fn a_command_whose_page_left_is_taken_back_as_in_the_typescript_applicatio
     }
 }
 
-/// The other application sends the half to its engine as it is. Here it reads as U+FFFD, so what would name a folder, an
-/// account or a rule is refused, and so is a U+FFFD that somebody wrote.
+/// The other application sends the half to its engine as it is. Here it reads as U+FFFD, so a request is refused where the
+/// engine would act on another name. A U+FFFD that somebody wrote is a character like any other.
 #[tokio::test]
 async fn half_of_a_character_names_nothing_for_the_engine() {
     let halves = golden("halves");
-    let (mut unread, mut unwritten, mut passed) = (0, 0, 0);
+    let (mut refused, mut passed) = (0, 0);
     for usual in golden("usual") {
         let path = path_of(&usual);
         let engine = Engine::ending(succeeded(&usual["output"]));
         let (server, _directory) = engine.server().await;
         for half in halves.iter().filter(|half| half["operation"] == usual["operation"]) {
-            let (place, body) = (half["place"].as_str().unwrap(), half["body"].as_str().unwrap());
-            let steps: Vec<&str> = place.split('/').skip(1).collect();
-            for body in [body.to_owned(), body.replace("\\ud800", "\u{fffd}")] {
+            let context = format!("{path} {}", half["place"]);
+            let body = half["body"].as_str().unwrap();
+            let command = command_of(&half["command"].as_str().unwrap().replace("\\ud800", "\u{fffd}"));
+            for (body, is_cut) in [(body.to_owned(), true), (body.replace("\\ud800", "\u{fffd}"), false)] {
                 let (status, answer) = ask(&server, &path, body).await;
                 let sent = engine.take_texts();
-                let context = format!("{path} {place}");
-                if place == "/candidateId" || place == "/checkoutPath" || steps[0] == "target" {
-                    let message = "Expected a name without U+FFFD, which is also what half of a character reads as";
-                    let issue = json!({ "path": steps, "message": message });
+                let names_nothing =
+                    path.ends_with("/stop") || path.ends_with("/release") || path.ends_with("Acceptance");
+                if is_cut && !names_nothing {
+                    let message =
+                        "Expected texts without half of a character, which the engine would take for another text";
+                    let issue = json!({ "path": [], "message": message });
                     assert_eq!(status, 400, "{context}");
                     assert_eq!(answer["error"]["data"], json!({ "issues": [issue] }), "{context}");
                     assert_eq!(sent, [""; 0], "{context}");
-                    unread += 1;
-                } else if steps.len() > 1 {
-                    let section = match steps[0] {
-                        "delegation" => "delegation".to_owned(),
-                        list => format!("routing.{list}"),
-                    };
-                    let reason = "holds U+FFFD or half of a character, so that two of its names may be read as one";
-                    let data = json!({
-                        "issues": [{ "path": section, "reason": reason }],
-                        "reason": "invalid-configuration",
-                    });
-                    assert_eq!((status, code_of(&answer)), (json!(500), "InvalidInput"), "{context}");
-                    assert_eq!(answer["error"]["data"], data, "{context}");
-                    assert_eq!(sent, [""; 0], "{context}");
-                    unwritten += 1;
+                    refused += 1;
                 } else {
-                    let command = half["command"].as_str().unwrap().replace("\\ud800", "\u{fffd}");
                     assert_eq!((status, answer), (json!(200), usual["answer"].clone()), "{context}");
-                    assert_eq!(sent, [command_of(&command)], "{context}");
+                    assert_eq!(sent, std::slice::from_ref(&command), "{context}");
                     passed += 1;
                 }
             }
         }
     }
-    assert_eq!((unread, unwritten, passed), (16, 10, 10));
+    assert_eq!((refused, passed), (15, 21));
 }
 
 #[tokio::test]

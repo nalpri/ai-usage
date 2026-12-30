@@ -33,6 +33,7 @@ impl Operation for Qualify {
     const SUMMARY: &'static str = "Looks at the clients again and says which accounts may review a Session, and why others may not. Starts nothing.";
     const ACCESS: Access = Access::Mutation;
     const FAMILIES: &'static [(Family, u16)] = COMMAND_FAMILIES;
+    const ACTS_ON_NAMES: bool = true;
 
     type Request = RoutingQuestion;
     type Answer = RoutingQualification;
@@ -71,13 +72,13 @@ impl SessionToRoute {
     fn read(reader: &mut Reader, value: Value) -> Option<Self> {
         let mut members = reader.object(value, &["desktopSessionId", "harness", "sourceSessionId"])?;
         let desktop_session_id = reader.optional_member(&mut members, "desktopSessionId", |reader, value| {
-            reader.loose_name(value, MAX_NAME_UNITS)
+            reader.loose_text(value, MAX_NAME_UNITS)
         });
         let harness = reader.member(&mut members, "harness", |reader, value| {
-            reader.name(value, MAX_NAME_UNITS)
+            reader.bounded_text(value, 1, MAX_NAME_UNITS)
         });
         let source_session_id = reader.member(&mut members, "sourceSessionId", |reader, value| {
-            reader.name(value, MAX_NAME_UNITS)
+            reader.bounded_text(value, 1, MAX_NAME_UNITS)
         });
         Some(Self {
             desktop_session_id: desktop_session_id?.flatten(),

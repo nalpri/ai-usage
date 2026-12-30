@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use ai_usage_contract::answer::{Unwritten, to_json};
 use ai_usage_contract::operation::{Access, MAXIMUM_BODY_BYTES, Operation};
 use ai_usage_contract::refusal::Refusal;
-use ai_usage_contract::request::Request as _;
+use ai_usage_contract::request::{Issue, Request as _};
 use ai_usage_platform::event_log::{Execution, Outcome};
 use axum::body::{Body, Bytes, HttpBody as _};
 use axum::extract::{ConnectInfo, Request, State};
@@ -134,7 +134,13 @@ where
     let _held = (O::ACCESS == Access::Mutation).then(|| connection.hold());
     // When the client leaves, nobody ends it, and it tells that.
     let event = events::begin::<O>(application.services.log());
-    let answer = match O::Request::decode(input) {
+    let read = if input.is_cut {
+        let message = "Expected texts without half of a character, which the engine would take for another text";
+        Err(vec![Issue::of_whole(message)])
+    } else {
+        O::Request::decode(input.value)
+    };
+    let answer = match read {
         Ok(request) => application.services.answer(request).await,
         Err(issues) => Err(Refusal::invalid_request(issues).into()),
     };
@@ -168,7 +174,13 @@ impl Stopped {
 }
 
 /// What a request asks, which is not known to be a question of its operation yet.
-async fn read_input<O: Operation>(application: &Application, request: Request) -> Result<Value, Stopped> {
+struct Input {
+    /// Whether it may not be acted on, because half of a character is in it.
+    is_cut: bool,
+    value: Value,
+}
+
+async fn read_input<O: Operation>(application: &Application, request: Request) -> Result<Input, Stopped> {
     let headers = request.headers();
     let is_proven = match O::ACCESS {
         Access::Query => is_not_a_form(headers),
@@ -189,10 +201,13 @@ async fn read_input<O: Operation>(application: &Application, request: Request) -
     if !is_json {
         return Err(Stopped::ByOperation(Refusal::malformed_body()));
     }
-    if json_body::is_empty(&body) {
-        return Ok(Value::Null);
-    }
-    json_body::read(&body).map_err(|_| Stopped::ByOperation(Refusal::malformed_body()))
+    let value = if json_body::is_empty(&body) {
+        Value::Null
+    } else {
+        json_body::read(&body).map_err(|_| Stopped::ByOperation(Refusal::malformed_body()))?
+    };
+    let is_cut = O::ACTS_ON_NAMES && json_body::is_cut(&body);
+    Ok(Input { is_cut, value })
 }
 
 /// A page of another site can send a form, or a body without a type, and no browser asks this server first. An `Origin`

@@ -19,8 +19,8 @@
 //! - A client that closes its half of the connection after a request gets no answer: this is how a page that leaves looks,
 //!   and its read of the store is given up.
 //! - A read of the store fails after 45 seconds.
-//! - A command that names a checkout, a Session or a candidate with U+FFFD is refused, and so are settings with it anywhere.
-//!   It may stand for half of a surrogate pair, which the other server hands to its engine as it is.
+//! - `workAttempts.start`, `workRouting.qualify`, `delegation.saveSettings` and `delegation.simulate` refuse a request with
+//!   half of a surrogate pair in it. The other server hands it to its engine as it is.
 //! - The issues of a refused request stand in the order of its members. The other server puts names that are numbers first.
 //! - A date in an answer of the public page is one of ISO 8601 or of RFC 2822. The other server also reads the older form
 //!   of HTTP, `Wednesday, 15-Jul-26 13:00:00 GMT`, and refuses the names of zones that RFC 2822 does not know, which count

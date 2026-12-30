@@ -25,6 +25,7 @@ impl Operation for Start {
         "Has an account review the last commit in the checkout of a Session, only reading, or says why it does not.";
     const ACCESS: Access = Access::Mutation;
     const FAMILIES: &'static [(Family, u16)] = COMMAND_FAMILIES;
+    const ACTS_ON_NAMES: bool = true;
 
     type Request = NewReview;
     type Answer = ReviewStart;
@@ -72,7 +73,7 @@ impl Request for NewReview {
             reader.refuse(r#""read-only-review""#)
         });
         let candidate_id = reader.member(&mut members, "candidateId", |reader, value| {
-            reader.name(value, MAX_IDENTITY_UNITS)
+            reader.bounded_text(value, 1, MAX_IDENTITY_UNITS)
         });
         let target = reader.member(&mut members, "target", SessionToReview::read);
         let review = || {
@@ -90,13 +91,13 @@ impl SessionToReview {
     fn read(reader: &mut Reader, value: Value) -> Option<Self> {
         let mut members = reader.object(value, &["desktopSessionId", "harness", "sourceSessionId"])?;
         let desktop_session_id = reader.optional_member(&mut members, "desktopSessionId", |reader, value| {
-            reader.loose_name(value, MAX_IDENTITY_UNITS)
+            reader.loose_text(value, MAX_IDENTITY_UNITS)
         });
         let harness = reader.member(&mut members, "harness", |reader, value| {
-            reader.name(value, MAX_HARNESS_UNITS)
+            reader.bounded_text(value, 1, MAX_HARNESS_UNITS)
         });
         let source_session_id = reader.member(&mut members, "sourceSessionId", |reader, value| {
-            reader.name(value, MAX_IDENTITY_UNITS)
+            reader.bounded_text(value, 1, MAX_IDENTITY_UNITS)
         });
         Some(Self {
             desktop_session_id: desktop_session_id?.flatten(),

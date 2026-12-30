@@ -29,6 +29,7 @@ impl Operation for SaveSettings {
         "Writes sections of the settings, all of them or none. Another change since they were read is a conflict.";
     const ACCESS: Access = Access::Mutation;
     const FAMILIES: &'static [(Family, u16)] = WRITE_FAMILIES;
+    const ACTS_ON_NAMES: bool = true;
 
     type Request = SettingsChange;
     type Answer = SavedSettings;
@@ -74,11 +75,6 @@ impl SettingsPart {
             }
         }
     }
-
-    /// Whether a text or a name in it has U+FFFD, which is also what half of a character reads as.
-    pub fn has_lost_text(&self) -> bool {
-        self.0.iter().any(has_lost_member)
-    }
 }
 
 fn holds_no_json(value: &Value) -> bool {
@@ -88,19 +84,6 @@ fn holds_no_json(value: &Value) -> bool {
             Value::Object(members) => members.values().any(holds_no_json),
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
         }
-}
-
-fn has_lost_member((name, member): (&String, &Value)) -> bool {
-    name.contains(char::REPLACEMENT_CHARACTER) || is_lost(member)
-}
-
-fn is_lost(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.contains(char::REPLACEMENT_CHARACTER),
-        Value::Array(items) => items.iter().any(is_lost),
-        Value::Object(members) => members.iter().any(has_lost_member),
-        Value::Null | Value::Bool(_) | Value::Number(_) => false,
-    }
 }
 
 /// The client that is made from the description has no value of any form, so this one is told as deep as the settings go:

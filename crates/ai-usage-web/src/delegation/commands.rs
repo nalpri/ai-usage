@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use ai_usage_contract::delegation::{self as contract, SettingsPart};
+use ai_usage_contract::delegation as contract;
 use ai_usage_contract::operation::Operation;
 use ai_usage_contract::refusal::{Family, PlacedIssue, Refusal};
 use ai_usage_control::error::ContractError;
@@ -51,10 +51,6 @@ const SIMULATED_OBJECTIVE: &str = "Policy simulation";
 impl Answer<contract::SaveSettings> for Services {
     async fn answer(&self, request: contract::SettingsChange) -> Result<Encoded<contract::SaveSettings>, Failure> {
         let refused = |cause| SAVE.refuse::<contract::SaveSettings>(cause);
-        let lost = lost_sections(&request);
-        if !lost.is_empty() {
-            return Err(refused_settings(lost).into());
-        }
         let mut command = json!(request);
         command["command"] = json!("update-delegation-config");
         let output = complete(&self.engine, &command).await.map_err(refused)?;
@@ -79,43 +75,21 @@ impl Answer<contract::SaveSettings> for Services {
                 Err(conflict.at_revision(revision).into())
             }
             ConfigurationWrite::Invalid => {
+                let message = "The engine refused the configuration; the issues name the entries by config path.";
+                let family = Family::InvalidInputWithIssues;
+                let refusal =
+                    Refusal::of_operation::<contract::SaveSettings>(family, message, Some("invalid-configuration"));
                 let issues = issues.into_iter().map(|issue| PlacedIssue {
                     path: issue.path,
                     reason: issue.reason,
                 });
-                Err(refused_settings(issues.collect()).into())
+                Err(refusal.with_issues(issues.collect()).into())
             }
         }
     }
 }
 
 const REVISION_CONFLICT: &str = "revision-conflict";
-
-fn refused_settings(issues: Vec<PlacedIssue>) -> Refusal {
-    let message = "The engine refused the configuration; the issues name the entries by config path.";
-    let reason = Some("invalid-configuration");
-    Refusal::of_operation::<contract::SaveSettings>(Family::InvalidInputWithIssues, message, reason).with_issues(issues)
-}
-
-/// The sections with a text that has U+FFFD, which is also what half of a character reads as. The engine would write it,
-/// and a rule or an account could then stand for another one.
-fn lost_sections(change: &contract::SettingsChange) -> Vec<PlacedIssue> {
-    let is_lost =
-        |parts: Option<&[SettingsPart]>| parts.is_some_and(|parts| parts.iter().any(SettingsPart::has_lost_text));
-    let sections = [
-        ("delegation", change.delegation.as_ref().map(std::slice::from_ref)),
-        ("routing.executors", change.executors.as_deref()),
-        ("routing.reviewTargets", change.review_targets.as_deref()),
-    ];
-    sections
-        .into_iter()
-        .filter(|(_, parts)| is_lost(*parts))
-        .map(|(path, _)| PlacedIssue {
-            path: path.to_owned(),
-            reason: "holds U+FFFD or half of a character, so that two of its names may be read as one".to_owned(),
-        })
-        .collect()
-}
 
 impl Answer<contract::Simulate> for Services {
     async fn answer(&self, request: contract::Simulation) -> Result<Encoded<contract::Simulate>, Failure> {

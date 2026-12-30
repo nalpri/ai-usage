@@ -11,6 +11,11 @@ pub(crate) fn read(body: &[u8]) -> Result<Value, serde_json::Error> {
     json_input::from_str(&text_of(body))
 }
 
+/// Whether a text in it is cut in the middle of a character. [`read`] gives U+FFFD for the half.
+pub(crate) fn is_cut(body: &[u8]) -> bool {
+    json_input::has_half(&text_of(body))
+}
+
 /// Whether there is nothing to read.
 pub(crate) fn is_empty(body: &[u8]) -> bool {
     text_of(body).is_empty()
