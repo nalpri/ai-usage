@@ -466,12 +466,8 @@ impl Reviews {
             change(writer, &attempt, &what_it_is(Field::Absent))?;
             Ok(false)
         });
-        let written = written.await;
-        if written.is_err() {
-            // The store does not know which process it is, and nobody else would.
-            stopping.cancel();
-        }
-        let state = if written? {
+        // The client goes on with its review, whatever becomes of this.
+        let state = if written.await? {
             AttemptState::Starting
         } else {
             beginning.is_written().await;

@@ -1,7 +1,7 @@
 //! The one writer of the store, on a thread of its own.
 //!
-//! What is asked of it runs in the order it came in, one piece at a time, and a piece is one transaction at most. The
-//! longest one is the collection of a source, which readers see whole or not at all.
+//! What is asked of it runs in the order it came in, one piece at a time. Most pieces are one transaction, and what has to
+//! be seen whole always is: the longest one is the collection of a source.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

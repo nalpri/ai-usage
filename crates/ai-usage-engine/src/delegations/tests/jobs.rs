@@ -366,6 +366,27 @@ async fn a_job_whose_end_could_not_be_written_keeps_its_place_and_is_lost_with_t
     assert_eq!(launches(&fixture), 1);
 }
 
+/// They are two things for the store, as in the TypeScript engine.
+#[tokio::test]
+async fn the_end_of_a_job_is_kept_though_the_check_of_its_answer_cannot_be() {
+    let fixture = machine(CLAUDE, &format!("{INIT}{REVIEW}")).await;
+    let (engine, work) = ready(&fixture, CLAUDE).await;
+    fixture.change_rows(
+        "CREATE TRIGGER refuse BEFORE INSERT ON delegation_evaluations
+         BEGIN SELECT RAISE(ABORT, 'a fixture refuses'); END",
+    );
+    fixture.said();
+    let id = begun(&engine, &work).await;
+    let row = ended(&fixture, &engine, &id).await;
+    assert_eq!((&row["state"], &row["ended_at"]), (&json!("finished"), &json!(NOW)));
+    assert_eq!(
+        fixture.said()[1..],
+        [format!(
+            "usage-engine delegation=write-failed job={id} reason=storage-failure"
+        )]
+    );
+}
+
 /// The store refuses what follows the start of the client. The command fails, but the client is one of this engine.
 #[tokio::test]
 async fn a_client_that_cannot_be_written_down_can_still_be_stopped() {
@@ -446,7 +467,8 @@ async fn a_client_that_runs_or_ends_before_it_is_written_down_is_never_set_back(
 /// It can be done at once, and whoever reads what is told may take their time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_end_of_a_client_is_written_and_told_after_its_start() {
-    let fixture = machine(CLAUDE, "exit 3").await;
+    let fixture = machine(CLAUDE, "").await;
+    does_late(&fixture, "exit 3");
     let (host, go_on) = fixture.host_whose_reader_waits_at("=starting ");
     let mut engine = Delegations::new(Arc::new(host), &state(&fixture));
     is_patient(&mut engine.limits);
@@ -454,7 +476,12 @@ async fn the_end_of_a_client_is_written_and_told_after_its_start() {
     let work = chosen(&fixture, &engine, CLAUDE, "HEAD").await;
     fixture.said();
     let asking = asking(&engine, work);
+    fixture.has("asked").await;
+    let holders = Arc::strong_count(&engine);
+    fixture.lets("answer");
     fixture.has("reviewers").await;
+    is_over(&engine, holders).await;
+    // The store has nothing else to do.
     tokio::time::sleep(SHORT).await;
     assert_eq!(only(&fixture).await["ended_at"], Value::Null);
     go_on.send(()).unwrap();

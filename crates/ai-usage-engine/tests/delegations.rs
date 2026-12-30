@@ -584,18 +584,12 @@ async fn an_engine_tells_of_the_reviews_that_it_finds_before_the_jobs() {
     assert_eq!((reviews(&machine).len(), rows(&machine).len()), (1, 1));
 }
 
-/// The engine tells the reviews to end first. The jobs go on meanwhile, for a few seconds at most.
-#[tokio::test]
-async fn a_job_that_is_done_while_a_review_still_ends_was_not_stopped() {
-    const TOLD: [&str; 4] = [
-        "delegation=output-check job=",
-        "delegation=finished job=",
-        "review-attempt=stopped attempt=",
-        "review-attempt=stopped count=1 phase=shutdown",
-    ];
-    // The review hears that it has to end, and waits for the test. The job is done as soon as the review has heard it.
+/// What an engine tells that ends while a review takes its time. A job is done as soon as this review has heard that it has
+/// to end. `None` when this machine is so slow that the time of the job was over before.
+async fn told_of_a_job_that_is_done_meanwhile() -> Option<String> {
     let answer = r#"say '{"type":"item.completed","item":{"type":"agent_message","text":"It looks fine to me."}}'
 say '{"type":"turn.completed","usage":{"cached_input_tokens":50,"input_tokens":100,"output_tokens":20}}'"#;
+    // The review waits for the test.
     let work = format!(
         "case \"$(basename \"$0\")\" in
 claude) trap 'echo > \"$HOME/told\"
@@ -616,17 +610,37 @@ esac",
     let (code, said) = engine.ended().await;
     assert_eq!(code, Some(0), "{said}");
     let row = &rows(&machine)[0];
-    if row["state"] != "finished" {
-        // This machine is so slow that the time of the job was over before.
-        let earliest = Instant::from(told_at + SignedDuration::from_secs(3)).to_string();
-        assert!(
-            row["ended_at"].as_str() >= Some(&*earliest),
-            "told at {told_at}, and at {}: {}",
-            row["ended_at"],
-            row["failure_reason"]
-        );
-        return;
+    if row["state"] == "finished" {
+        return Some(said);
     }
+    let earliest = Instant::from(told_at + SignedDuration::from_secs(3)).to_string();
+    assert!(
+        row["ended_at"].as_str() >= Some(&*earliest),
+        "told at {told_at}, and at {}: {}",
+        row["ended_at"],
+        row["failure_reason"]
+    );
+    None
+}
+
+/// The engine tells the reviews to end first. The jobs go on meanwhile, for a few seconds at most.
+#[tokio::test]
+async fn a_job_that_is_done_while_a_review_still_ends_was_not_stopped() {
+    const TOLD: [&str; 4] = [
+        "delegation=output-check job=",
+        "delegation=finished job=",
+        "review-attempt=stopped attempt=",
+        "review-attempt=stopped count=1 phase=shutdown",
+    ];
+    // Where its time was over nothing is known yet, and it takes more than a slow moment for that to be so each time.
+    let mut said = None;
+    for _ in 0..5 {
+        said = told_of_a_job_that_is_done_meanwhile().await;
+        if said.is_some() {
+            break;
+        }
+    }
+    let said = said.expect("no job was done in its time");
     let places = TOLD.map(|told| {
         said.lines()
             .position(|line| line.starts_with(&format!("usage-engine {told}")))

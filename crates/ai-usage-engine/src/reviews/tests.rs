@@ -754,13 +754,18 @@ async fn a_client_that_runs_or_ends_before_it_is_written_down_is_never_set_back(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_end_of_a_client_is_written_and_told_after_its_start() {
     let fixture = Fixture::new().await;
-    fixture.does("exit 3");
+    fs::write(fixture.home.join("behaviour"), answers_late("exit 3")).unwrap();
     let (host, go_on) = fixture.host_whose_reader_waits_at("=starting ");
     let mut reviews = Reviews::new(Arc::new(host));
     is_patient(&mut reviews.limits);
     let reviews = Arc::new(reviews);
     let asking = asking(&reviews);
+    fixture.has("asked").await;
+    let holders = Arc::strong_count(&reviews);
+    fixture.lets("answer");
     let pid = fixture.reviewer().await;
+    is_over(&reviews, holders).await;
+    // The store has nothing else to do.
     tokio::time::sleep(SHORT).await;
     assert_eq!(fixture.rows()[0]["endedAt"], Value::Null);
     go_on.send(()).unwrap();
@@ -778,7 +783,8 @@ async fn the_end_of_a_client_is_written_and_told_after_its_start() {
     );
 }
 
-/// Codex has said that it runs before anybody knows its process, and can be over by the time that the store does.
+/// Codex says that it runs before anybody knows its process, and can be over by the time that the store does. What it says
+/// is in the store here from the beginning, and Claude Code stands for it.
 #[tokio::test]
 async fn a_client_that_is_over_before_it_is_written_down_is_answered_with_its_end() {
     let fixture = Fixture::new().await;
@@ -1108,15 +1114,12 @@ async fn a_review_belongs_to_its_engine_until_its_end_is_written() {
     assert_eq!(ended(&fixture, &reviews, &id).await["endedAt"], NOW);
 }
 
-/// The store refuses what follows the start of the client. Nobody would know then which process it is.
+/// The store refuses what follows the start of the client. The command fails, but the client is one of this engine, and
+/// its review is kept.
 #[tokio::test]
-async fn a_client_that_cannot_be_written_down_is_stopped_and_followed_until_it_is_gone() {
+async fn a_client_that_cannot_be_written_down_is_followed_until_its_end() {
     let fixture = Fixture::new().await;
-    // It is asked to end, and takes its time.
-    let review = format!(
-        "trap 'echo > \"$HOME/told\"' TERM\necho > \"$HOME/ready\"\n{INIT}{}",
-        until("go")
-    );
+    let review = format!("echo > \"$HOME/ready\"\n{}{INIT}{RESULT}", until("go"));
     fs::write(fixture.home.join("behaviour"), answers_late(&review)).unwrap();
     let reviews = fixture.engine();
     let asking = tokio::spawn({
@@ -1136,23 +1139,22 @@ async fn a_client_that_cannot_be_written_down_is_stopped_and_followed_until_it_i
     fixture.lets("answer");
     fixture.has("ready").await;
     let pid = fixture.reviewer().await;
-    assert!(!fixture.home.join("told").exists());
     held.ends().await;
     let failed = asking.await.unwrap();
     assert!(matches!(failed, Err(CommandFailure::NotStored(_))), "{failed:?}");
-    fixture.has("told").await;
     let rows = fixture.rows();
     let id = rows[0]["attemptId"].as_str().unwrap();
     assert_eq!((rows.len(), reviews.runs.pid_of(id)), (1, Some(pid)));
-    // The end of the engine would wait for it.
-    let mut ending = std::pin::pin!(reviews.shut_down());
-    assert!(futures_util::poll!(&mut ending).is_pending());
+    assert_eq!(
+        (&rows[0]["state"], &rows[0]["pid"]),
+        (&json!("requested"), &Value::Null)
+    );
 
+    // Nobody stops it for that.
     fixture.lets("go");
-    ending.await.unwrap();
-    is_gone(pid).await;
-    let row = fixture.row(id);
-    assert_eq!((&row["state"], &row["pid"]), (&json!("failed"), &Value::Null));
+    let row = ended(&fixture, &reviews, id).await;
+    assert_eq!((&row["state"], &row["pid"]), (&json!("finished"), &Value::Null));
+    assert_eq!(row["resultKind"], "review");
 }
 
 /// The launcher is done with a client that has ended, whatever the store still has to do.

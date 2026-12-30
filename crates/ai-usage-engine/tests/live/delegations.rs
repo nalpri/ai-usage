@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 
 use ai_usage_control::command::{Command, QualificationPurpose, ReviewTarget};
 use ai_usage_domain::executor::ExecutorHarness;
+use ai_usage_domain::instant::Instant as Stored;
+use ai_usage_platform::clock::Clock;
+use jiff::SignedDuration;
 use rustix::process::Signal;
 use serde_json::{Map, Value, json};
 
@@ -326,14 +329,26 @@ say '{"type":"turn.completed","usage":{"cached_input_tokens":50,"input_tokens":1
     let last = last["job"]["jobId"].as_str().unwrap().to_owned();
     lets(machine, "go-last");
     is_job(machine, &last, "running").await;
+    let told_at = Clock::from_environment().unwrap().now();
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0), "{said}");
-    // What comes after the start of the last job is about the end. The jobs of this engine are stopped after a few seconds
-    // though a review still ends, and on a slow machine they may then be told of first.
+    // What comes after the start of the last job is about the end, and the reviews come first.
     let mut said: Vec<&str> = said.lines().collect();
     let begins = format!("usage-engine delegation=starting job={last} ");
     let began = said.iter().position(|line| line.starts_with(&begins)).unwrap();
-    said[began + 1..].sort_by_key(|line| !line.starts_with("usage-engine review-attempt="));
+    let ends = &mut said[began + 1..];
+    let is_of_a_job = |line: &&str| !line.starts_with("usage-engine review-attempt=");
+    if !ends.is_sorted_by_key(is_of_a_job) {
+        // This engine only waits for a few seconds before it stops the jobs too. A slow machine needs that long.
+        let earliest = Stored::from(told_at + SignedDuration::from_secs(3)).to_string();
+        let rows = jobs(machine);
+        let row = rows.iter().find(|row| row["job_id"] == *last).unwrap();
+        assert!(
+            row["ended_at"].as_str() >= Some(&*earliest),
+            "told at {told_at}: {ends:#?}"
+        );
+        ends.sort_by_key(is_of_a_job);
+    }
     teller.said.extend(said.iter().flat_map(|line| [*line, "\n"]));
 
     // From now on the clients are looked at for each qualification.
