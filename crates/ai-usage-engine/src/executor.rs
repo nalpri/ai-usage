@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
+use crate::delegations;
 use crate::events;
 use crate::handed_files::HandedFiles;
 use crate::kept_exports::{Kept, KeptExports};
