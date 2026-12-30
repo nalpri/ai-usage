@@ -1,7 +1,4 @@
 //! The commands of a delegation: what a call asks of the engine, and what the client gets for its answer.
-//!
-//! The engine of the TypeScript application carries them out. The one of this workspace does not yet: it says that they
-//! failed, and the client reads `unavailable`.
 
 use ai_usage_control::command::{Command, EvaluationAuthor, QualificationPurpose};
 use ai_usage_control::output::Output;
