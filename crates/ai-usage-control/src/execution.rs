@@ -108,8 +108,8 @@ impl Execution {
 
 impl Client {
     /// Runs a command and waits for its end. An engine that is not ready, or whose store has another schema, gets no
-    /// command. When the wait ends early, by its time or by `cancelled`, the engine is asked to stop the command, and one
-    /// second later nobody waits for that either.
+    /// command. When the wait ends early, by its time or by `cancelled`, the engine is asked to stop the command, and nobody
+    /// waits for that longer than [`Timing::cancellation`](crate::client::Timing::cancellation) says.
     ///
     /// Dropping the future instead of cancelling it leaves the command running.
     pub async fn complete(
