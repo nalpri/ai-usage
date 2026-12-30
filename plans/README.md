@@ -120,10 +120,11 @@ the collectors of the local histories, pull requests and Cursor exports, the
 report with its Sessions, the Work reads, and what the operator does to tasks
 in the engine.
 
-A local campaign on a Mac continues from `3f0f0734`. Its commits are on the
-branches `mac/*` and none of them is on main. It checks on macOS, and the checks of
-its pull requests run on Linux. It claims no new scenario, because the harness needs
-Linux x64 and nobody here waits for it.
+A local campaign on a Mac continued from `3f0f0734`. Its lots were reviewed one by
+one, as the drafts below. They stand on each other and the repository only squashes,
+so one pull request from `mac/rust-integration` brings them to main together. They
+were checked on macOS, and the checks of their pull requests ran on Linux. No new
+scenario is claimed: that needs the harness on Linux x64.
 
 | Packet | Local work | State on 30 December 2026 |
 | --- | --- | --- |
