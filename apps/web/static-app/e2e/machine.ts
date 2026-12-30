@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { DelegationReviewResult } from '@ai-usage/report-core/delegation-contracts';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import { createStore, LOCAL_MACHINE, publishReport, storeSessions, upgradeStore } from './report-fixture';
 import { passProducers } from './skills-fixture';
@@ -14,7 +15,7 @@ import { type CommandRecord, followTasks, recordOf, type TaskOf } from './work-f
 
 /**
  * A machine that nothing else uses: a home and an installation of their own, and the programs of a candidate that run in
- * them. Its Codex client and its `gh` are scripts that answer what a test wrote down, so nothing leaves the machine.
+ * them. Its clients and its `gh` are scripts that answer what a test wrote down, so nothing leaves the machine.
  */
 
 export const ENGINES = ['Rust', 'TypeScript'] as const;
@@ -135,6 +136,53 @@ const reviewing = (): readonly string[] => [
   }),
 ];
 
+/** What Claude Code tells that it can be asked for. An engine needs all of it to be sure that it only reads. */
+const CLAUDE_OPTIONS = [
+  '--print',
+  '--output-format',
+  '--verbose',
+  '--session-id',
+  '--setting-sources',
+  '--tools',
+  '--strict-mcp-config',
+  '--permission-mode',
+  '--allowedTools',
+  '--disallowedTools',
+  '--model',
+  '--effort',
+  '--safe-mode',
+];
+
+/**
+ * What Claude Code does with a review: it says that it has begun, waits until the test lets it go, and hands this in. Nobody
+ * is signed in to Codex then.
+ */
+const handingIn = (review: DelegationReviewResult): readonly string[] => {
+  const ofSession = { session_id: 'session-one' };
+  return [
+    `case "$(basename "$0") $*" in`,
+    `'claude --version') say '2.1.306 (Claude Code)'; exit ;;`,
+    `'claude --help') say '${CLAUDE_OPTIONS.join(' ')}'; exit ;;`,
+    `'claude auth status') ${says({ authMethod: 'claude.ai', loggedIn: true })}; exit ;;`,
+    'codex*) exit 3 ;;',
+    'esac',
+    'cat > /dev/null',
+    'echo $$ >> "$HOME/reviewers"',
+    says({ ...ofSession, subtype: 'init', type: 'system' }),
+    // Whoever takes the file is the one that goes.
+    'until rm "$HOME/go" 2> /dev/null; do [ -d "$HOME" ] || exit 9; sleep 0.05; done',
+    says({
+      ...ofSession,
+      is_error: false,
+      num_turns: 4,
+      result: JSON.stringify(review),
+      subtype: 'success',
+      type: 'result',
+      usage: { cache_read_input_tokens: 50, input_tokens: 1000, output_tokens: 200 },
+    }),
+  ];
+};
+
 /** Who wrote the commits of a checkout. */
 const AUTHOR = {
   GIT_AUTHOR_EMAIL: 'person@example.test',
@@ -173,9 +221,10 @@ const until = async (isThere: () => boolean | Promise<boolean>, what: string): P
 };
 
 export class Machine {
+  /** All that a program of the machine is given. */
+  readonly environment: Readonly<Record<string, string>>;
   readonly home: string;
   readonly origin: string;
-  readonly #environment: Readonly<Record<string, string>>;
   readonly #programs = new Map<'engine' | 'web', ChildProcess>();
   readonly #root: string;
   readonly #storePath: string;
@@ -186,7 +235,7 @@ export class Machine {
     this.home = at('home');
     this.#storePath = at('store/usage.sqlite');
     this.origin = `http://127.0.0.1:${port}`;
-    this.#environment = {
+    this.environment = {
       AI_USAGE_DATABASE_PATH: this.#storePath,
       AI_USAGE_ENGINE_STATE_DIR: at('state'),
       AI_USAGE_HOME: this.home,
@@ -229,7 +278,7 @@ export class Machine {
    * engine may run beside it.
    */
   async ghFinds(pullRequests: readonly { readonly number: number; readonly url: string }[]): Promise<void> {
-    await this.#codexDoes(`printf '%s\\n' "$*" >> "$HOME/lookups"; echo '${JSON.stringify(pullRequests)}'`);
+    await this.#clientsDo(`printf '%s\\n' "$*" >> "$HOME/lookups"; echo '${JSON.stringify(pullRequests)}'`);
     const program = path.join(this.#root, 'programs/gh');
     if (!existsSync(program)) {
       await symlink(GH, program);
@@ -238,34 +287,48 @@ export class Machine {
 
   /** What `gh` was asked, each time that it was started. */
   async ghQuestions(): Promise<readonly string[]> {
-    const notes = path.join(this.#root, 'home/lookups');
-    return existsSync(notes) ? (await readFile(notes, 'utf8')).trim().split('\n') : [];
+    return await this.#noted('lookups');
   }
 
   /** From now on the Codex client tells this much of its weekly allowance. */
   async codexUses(usedPercent: number): Promise<void> {
-    await this.#codexDoes(...answering(usedPercent), 'ask');
+    await this.#clientsDo(...answering(usedPercent), 'ask');
   }
 
   /** From now on the Codex client ends before it tells anything. */
   async codexFails(): Promise<void> {
-    await this.#codexDoes('exit 3');
+    await this.#clientsDo('exit 3');
   }
 
   /** From now on the Codex client tells nothing, and does not end by itself. */
   async codexHangs(): Promise<void> {
-    await this.#codexDoes('stay');
+    await this.#clientsDo('stay');
   }
 
   /** From now on the Codex client reviews what an engine gives it, until the engine tells it to stop. */
   async codexReviews(): Promise<void> {
-    await this.#codexDoes(...reviewing(), 'ask');
+    await this.#clientsDo(...reviewing(), 'ask');
   }
 
   /** How often the Codex client was started. */
   async codexStarts(): Promise<number> {
-    const notes = path.join(this.#root, 'home/processes');
-    return existsSync(notes) ? (await readFile(notes, 'utf8')).trim().split('\n').length : 0;
+    return (await this.#noted('processes')).length;
+  }
+
+  /** From now on there is a Claude Code that is signed in. It hands this in for a review, once `claudeEnds` lets it. */
+  async claudeReviews(review: DelegationReviewResult): Promise<void> {
+    await this.#clientsDo(...handingIn(review));
+    await symlink(CLIENT, path.join(this.#root, 'programs/claude'));
+  }
+
+  /** Lets one review of Claude Code end: the one that it makes, or else the next one. */
+  async claudeEnds(): Promise<void> {
+    await writeFile(path.join(this.home, 'go'), '');
+  }
+
+  /** The process of each Claude Code that was given a review, in the order in which they began. */
+  async claudeReviewers(): Promise<readonly number[]> {
+    return (await this.#noted('reviewers')).map(Number);
   }
 
   /** What the operator writes in the settings. The machine is then the one of the fixtures. */
@@ -409,8 +472,15 @@ export class Machine {
     }
   }
 
-  async #codexDoes(...behaviour: readonly string[]): Promise<void> {
+  /** Every client of the machine does what is written there. */
+  async #clientsDo(...behaviour: readonly string[]): Promise<void> {
     await writeFile(path.join(this.#root, 'home/behaviour'), behaviour.join('\n'));
+  }
+
+  /** The lines that the scripts left in this file of their home. */
+  async #noted(name: string): Promise<readonly string[]> {
+    const notes = path.join(this.home, name);
+    return existsSync(notes) ? (await readFile(notes, 'utf8')).trim().split('\n') : [];
   }
 
   #start(name: 'engine' | 'web', [program, ...args]: readonly string[]): void {
@@ -419,7 +489,7 @@ export class Machine {
     }
     this.#programs.set(
       name,
-      spawn(program, args, { cwd: this.#root, env: this.#environment, stdio: ['ignore', 'ignore', 'inherit'] }),
+      spawn(program, args, { cwd: this.#root, env: this.environment, stdio: ['ignore', 'ignore', 'inherit'] }),
     );
   }
 

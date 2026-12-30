@@ -233,8 +233,7 @@ Use [Public package interfaces](public-package-interfaces.md) for import paths.
 The crates under `crates/` port the engine, the store, the reports, the web API,
 the CLI and the MCP server to Rust ([plan 163](../plans/163-rust-backend-and-static-web.md)).
 They stand beside the packages above. No script, launcher or build of the
-current application starts or bundles them, and a program that is not ported yet exits
-with status 64 without touching anything. The TypeScript application remains the
+current application starts or bundles them. The TypeScript application remains the
 product and the specification.
 
 The layers follow the ownership above, and a crate depends only on lower ones:
