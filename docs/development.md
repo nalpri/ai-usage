@@ -431,8 +431,9 @@ bun crates/ai-usage-store-writer/tests/golden/make-codex-work.js
 cargo test -p ai-usage-store-writer --test codex_work -- --include-ignored
 ```
 
-What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`) is
-asked of stand-ins, and stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
+What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`), and whose
+account Codex is signed in to right before a delegated job (`codex-app-server-client.ts`), is asked of stand-ins. What is
+said of the clients is stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
 `SEED` chooses other observations to store:
 
 ```sh
@@ -567,6 +568,18 @@ cargo test -p ai-usage-engine --bin ai-usage-engine delegations
 cargo test -p ai-usage-engine --test delegations
 ```
 
+The same service says what happens to a delegated job from the qualification of its request to its end, also when it is
+cancelled, when the engine ends and when an engine before it died, and which route it recommends for the review of a
+Session. Each scene has a checkout and a store of its own, and scripts stand in for both clients. The ignored test hands
+the same work out with the engines of both languages, and kills them on the way:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-delegation-jobs.js
+cargo test -p ai-usage-engine --bin ai-usage-engine delegations
+cargo test -p ai-usage-engine --test delegations
+cargo test -p ai-usage-engine --test live delegations -- --include-ignored
+```
+
 Build the candidate into a directory of its own, always in release mode:
 
 ```sh
@@ -586,10 +599,9 @@ interruption points and the seams of the
 `target/verification`, so neither build invalidates the other.
 
 `ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
-and `backup`. A command of a part that is not ported fails, with
-`usage-engine commandFailure=<command> reason=not-ported` on standard error.
+and `backup`. It carries out every command of the contract.
 
-Why any other command, publication or run of a source failed is in the
+Why a command, a publication or a run of a source failed is in the
 [log of events](architecture.md#reading-the-logs), as with the TypeScript engine.
 The same holds for the operations of `ai-usage-web`. It writes
 `Operation <name> failed: <cause>` on standard error only for a failure that the

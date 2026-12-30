@@ -7,11 +7,16 @@
 //! ```
 #![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
 
+mod delegated;
+#[path = "live/delegations.rs"]
+mod delegations;
 #[path = "live/exports.rs"]
 mod exports;
 mod handed;
 #[path = "live/issues.rs"]
 mod issues;
+#[path = "delegated/machine.rs"]
+mod jobs;
 #[path = "live/locks.rs"]
 mod locks;
 #[path = "reviewed/machine.rs"]

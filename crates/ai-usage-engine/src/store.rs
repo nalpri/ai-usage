@@ -1,7 +1,7 @@
 //! The one writer of the store, on a thread of its own.
 //!
-//! What is asked of it runs in the order it came in, one piece at a time, and a piece is one transaction at most. The
-//! longest one is the collection of a source, which readers see whole or not at all.
+//! What is asked of it runs in the order it came in, one piece at a time. Most pieces are one transaction, and what has to
+//! be seen whole always is: the longest one is the collection of a source.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -101,6 +101,12 @@ impl Store {
         let request = Request::Work(work);
         self.requests.send(request).await.map_err(|_| WriteError::Closed)?;
         Ok(answered.await.map_err(|_| WriteError::Closed)??)
+    }
+
+    /// How many requests have not had their turn yet.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.requests.max_capacity() - self.requests.capacity()
     }
 
     /// Ends the thread once it did what was asked before, and leaves the store as one file. One that refuses writes is not

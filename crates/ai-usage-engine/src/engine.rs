@@ -33,6 +33,8 @@ use crate::board::Board;
 use crate::commands::{Commands, Queue};
 use crate::configuration::{Configuration, ConfigurationWriter};
 use crate::control::{Control, ControlServer};
+use crate::delegations::Delegations;
+use crate::delegations::policy::Host;
 use crate::executor::Executor;
 use crate::handed_files::HandedFiles;
 use crate::kept_exports::KeptExports;
@@ -44,6 +46,7 @@ use crate::recovery::InUse;
 use crate::rendezvous_file::{PublishedRendezvous, RendezvousFileError};
 use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::reviews::Reviews;
+use crate::runs::Runs;
 use crate::schedule::state::State;
 use crate::schedule::{Collecting, Schedule, Setup};
 use crate::store::{Store, WriteError};
@@ -57,8 +60,13 @@ const QUOTA_HELPERS: &str = "quota-helpers";
 /// Once it serves, there are five at most: the rendezvous file, the commands with the sources, what runs without them, the
 /// store and the lease. With the open requests they take less than the 90 seconds after which systemd kills a service.
 const GIVING_UP: Duration = Duration::from_secs(15);
-/// The same for what runs without the commands. A review takes longer to end than a source, and its end is written then.
+/// The same for what runs without the commands. A review or a job takes longer to end than a source, and its end is
+/// written then.
 const LAST_ENDS: Duration = LONGEST_END.saturating_add(Duration::from_secs(5));
+/// How long the jobs go on at most while the reviews end. In the TypeScript engine they go on until the last review is over,
+/// however long that takes. Here the end of a job has to be written in time too.
+const HEAD_START: Duration = Duration::from_secs(3);
+const _: () = assert!(HEAD_START.saturating_add(LONGEST_END).as_millis() < LAST_ENDS.as_millis());
 
 /// What an engine is started with.
 pub(crate) struct Settings {
@@ -235,7 +243,7 @@ async fn hold_store<Done>(
         Ok(runtime) => {
             let (done, left) = work(&runtime).await;
             let over_by = runtime.settle().await;
-            // What still runs then can still write, and a review without an end is for the next start to put right.
+            // What still runs then can still write, and a review or a job without an end is for the next start to put right.
             let is_over = tokio::time::timeout_at(over_by, runtime.stop()).await == Ok(true);
             (done, if is_over { left } else { Left::Work })
         }
@@ -315,12 +323,12 @@ async fn be_found(
 struct Runtime {
     board: Arc<Board>,
     commands: Arc<Commands>,
-    /// Ends the reviews.
+    /// Ends the reviews and the jobs.
     ending: CancellationToken,
     executing: [JoinHandle<()>; 2],
     /// Ends the schedule.
     halting: CancellationToken,
-    /// Says whether the end of every review is written.
+    /// Says whether the end of every review and of every job is written.
     reviewing: JoinHandle<bool>,
     scheduling: JoinHandle<()>,
     /// When whatever runs has to be over. Set once the commands have ended, or were given up.
@@ -380,10 +388,21 @@ impl Runtime {
         recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
 
         go_on()?;
-        let files = ConfigFiles::of(paths);
-        let reviews = Reviews::new(*clock, environment.clone(), files, machine.clone(), store.clone());
-        let reviews = Arc::new(reviews);
+        let host = Arc::new(Host {
+            clock: *clock,
+            environment: environment.clone(),
+            files: ConfigFiles::of(paths),
+            jobs: Runs::default(),
+            machine: machine.clone(),
+            report: Box::new(|line| report::line(line)),
+            store: store.clone(),
+        });
+        let reviews = Arc::new(Reviews::new(Arc::clone(&host)));
         let recovered = unless_stuck(stopping, reviews.recover()).await;
+        let recovered = recovered.ok_or(StartupFailure::Unnamed)?;
+        recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
+        let delegations = Arc::new(Delegations::new(host, &paths.state));
+        let recovered = unless_stuck(stopping, delegations.recover()).await;
         let recovered = recovered.ok_or(StartupFailure::Unnamed)?;
         recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
         // They may have come with the rights that a backup or another machine gave them.
@@ -464,6 +483,7 @@ impl Runtime {
             board: Arc::clone(&board),
             clock: *clock,
             configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
+            delegations: Arc::clone(&delegations),
             exports,
             merges: Merges {
                 clock: *clock,
@@ -486,7 +506,9 @@ impl Runtime {
         let told = ending.clone();
         let reviewing = tokio::spawn(async move {
             told.cancelled().await;
-            reviews.shut_down().await.is_ok()
+            let reviews = async { reviews.shut_down().await.is_ok() };
+            let jobs = async { delegations.shut_down().await.is_ok() };
+            end_in_turn(reviews, jobs).await
         });
         board.is_now(Readiness::Ready);
         Ok(Self {
@@ -501,9 +523,9 @@ impl Runtime {
         })
     }
 
-    /// Takes no more commands, starts nothing by itself any more, and stops the sources and the reviews. Returns once the
-    /// commands that ran were told to have ended, or were given up, and says when whatever still runs has to be over. Who
-    /// comes second waits for nothing again.
+    /// Takes no more commands, starts nothing by itself any more, and stops the sources, the reviews and the jobs. Returns
+    /// once the commands that ran were told to have ended, or were given up, and says when whatever still runs has to be
+    /// over. Who comes second waits for nothing again.
     ///
     /// A command that has changed something may still wait for a source, or for the report that shows the change. So the
     /// sources are stopped after it.
@@ -520,14 +542,30 @@ impl Runtime {
         *self.settled.get_or_init(settling).await
     }
 
-    /// Waits for the programs the sources started, for the commands that cannot be stopped, and for the reviews. Says
-    /// whether the end of each review is written.
+    /// Waits for the programs the sources started, for the commands that cannot be stopped, and for the reviews and the
+    /// jobs. Says whether the end of each one is written.
     async fn stop(self) -> bool {
         let [ordinary, overtaking] = self.executing;
         // Of the others none fails: what a command or a source does wrong ends with it.
         let (_, _, _, ended) = tokio::join!(self.scheduling, ordinary, overtaking, self.reviewing);
         ended.unwrap_or(false)
     }
+}
+
+/// Stops the reviews, and then the jobs: one that is done while a review still ends was not stopped. They do not wait for
+/// longer than [`HEAD_START`], and are stopped too when the end of a review cannot be written. Says whether the end of
+/// each one is.
+async fn end_in_turn(reviews: impl Future<Output = bool>, jobs: impl Future<Output = bool>) -> bool {
+    let mut reviews = std::pin::pin!(reviews);
+    let in_time = tokio::time::timeout(HEAD_START, &mut reviews).await;
+    let reviews = async {
+        match in_time {
+            Ok(are_written) => are_written,
+            Err(_) => reviews.await,
+        }
+    };
+    let (reviews, jobs) = tokio::join!(reviews, jobs);
+    reviews && jobs
 }
 
 /// What a step on the disk gave. One that is given up may still go on.
@@ -682,9 +720,35 @@ mod tests {
         assert_eq!((runtime.settle().await, over_by), (over_by, Instant::now()));
     }
 
-    /// Its client ignores that it has to end, and whoever that left behind goes on writing. The end is written after that.
     #[tokio::test(start_paused = true)]
-    async fn a_review_is_waited_for_as_long_as_its_client_may_take_to_end() {
+    async fn the_jobs_are_stopped_once_the_reviews_are_over_or_take_too_long() {
+        let none = Duration::ZERO;
+        for (reviews, jobs_begin) in [
+            (none, none),
+            (HEAD_START / 2, HEAD_START / 2),
+            (LONGEST_END, HEAD_START),
+        ] {
+            for (is_review_written, is_job_written) in [(true, true), (false, true), (true, false)] {
+                let told = Instant::now();
+                let mut stopped = None;
+                let reviews = async {
+                    tokio::time::sleep(reviews).await;
+                    is_review_written
+                };
+                let jobs = async {
+                    stopped = Some(told.elapsed());
+                    is_job_written
+                };
+                assert_eq!(end_in_turn(reviews, jobs).await, is_review_written && is_job_written);
+                assert_eq!(stopped, Some(jobs_begin));
+            }
+        }
+    }
+
+    /// Their clients ignore that they have to end, and whoever those left behind goes on writing. The end is written after
+    /// that, and the one of the job last.
+    #[tokio::test(start_paused = true)]
+    async fn a_review_and_a_job_are_waited_for_as_long_as_their_clients_may_take_to_end() {
         let board = board();
         let commands = Arc::new(Commands::new(Arc::clone(&board), clock(), no_files()));
         let ending = CancellationToken::new();
@@ -698,8 +762,11 @@ mod tests {
             halting: CancellationToken::new(),
             reviewing: tokio::spawn(async move {
                 told.cancelled().await;
-                tokio::time::sleep(LONGEST_END + Duration::from_secs(1)).await;
-                true
+                let slowly = async || {
+                    tokio::time::sleep(LONGEST_END + Duration::from_secs(1)).await;
+                    true
+                };
+                end_in_turn(slowly(), slowly()).await
             }),
             scheduling: done(),
             settled: OnceCell::new(),

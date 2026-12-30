@@ -181,7 +181,7 @@ impl Signals {
     fn listen() -> io::Result<Self> {
         drop(signal(SignalKind::from_raw(rustix::process::Signal::XFSZ.as_raw()))?);
         Ok(Self {
-            hang_up: (!is_hang_up_ignored())
+            hang_up: (!session::is_hang_up_ignored())
                 .then(|| signal(SignalKind::hangup()))
                 .transpose()?,
             interrupt: signal(SignalKind::interrupt())?,
@@ -202,14 +202,4 @@ impl Signals {
             _ = self.terminate.recv() => TERMINATED,
         }
     }
-}
-
-/// Whether this process was started with `SIGHUP` ignored. Only Linux tells.
-fn is_hang_up_ignored() -> bool {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
-    // One bit for each signal, from the first one, in hexadecimal.
-    ignored
-        .and_then(|signals| u64::from_str_radix(signals.trim(), 16).ok())
-        .is_some_and(|signals| signals & 1 == 1)
 }
