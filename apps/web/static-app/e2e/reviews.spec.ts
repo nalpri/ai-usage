@@ -57,12 +57,13 @@ test('a session has the reviews that were made of it, and the account that may m
   await expect(detail(page).locator('[data-work-qualification-harness="claude-code"]')).toContainText(
     'Declared: account work · allowed · subscription verified',
   );
-  if (!IS_CURRENT_APPLICATION) {
-    await detail(page).getByRole('button', { name: 'Qualify now with the engine' }).press('Enter');
-    await expect(detail(page).locator('[data-work-qualification="unavailable"]')).toContainText(
-      'Engine qualification unavailable (Unavailable: The routing could not be qualified.).',
-    );
-  }
+  // No engine is there to say more. The page waits for one, and does not say that it failed.
+  const qualify = detail(page).getByRole('button', { name: 'Qualify now with the engine' });
+  await qualify.press('Enter');
+  await expect(
+    detail(page).getByRole('status').filter({ hasText: 'The engine is qualifying the routing…' }),
+  ).toBeVisible();
+  await expect(qualify).toBeDisabled();
 });
 
 test('a delegation tells what was done, what it found and how it was judged', async ({ page }) => {

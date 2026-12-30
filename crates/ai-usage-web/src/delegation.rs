@@ -1,4 +1,6 @@
-//! `delegation.settings` and `delegation.jobs`.
+//! `delegation.settings` and `delegation.jobs`, and the commands about delegations.
+
+mod commands;
 
 use std::sync::Arc;
 

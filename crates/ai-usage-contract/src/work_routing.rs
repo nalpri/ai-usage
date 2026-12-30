@@ -1,9 +1,11 @@
-//! The accounts that may review: what the settings declare of them, and what was last seen of their clients.
+//! The accounts that may review: what the settings declare of them, what was last seen of their clients, and which of them
+//! the engine would take for a Session.
 //!
 //! Nothing here allows or starts a review, and no member holds a credential. What is wrong in the settings is told by its
 //! place and a reason, never by its value. Lengths are counted in UTF-16 units.
 
 pub(crate) mod forms;
+mod qualify;
 
 use ai_usage_domain::executor;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,7 @@ use utoipa::ToSchema;
 use utoipa::openapi::schema::{Array, ArrayBuilder};
 
 use self::forms::{AccountFingerprint, texts};
+pub use self::qualify::*;
 use crate::choice::choice;
 use crate::number::Count;
 use crate::operation::{Access, Operation};
