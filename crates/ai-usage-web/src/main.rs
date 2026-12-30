@@ -35,8 +35,9 @@
 //! - Half of a surrogate pair is read as U+FFFD. So a stored text with one in it is answered with that character, and a
 //!   question with one has the fingerprint, and takes the cursors, of the same question with that character. In the
 //!   settings of routing and delegation it is a private character, so no name there is taken for another. It counts as
-//!   one character, where the other server counts the six of its escape in the size of an id or of a qualification, and in
-//!   the order of ids.
+//!   one character, where the other server counts the six of its escape in the size of an id, of a qualification or of the
+//!   source control of a row, and in the order of ids. Two pull requests of a row whose addresses differ in nothing else
+//!   are one, and the row is refused.
 //! - The days of an Overview without its advanced part, and the days and hours of `report.activityRange`, are those of the
 //!   zone, whatever the year. Before 1970 and after 2037 the other server takes the clock changes of another year for them,
 //!   but not for the advanced part.

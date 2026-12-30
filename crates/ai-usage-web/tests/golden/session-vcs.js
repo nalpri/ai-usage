@@ -175,7 +175,19 @@ const main = async () => {
     `json_set(source_row_json, '$.source.vcs.repository', json('${JSON.stringify({ ...repository, ...told })}'))`;
   /** An address may be written with characters that its canonical text encodes. */
   const inCharacters = (name) => update(setRepository({ ownerPath: name, webUrl: `https://github.com/${name}` }));
+  /** As many branches as there may be, whose name and address SQL makes of a number. */
+  const setBranches = (name, address) =>
+    update(
+      `json_set(source_row_json, '$.source.vcs.branches', json((
+        WITH RECURSIVE places(place) AS (SELECT 10 UNION ALL SELECT place + 1 FROM places WHERE place < 41),
+          names(name) AS (SELECT ${name} FROM places)
+        SELECT json_group_array(json_object('firstObservedAt', NULL, 'lastObservedAt', NULL, 'name', name,
+          'provenance', 'harness-recorded', 'webUrl', ${address})) FROM names)))`,
+    );
   const long = 'm'.repeat(257);
+  // Its canonical text is far longer.
+  const far = `a/${'\u754c'.repeat(200)}`;
+  const hash = 'a'.repeat(40);
   // Whoever has these models is asked about.
   for (const [name, change] of Object.entries({
     'longest model': update(`json_set(source_row_json, '$.model', '${long.slice(1)}')`),
@@ -212,12 +224,26 @@ const main = async () => {
         '"name":"first"', '"name":"${'b'.repeat(255)}\\ud800"')`,
     ),
     'address that is too long once it is canonical': inCharacters(`a/${'\u754c'.repeat(230)}`),
-    'context that is too large once its addresses are canonical': update(
-      `json_set(source_row_json, '$.source.vcs.branches', (
-        WITH RECURSIVE places(place) AS (SELECT 10 UNION ALL SELECT place + 1 FROM places WHERE place < 41),
-          names(name) AS (SELECT place || replace(hex(zeroblob(200)), '00', '\u754c') FROM places)
-        SELECT json_group_array(json_object('firstObservedAt', NULL, 'lastObservedAt', NULL, 'name', name,
-          'provenance', 'harness-recorded', 'webUrl', '${webUrl}/tree/' || name)) FROM names))`,
+    'context that is too large until the addresses of its branches are canonical': setBranches(
+      "'b' || place",
+      `'https://github.com' || replace(hex(zeroblob(330)), '00', '/up/..') || '/${ownerPath}/tree/' || name`,
+    ),
+    'context that is too large once the addresses of its branches are canonical': setBranches(
+      "place || replace(hex(zeroblob(200)), '00', '\u754c')",
+      `'${webUrl}/tree/' || name`,
+    ),
+    'context that is too large once the address of its commit is canonical': update(
+      `json_set(${setRepository({ ownerPath: far, webUrl: `https://github.com/${far}` })},
+        '$.source.vcs.headCommit', json('${JSON.stringify({
+          hash,
+          observedAt: null,
+          provenance: 'harness-recorded',
+          webUrl: `https://github.com/${far}/commit/${hash}`,
+        })}'),
+        '$.source.vcs.pullRequests', json((
+          WITH RECURSIVE places(place) AS (SELECT 10 UNION ALL SELECT place + 1 FROM places WHERE place < 19)
+          SELECT json_group_array(json_object('number', NULL, 'observedAt', NULL, 'repository', NULL,
+            'url', 'https://x/' || place || replace(hex(zeroblob(2019)), '00', '\u754c'))) FROM places)))`,
     ),
     'no source': update("json_remove(source_row_json, '$.source')"),
     'source that is nothing': update("json_set(source_row_json, '$.source', NULL)"),

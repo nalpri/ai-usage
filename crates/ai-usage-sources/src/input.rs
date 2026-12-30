@@ -109,10 +109,14 @@ pub(crate) struct Stamp {
 impl Stamp {
     /// Of a regular file. A link has none, whatever it leads to.
     pub(crate) fn of(path: &Path) -> Option<Self> {
-        let metadata = path.symlink_metadata().ok()?;
+        Self::of_known(&path.symlink_metadata().ok()?)
+    }
+
+    /// Of a regular file, as it was when somebody looked at it.
+    pub(crate) fn of_known(metadata: &Metadata) -> Option<Self> {
         metadata.is_file().then(|| Self {
             size: metadata.size(),
-            modified: modified(&metadata),
+            modified: modified(metadata),
             changed: nanoseconds(metadata.ctime(), metadata.ctime_nsec()),
             inode: metadata.ino(),
         })

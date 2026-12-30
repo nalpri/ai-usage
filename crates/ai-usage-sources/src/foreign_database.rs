@@ -237,7 +237,8 @@ fn is_held_alone(file: &File) -> bool {
 pub(crate) fn beside(path: &Path, suffix: &str) -> Result<Option<Stamp>, HistoryFault> {
     let path = with_suffix(path, suffix);
     match path.symlink_metadata() {
-        Ok(_) => Stamp::of(&path).map(Some).ok_or(HistoryFault::NotAFile),
+        // A second look could find that its program has taken it away.
+        Ok(metadata) => Stamp::of_known(&metadata).map(Some).ok_or(HistoryFault::NotAFile),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         // It may well be there.
         Err(error) => Err(error.into()),

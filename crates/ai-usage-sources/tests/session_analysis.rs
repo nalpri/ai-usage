@@ -3,7 +3,7 @@
 use ai_usage_platform::clock::Clock;
 use ai_usage_sources::codex_sessions::session_analysis::{Error, Harness, read};
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path, process::Command, sync::mpsc, thread, time::Duration};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
@@ -464,7 +464,10 @@ fn codex_has_no_threads_when_a_pipe_is_beside_their_database() {
         if let Some(pipe) = &pipe {
             assert!(Command::new("mkfifo").arg(pipe).status().unwrap().success());
         }
-        let answer = analyse(tmp.path(), Harness::Codex, "s").unwrap().unwrap();
+        let (tell, told) = mpsc::channel();
+        let home = tmp.path().to_owned();
+        thread::spawn(move || tell.send(analyse(&home, Harness::Codex, "s")));
+        let answer = told.recv_timeout(Duration::from_secs(60)).unwrap().unwrap().unwrap();
         assert_eq!(
             answer["detail"]["children"].as_array().unwrap().len(),
             children,
