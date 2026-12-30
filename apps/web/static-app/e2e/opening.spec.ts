@@ -2,6 +2,7 @@ import { test as base, expect, type Page, type Route } from '@playwright/test';
 import { quietMachineTest } from './machine-test';
 import { answersReader, test } from './quiet-page';
 import { staticSessions } from './report-fixture';
+import { ROUTE, WAITING } from './review-fixture';
 
 /**
  * What a reader sees while an address of the static pages is opened. The application in use sends its page whole, so its
@@ -16,6 +17,8 @@ const QUOTAS = /\/quota\/history\b/;
 const NAMES = /\/campaign\/labelOverrides\b/;
 const LIST = /\/session\/page\b/;
 const MACHINES = /\/sync\/fleet\b/;
+const ATTENTION = /\/work\/attention\b/;
+const SETTINGS = /\/delegation\/settings\b/;
 const PROVIDER_OF_THE_RAIL = /Codex.*71/;
 const OF_THE_API = /\/api\/v1\/([a-zA-Z/]+)/;
 const LOADING = 'Loading ai-usage…';
@@ -53,6 +56,8 @@ test('a document says that it loads until its page has the first answers', async
     ['/observatory', 'Observatory', START],
     ['/campaigns', 'Campaigns', START],
     ['/sync', 'Sync', MACHINES],
+    ['/work/sessions', 'Session intake', ATTENTION],
+    ['/delegation', 'Delegation', SETTINGS],
   ] as const) {
     const answer = await hold(page, operation);
     await page.goto(address);
@@ -241,6 +246,8 @@ for (const [address, unanswered, operation, figures] of [
   ['/observatory', 'the report', START, '173k observed tokens across 7 sessions.'],
   ['/observatory', 'the breakdown', BREAKDOWN, '173k observed tokens across 7 sessions.'],
   ['/sync', 'the list of machines', MACHINES, 'Current machine'],
+  ['/work/sessions', 'what waits', ATTENTION, WAITING.question],
+  ['/delegation', 'the settings', SETTINGS, ROUTE],
 ] as const) {
   test(`${address} says that ${unanswered} does not come, and Retry reads it`, async ({ page }) => {
     const answer = await hold(page, operation);

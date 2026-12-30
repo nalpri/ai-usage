@@ -107,6 +107,72 @@ describe('the client of the static pages', () => {
     expect(requests).toEqual([{ body: {}, owner: null, path: '/api/v1/report/revisionManifest' }]);
   });
 
+  test.each([
+    { effort: null, managedSettings: 'absent', model: null, safeMode: true, settingSources: [], tools: ['Read'] },
+    {
+      accountFingerprint: '0123456789abcdef',
+      approvalPolicy: 'never',
+      effort: null,
+      externalTools: 'disabled',
+      kind: 'codex-app-server',
+      managedPolicy: 'inherited',
+      model: 'gpt-5.4',
+      networkAccess: false,
+      sandbox: 'read-only',
+    },
+  ])('gives what either client of a review was started with: %j', async (members) => {
+    const reviews = {
+      attempts: [
+        {
+          acceptance: 'pending',
+          attemptId: 'review-one',
+          candidateId: 'candidate-one',
+          declared: null,
+          durationMs: null,
+          endedAt: null,
+          executorHarness: 'codex',
+          exitCode: null,
+          failureReason: null,
+          guarantee: { cliVersion: '1.2.3', ...members },
+          machineId: 'machine-one',
+          nativeSessionId: null,
+          nativeSessionRowId: null,
+          nativeTurnId: null,
+          numTurns: null,
+          requestedAt: HISTORY.generatedAt,
+          reservation: { held: true, releasedAt: null, releaseEvidence: null },
+          resultExcerpt: null,
+          resultKind: null,
+          scope: null,
+          startedAt: null,
+          state: 'running',
+          stopConfirmedAt: null,
+          stopRequestedAt: null,
+          target: {
+            checkoutOrigin: null,
+            checkoutPath: null,
+            desktopSessionId: null,
+            harness: 'codex',
+            projectLabel: null,
+            sessionTitle: null,
+            sourceSessionId: 'parser',
+          },
+          updatedAt: HISTORY.generatedAt,
+          validations: [],
+        },
+      ],
+      generatedAt: HISTORY.generatedAt,
+      skipped: 0,
+      target: null,
+      truncated: false,
+      unreadable: [],
+    };
+    answer = () => Promise.resolve(Response.json(reviews));
+    const request = { target: { harness: 'codex', sourceSessionId: 'parser' } };
+    expect<unknown>(await createBrowserWebRpcClient().workAttempts.list(request)).toEqual(reviews);
+    expect(requests).toEqual([{ body: request, owner: null, path: '/api/v1/workAttempts/list' }]);
+  });
+
   test('says who asks, as the current client does', async () => {
     await createBrowserWebRpcClient('web-query-browser').quota.history(RANGE);
     expect(requests).toMatchObject([{ owner: 'web-query-browser' }]);
@@ -150,10 +216,10 @@ describe('the client of the static pages', () => {
 
   test('fails an operation that the server does not have, and names it', async () => {
     const rpc = createBrowserWebRpcClient();
-    expect(await refusalOf(rpc.delegation.settings({}))).toMatchObject({
+    expect(await refusalOf(rpc.delegation.cancel({ jobId: 'job-one' }))).toMatchObject({
       code: 'Unavailable',
       defined: true,
-      message: 'This server does not answer delegation.settings yet.',
+      message: 'This server does not answer delegation.cancel yet.',
     });
     // This one declares no such error, so its page tells a failure of the server.
     expect(await refusalOf(rpc.runtime.reportPerfEnabled({}))).toMatchObject({
