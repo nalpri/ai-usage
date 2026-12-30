@@ -16,8 +16,8 @@ use super::*;
 use crate::delegations::worker::Telling;
 use crate::reviews::tests::reviewed::{INIT, answers_late, claude, git, until};
 use crate::reviews::tests::{
-    CLIENTS, Fixture, NOW, PATIENCE, SHORT, has_variable, is_gone, is_over, is_patient, is_there, looks_at_the_clock,
-    route, start, time_goes_on, within,
+    CLIENTS, Fixture, NOW, PATIENCE, ends, has_variable, is_gone, is_patient, is_there, looks_at_the_clock, route,
+    start, time_goes_on, within,
 };
 
 const CLAUDE: ExecutorHarness = ExecutorHarness::ClaudeCode;
@@ -188,7 +188,7 @@ async fn at_once<One, Other>(
 ) -> (One, Other) {
     let held = fixture.holds_the_store(|_| ()).await;
     let release = async {
-        tokio::time::sleep(SHORT).await;
+        fixture.store_is_wanted_by(2).await;
         held.ends().await;
     };
     let (one, other, ()) = tokio::join!(one, other, release);
@@ -311,7 +311,7 @@ async fn a_start_that_the_end_of_the_engine_overtakes_leaves_no_client() {
     let (engine, work) = ready(&fixture, CLAUDE).await;
     let held = fixture.holds_the_store(|_| ()).await;
     let asking = asking(&engine, work);
-    tokio::time::sleep(SHORT).await;
+    fixture.store_is_wanted_by(1).await;
     let ending = ending(&engine);
     within("the end", async || engine.host.jobs.is_stopping().then_some(())).await;
     held.ends().await;
@@ -465,10 +465,10 @@ async fn a_client_that_runs_or_ends_before_it_is_written_down_is_never_set_back(
 }
 
 /// It can be done at once, and whoever reads what is told may take their time.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn the_end_of_a_client_is_written_and_told_after_its_start() {
     let fixture = machine(CLAUDE, "").await;
-    does_late(&fixture, "exit 3");
+    does_late(&fixture, &format!("{}exit 3", until("go")));
     let (host, go_on) = fixture.host_whose_reader_waits_at("=starting ");
     let mut engine = Delegations::new(Arc::new(host), &state(&fixture));
     is_patient(&mut engine.limits);
@@ -479,10 +479,10 @@ async fn the_end_of_a_client_is_written_and_told_after_its_start() {
     fixture.has("asked").await;
     let holders = Arc::strong_count(&engine);
     fixture.lets("answer");
-    fixture.has("reviewers").await;
-    is_over(&engine, holders).await;
-    // The store has nothing else to do.
-    tokio::time::sleep(SHORT).await;
+    fixture.has("reads").await;
+    ends(&fixture, &engine, holders).await;
+    // Whatever was asked of the store before is done after this.
+    fixture.holds_the_store(|_| ()).await.ends().await;
     assert_eq!(only(&fixture).await["ended_at"], Value::Null);
     go_on.send(()).unwrap();
     let (job_id, state) = started(asking.await.unwrap());
@@ -504,7 +504,7 @@ async fn the_end_of_a_client_is_written_and_told_after_its_start() {
 #[tokio::test]
 async fn a_client_that_is_over_before_it_is_written_down_is_answered_with_its_end() {
     let fixture = machine(CLAUDE, "").await;
-    does_late(&fixture, "exit 3");
+    does_late(&fixture, &format!("{}exit 3", until("go")));
     fixture.change_rows(
         "CREATE TRIGGER says AFTER INSERT ON delegation_jobs BEGIN
          UPDATE delegation_jobs SET state = 'running' WHERE job_id = NEW.job_id; END",
@@ -516,7 +516,7 @@ async fn a_client_that_is_over_before_it_is_written_down_is_answered_with_its_en
     let (held, holders) = (fixture.holds_the_store(|_| ()).await, Arc::strong_count(&engine));
     fixture.lets("answer");
     fixture.has("reviewers").await;
-    is_over(&engine, holders).await;
+    ends(&fixture, &engine, holders).await;
     held.ends().await;
     let (job_id, state) = started(asking.await.unwrap());
     assert_eq!(state, JobState::Failed);

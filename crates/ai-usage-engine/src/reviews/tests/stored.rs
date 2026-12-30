@@ -277,7 +277,7 @@ async fn the_end_of_a_client_is_written_after_its_start() {
     fixture
         .left_running(left(ExecutorHarness::ClaudeCode, Some(&fixture.mark)), "")
         .await;
-    fixture.does(&format!("{INIT}{RESULT}"));
+    fixture.does(&format!("{INIT}{}{RESULT}", until("go")));
     let reviews = fixture.engine();
     let chosen = Chosen {
         checkout: "unused".to_owned(),
@@ -299,8 +299,11 @@ async fn the_end_of_a_client_is_written_after_its_start() {
     let (beginning, ending) = one_after_the_other();
     let followed = reviews.runs.follow(OLD, pid, stopping.clone());
     let following = tokio::spawn(Arc::clone(&reviews).follow(followed, launch, ending));
+    // The test holds the service, and so does whoever waits for the end.
+    ends(&fixture, &reviews, 2).await;
     is_gone(pid).await;
-    tokio::time::sleep(SHORT).await;
+    // Whatever was asked of the store before is done after this.
+    fixture.holds_the_store(|_| ()).await.ends().await;
     assert_eq!(fixture.held(), is("running", None, None));
     drop(beginning);
     following.await.unwrap();

@@ -248,14 +248,16 @@ impl Fixture {
         }
     }
 
-    /// The same, and whoever reads what is told takes no line like this one before they are let go on.
+    /// The same, and whoever reads what is told `reads` a line like this one, but takes it only once they are let go on.
     pub(crate) fn host_whose_reader_waits_at(&self, line: &'static str) -> (Host, std::sync::mpsc::Sender<()>) {
         let (go_on, may_go_on) = std::sync::mpsc::channel();
         let (said, may_go_on) = (Arc::clone(&self.said), Mutex::new(may_go_on));
+        let reads = self.home.join("reads");
         let mut host = self.host();
         host.report = Box::new(move |told| {
             let told = told.to_string();
             if told.contains(line) {
+                fs::write(&reads, "").unwrap();
                 // What this thread has let go on before does so elsewhere meanwhile.
                 tokio::task::block_in_place(|| may_go_on.lock().unwrap().recv().unwrap());
             }
@@ -350,6 +352,14 @@ impl Fixture {
         });
         has_begun.await.unwrap();
         HeldStore { end, holding }
+    }
+
+    /// Waits until this many requests wait for the store that is held.
+    pub(crate) async fn store_is_wanted_by(&self, many: usize) {
+        within("whoever wants the store", async || {
+            (self.store.waiting() == many).then_some(())
+        })
+        .await;
     }
 }
 
@@ -482,13 +492,27 @@ async fn refused(fixture: &Fixture, reviews: &Arc<Reviews>, candidate: &str) -> 
     (reason, message)
 }
 
-/// Waits until the client is over that whoever `holders` counts was about to start. Whoever starts it holds the service, and
-/// so do whoever waits for its end, from the moment that it is there, and whoever watches over it, until it is over.
-pub(crate) async fn is_over<T>(service: &Arc<T>, holders: usize) {
-    within("the end of the client", async || {
-        (Arc::strong_count(service) == holders).then_some(())
+/// Lets a client end that waits for `go`, and returns once whoever waits for its end has heard of it. `holders` is how many
+/// hold the service without that one: whoever starts the client does, and so do whoever waits for its end, from the moment
+/// that it is there, and whoever watches over it, until it is over.
+///
+/// One thread has to do all that is not the test.
+pub(crate) async fn ends<T>(fixture: &Fixture, service: &Arc<T>, holders: usize) {
+    within("whoever waits for the end of the client", async || {
+        (Arc::strong_count(service) == holders + 1).then_some(())
     })
     .await;
+    fixture.lets("go");
+    // There are fewer once the end is written and told.
+    within("the end of the client", async || {
+        (Arc::strong_count(service) <= holders).then_some(())
+    })
+    .await;
+    // Whoever watched over it wakes whoever waits for its end before that thread does anything else, and whoever is woken
+    // has had their turn before the last of these.
+    for _ in 0..3 {
+        tokio::spawn(async {}).await.unwrap();
+    }
 }
 
 /// The row of a review once its end is written.
@@ -751,10 +775,11 @@ async fn a_client_that_runs_or_ends_before_it_is_written_down_is_never_set_back(
 }
 
 /// It can be done at once, and whoever reads what is told may take their time.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn the_end_of_a_client_is_written_and_told_after_its_start() {
     let fixture = Fixture::new().await;
-    fs::write(fixture.home.join("behaviour"), answers_late("exit 3")).unwrap();
+    let review = format!("{}exit 3", until("go"));
+    fs::write(fixture.home.join("behaviour"), answers_late(&review)).unwrap();
     let (host, go_on) = fixture.host_whose_reader_waits_at("=starting ");
     let mut reviews = Reviews::new(Arc::new(host));
     is_patient(&mut reviews.limits);
@@ -764,9 +789,10 @@ async fn the_end_of_a_client_is_written_and_told_after_its_start() {
     let holders = Arc::strong_count(&reviews);
     fixture.lets("answer");
     let pid = fixture.reviewer().await;
-    is_over(&reviews, holders).await;
-    // The store has nothing else to do.
-    tokio::time::sleep(SHORT).await;
+    fixture.has("reads").await;
+    ends(&fixture, &reviews, holders).await;
+    // Whatever was asked of the store before is done after this.
+    fixture.holds_the_store(|_| ()).await.ends().await;
     assert_eq!(fixture.rows()[0]["endedAt"], Value::Null);
     go_on.send(()).unwrap();
     let (attempt, refusal) = asking.await.unwrap();
@@ -788,7 +814,8 @@ async fn the_end_of_a_client_is_written_and_told_after_its_start() {
 #[tokio::test]
 async fn a_client_that_is_over_before_it_is_written_down_is_answered_with_its_end() {
     let fixture = Fixture::new().await;
-    fs::write(fixture.home.join("behaviour"), answers_late("exit 3")).unwrap();
+    let review = format!("{}exit 3", until("go"));
+    fs::write(fixture.home.join("behaviour"), answers_late(&review)).unwrap();
     fixture.change_rows(
         "CREATE TRIGGER says AFTER INSERT ON review_attempts BEGIN
          UPDATE review_attempts SET state = 'running' WHERE attempt_id = NEW.attempt_id; END",
@@ -799,7 +826,7 @@ async fn a_client_that_is_over_before_it_is_written_down_is_answered_with_its_en
     let (held, holders) = (fixture.holds_the_store(|_| ()).await, Arc::strong_count(&reviews));
     fixture.lets("answer");
     let pid = fixture.reviewer().await;
-    is_over(&reviews, holders).await;
+    ends(&fixture, &reviews, holders).await;
     held.ends().await;
     let (attempt, refusal) = asking.await.unwrap();
     assert_eq!((attempt.state, refusal), (AttemptState::Failed, None));
@@ -1103,14 +1130,17 @@ async fn a_review_belongs_to_its_engine_until_its_end_is_written() {
     let id = begun(&reviews, ExecutorHarness::ClaudeCode).await;
     fixture.is(&id, "running").await;
     let held = fixture.holds_the_store(|_| ()).await;
-    fixture.lets("go");
+    // The test holds the service, and so does whoever waits for the end.
+    ends(&fixture, &reviews, 2).await;
     is_gone(fixture.reviewers()[0]).await;
-    tokio::time::sleep(SHORT).await;
-    // Whoever wants to stop it waits for the store, and is not told that it is not there.
-    let mut stopping = std::pin::pin!(stop(&reviews, &id));
-    assert!(tokio::time::timeout(SHORT, &mut stopping).await.is_err());
+    // Whoever wants to stop it waits for the store after the end, and is not told that it is not there.
+    let stopping = tokio::spawn({
+        let (reviews, id) = (Arc::clone(&reviews), id.clone());
+        async move { stop(&reviews, &id).await }
+    });
+    fixture.store_is_wanted_by(2).await;
     held.ends().await;
-    assert_ne!(stopping.await, AttemptStop::NotOwned);
+    assert_ne!(stopping.await.unwrap(), AttemptStop::NotOwned);
     assert_eq!(ended(&fixture, &reviews, &id).await["endedAt"], NOW);
 }
 
@@ -1154,7 +1184,10 @@ async fn a_client_that_cannot_be_written_down_is_followed_until_its_end() {
     fixture.lets("go");
     let row = ended(&fixture, &reviews, id).await;
     assert_eq!((&row["state"], &row["pid"]), (&json!("finished"), &Value::Null));
-    assert_eq!(row["resultKind"], "review");
+    assert_eq!(
+        (&row["resultKind"], &row["resultExcerpt"]),
+        (&json!("review"), &json!(FINDING))
+    );
 }
 
 /// The launcher is done with a client that has ended, whatever the store still has to do.
@@ -1406,7 +1439,7 @@ async fn a_start_that_the_end_of_the_engine_overtakes_leaves_no_client() {
     // The attempt waits for the store while the engine is told to end.
     let held = fixture.holds_the_store(|_| ()).await;
     let asking = asking(&reviews);
-    tokio::time::sleep(SHORT).await;
+    fixture.store_is_wanted_by(1).await;
     let ending = tokio::spawn({
         let reviews = Arc::clone(&reviews);
         async move { reviews.shut_down().await }

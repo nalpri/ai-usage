@@ -720,7 +720,7 @@ async fn of_two_requests_at_once_for_the_same_commits_one_starts_and_the_other_n
             tokio::join!(reviews.start(&candidate, &one), reviews.start(&candidate, &other))
         }
     });
-    tokio::time::sleep(SHORT).await;
+    fixture.store_is_wanted_by(2).await;
     held.ends().await;
     let (one, other) = asking.await.unwrap();
     let [
