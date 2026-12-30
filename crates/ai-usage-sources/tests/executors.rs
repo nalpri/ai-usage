@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use ai_usage_domain::executor::ExecutorObservation;
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::environment::Environment;
-use ai_usage_sources::executors::{ExecutorError, is_any_installed, observe};
+use ai_usage_sources::executors::{ExecutorError, claude_account, is_any_installed, observe};
 use futures_util::future::join_all;
 use rustix::process::{Pid, test_kill_process};
 use serde::Deserialize;
@@ -25,6 +25,7 @@ const PRIVATE: [&str; 5] = ["example", "org-", "secret", "account-", "SEEN"];
 
 #[derive(Deserialize)]
 struct Case {
+    account: Account,
     behaviour: String,
     calls: Vec<String>,
     clients: Vec<String>,
@@ -35,6 +36,37 @@ struct Case {
     /// `None` when the observations are not to be stored.
     observations: Option<Vec<Value>>,
     variables: BTreeMap<String, String>,
+}
+
+/// Who is signed in to Claude Code, and what was asked for that alone.
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Account {
+    account_fingerprint: Option<String>,
+    calls: Vec<String>,
+    evidence: String,
+}
+
+impl Case {
+    fn all() -> Vec<Self> {
+        serde_json::from_str(include_str!("golden/executors.json")).unwrap()
+    }
+
+    fn machine(&self) -> Machine {
+        let machine = Machine::new(&self.clients, &self.behaviour);
+        for (name, file) in &self.files {
+            std::fs::remove_file(machine.path("bin").join(name)).unwrap();
+            machine.install(name, file);
+        }
+        machine
+    }
+
+    /// Nothing that a client says of a person is told.
+    fn assert_nothing_private(&self, told: &str) {
+        for private in PRIVATE {
+            assert!(!told.contains(private), "{}: {told}", self.name);
+        }
+    }
 }
 
 struct Machine {
@@ -115,11 +147,7 @@ fn written(seen: &ExecutorObservation, root: &Path) -> Value {
 }
 
 async fn compare(case: Case) {
-    let machine = Machine::new(&case.clients, &case.behaviour);
-    for (name, file) in &case.files {
-        std::fs::remove_file(machine.path("bin").join(name)).unwrap();
-        machine.install(name, file);
-    }
+    let machine = case.machine();
     let environment = machine.environment(&case.variables);
     let has_client = case
         .clients
@@ -140,19 +168,38 @@ async fn compare(case: Case) {
         ),
     };
     assert_eq!(seen, case.observations, "{}", case.name);
-    let told = format!("{seen:?}");
-    for private in PRIVATE {
-        assert!(!told.contains(private), "{}: {told}", case.name);
-    }
+    case.assert_nothing_private(&format!("{seen:?}"));
     assert_eq!(machine.noted("calls"), case.calls, "{}", case.name);
     machine.assert_nothing_is_left(&case.name);
 }
 
 #[tokio::test]
 async fn clients_are_observed_as_the_typescript_application_observes_them() {
-    let cases: Vec<Case> = serde_json::from_str(include_str!("golden/executors.json")).unwrap();
+    let cases = Case::all();
     assert!(cases.iter().any(|case| case.observations.is_none()));
     join_all(cases.into_iter().map(compare)).await;
+}
+
+async fn compare_account(case: Case) {
+    let machine = case.machine();
+    let seen = claude_account(&machine.environment(&case.variables)).await;
+    case.assert_nothing_private(&format!("{seen:?}"));
+    let seen = Account {
+        account_fingerprint: seen.fingerprint,
+        calls: machine.noted("calls"),
+        evidence: seen.evidence,
+    };
+    assert_eq!(seen, case.account, "{}", case.name);
+    machine.assert_nothing_is_left(&case.name);
+}
+
+/// It gets one question. Neither its version nor another client has a part in the answer.
+#[tokio::test]
+async fn claude_code_is_asked_who_is_signed_in_as_the_typescript_application_asks_it() {
+    let cases = Case::all().into_iter();
+    // macOS gives a file that is no program to a shell, which `observe` shows too.
+    let cases = cases.filter(|case| case.files.is_empty() || !cfg!(target_os = "macos"));
+    join_all(cases.map(compare_account)).await;
 }
 
 #[tokio::test]

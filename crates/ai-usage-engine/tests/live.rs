@@ -14,11 +14,16 @@ mod handed;
 mod issues;
 #[path = "live/locks.rs"]
 mod locks;
+#[path = "reviewed/machine.rs"]
+mod machine;
 #[path = "live/merges.rs"]
 mod merges;
 #[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
 mod older_stores;
 mod projects;
+mod reviewed;
+#[path = "live/reviews.rs"]
+mod reviews;
 #[path = "live/settings.rs"]
 mod settings;
 mod story;
