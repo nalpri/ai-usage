@@ -19,7 +19,6 @@ use crate::status::{Readiness, Status};
 const LONGEST: Duration = Duration::from_secs(5 * 60);
 /// What a command that reads sources gets beyond one whole run of a source.
 const COLLECTION_MARGIN: Duration = Duration::from_secs(2 * 60);
-const CANCELLATION: Duration = Duration::from_secs(1);
 /// The events of others that may come before the end of a command.
 const UNRELATED_EVENTS: usize = 512;
 
@@ -138,7 +137,8 @@ impl Client {
         };
         if outcome.is_err() && matches!(progress, Progress::Sent) {
             // Whatever comes of it, the first failure is the one to tell.
-            drop(timeout(CANCELLATION, self.cancel(&execution.command_id)).await);
+            let within = self.timing().cancellation;
+            drop(timeout(within, self.cancel(&execution.command_id)).await);
         }
         outcome
     }

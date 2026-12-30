@@ -9,7 +9,6 @@ use ai_usage_control::client::Timing;
 use ai_usage_domain::json_output::stringify;
 use axum::http::{Method, StatusCode};
 use serde_json::{Map, Value, json};
-use tempfile::TempDir;
 use tokio::time::{Instant, timeout};
 
 use super::engine::{Engine, succeeded};
@@ -195,43 +194,41 @@ async fn a_page_that_waited_for_its_engine_in_vain_is_told_so_as_in_the_typescri
 async fn a_command_whose_page_left_is_taken_back_as_in_the_typescript_application() {
     for (usual, leaving) in by_operation(&golden("leaving")) {
         let path = path_of(&usual);
-        assert_eq!(leaving[0]["isTakenBack"], true, "{path}");
+        for is_early in [true, false] {
+            // The server gives up nothing by itself here, however slow the machine is.
+            let timing = Timing {
+                request: LONGEST,
+                event_idle: LONGEST,
+                cancellation: LONGEST,
+                ..Timing::default()
+            };
+            let engine = Engine {
+                timing,
+                ..Engine::ending(None)
+            };
+            engine.is_silent.send_replace(is_early);
+            let (server, _directory) = engine.server().await;
+            let request = server.post(&path, usual["request"].to_string());
+            let page = tokio::spawn(request.header("origin", &server.origin).send());
+            reached(&engine, !is_early).await;
+            page.abort();
+            server.told.assert_each(1, &path, leaving[0]).await;
 
-        let engine = Engine::ending(None);
-        engine.is_silent.send_replace(true);
-        let _server = left(&engine, &usual, leaving[0], false).await;
-        engine.is_silent.send_replace(false);
-        // Whoever would still send it listens to the engine first.
-        timeout(LONGEST, engine.is_left.cancelled()).await.unwrap();
-        assert_eq!(engine.asked(), [], "{path}");
-
-        // The server has one second to take a command back. Where the machine needs longer, another page leaves.
-        let began = Instant::now();
-        loop {
-            let engine = Engine::ending(None);
-            let _server = left(&engine, &usual, leaving[0], true).await;
-            let mut taken_back = engine.taken_back.subscribe();
-            if let Ok(command) = timeout(LONGEST / 12, taken_back.wait_for(Option::is_some)).await {
-                assert_eq!(*command.unwrap(), *engine.under_way.borrow(), "{path}");
+            if is_early {
+                engine.is_silent.send_replace(false);
+                // Whoever would still send it listens to the engine first.
+                timeout(LONGEST, engine.is_left.cancelled()).await.unwrap();
+                assert_eq!(engine.asked(), [], "{path}");
+            } else {
+                assert_eq!(leaving[0]["isTakenBack"], true, "{path}");
+                let mut taken_back = engine.taken_back.subscribe();
+                let command = timeout(LONGEST, taken_back.wait_for(Option::is_some)).await;
+                assert_eq!(*command.unwrap().unwrap(), *engine.under_way.borrow(), "{path}");
                 let methods: Vec<Method> = engine.asked().into_iter().map(|(method, ..)| method).collect();
                 assert_eq!(methods, [Method::POST, Method::DELETE], "{path}");
-                break;
             }
-            assert!(began.elapsed() < LONGEST, "nobody took {path} back");
         }
     }
-}
-
-/// A page leaves once its server listens to the engine, or once the engine has the command as well.
-async fn left(engine: &Engine, usual: &Value, told: &Value, is_asked: bool) -> (Server, TempDir) {
-    let path = path_of(usual);
-    let (server, directory) = engine.server().await;
-    let request = server.post(&path, usual["request"].to_string());
-    let page = tokio::spawn(request.header("origin", &server.origin).send());
-    reached(engine, is_asked).await;
-    page.abort();
-    server.told.assert_each(1, &path, told).await;
-    (server, directory)
 }
 
 /// The other application sends the half to its engine as it is. Here it reads as U+FFFD, so a request is refused where the

@@ -34,6 +34,7 @@ pub const QUICK: Timing = Timing {
     request: Duration::from_secs(5),
     event_idle: Duration::from_secs(5),
     reconnect: Duration::from_millis(1),
+    cancellation: Duration::from_secs(1),
 };
 
 pub struct Seen {
