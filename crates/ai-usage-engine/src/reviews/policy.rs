@@ -17,7 +17,7 @@ use ai_usage_domain::review::{JobRefusal, ReleaseEvidence};
 use ai_usage_platform::time_zone;
 use ai_usage_sources::reviews::{self as clients, FrozenRevision, ProcessScan, Revision};
 use ai_usage_store::delegations::{self, query_delegation_jobs};
-use ai_usage_store::reviews::executors::{query_executor_account_changes, query_executor_observation_history};
+use ai_usage_store::executors::{account_changes, observation_history};
 use ai_usage_store::reviews::reservations::{
     Check, Family, Holder, Pool, Target, check_review_reservations, count_review_reservations_by_pool,
     describe_review_reservation, query_review_reservations,
@@ -36,10 +36,11 @@ use ai_usage_work::delegation::settings::{Settings, catalog_revision, policy_rev
 use ai_usage_work::issues::Here;
 use ai_usage_work::routing::candidates::Known;
 use ai_usage_work::routing::declarations::Declaration;
+use ai_usage_work::routing::review_targets::ReviewTarget;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::decision::{refusal, review_targets};
+use super::decision::refusal;
 use super::{NotStarted, Reviews, quotas};
 use crate::commands::CommandFailure;
 use crate::report;
@@ -98,8 +99,8 @@ pub(super) struct Rules {
     pub(super) declarations: Vec<Declaration>,
     policy_revision: String,
     settings: Settings,
-    /// The directories that may be reviewed, with everything below them.
-    pub(super) targets: Vec<PathBuf>,
+    /// The checkouts that may be reviewed, with everything below them.
+    pub(super) targets: Vec<ReviewTarget>,
 }
 
 impl Rules {
@@ -117,13 +118,14 @@ impl Rules {
             (routing.executors, routing.review_targets.unwrap_or_default())
         });
         let (declarations, _) = Declaration::read_all(&executors, here);
+        let (targets, _) = ReviewTarget::read_all(&targets);
         Ok(Self {
             accounts: home.github.and_then(|github| github.accounts).unwrap_or_default(),
             catalog_revision,
             declarations,
             policy_revision,
             settings,
-            targets: review_targets(&targets),
+            targets,
         })
     }
 }
@@ -141,7 +143,7 @@ struct Observed {
 impl Observed {
     fn read(store: &StoreSnapshot, machine_id: &str) -> Result<Self, StoreError> {
         let zone = time_zone::of_host();
-        let changes = query_executor_account_changes(store, machine_id, &zone)?;
+        let changes = account_changes(store, machine_id, &zone)?;
         Ok(Self {
             account_changes: changes
                 .into_iter()
@@ -151,7 +153,7 @@ impl Observed {
                     machine_id: change.machine_id,
                 })
                 .collect(),
-            executors: query_executor_observation_history(store, machine_id, &zone)?,
+            executors: observation_history(store, machine_id, &zone)?,
             holders: query_review_reservations(store, machine_id)?.holders,
             quotas: quotas(store, machine_id, &zone)?,
         })
@@ -230,7 +232,9 @@ impl Reviews {
         let here = machine_id.to_owned();
         let observed = self.look(move |store| Observed::read(store, &here)).await?;
 
-        let found = clients::resolve_checkout(Path::new(&asked.checkout), &rules.targets, &self.environment).await;
+        let targets = rules.targets.iter().map(|target| PathBuf::from(&target.checkout_path));
+        let targets: Vec<PathBuf> = targets.collect();
+        let found = clients::resolve_checkout(Path::new(&asked.checkout), &targets, &self.environment).await;
         let (facts, revision) = match &found {
             Ok(found) => {
                 let accounts = rules.accounts.iter();

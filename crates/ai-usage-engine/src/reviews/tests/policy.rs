@@ -230,7 +230,7 @@ async fn a_session_whose_checkout_nobody_lets_be_reviewed_is_refused() {
     assert_eq!(fixture.rows().len(), 2);
 }
 
-/// What cannot be a whole name reads as the same sign here, whatever it was. Another directory may have it in its name.
+/// Half of a character is the name of no directory, and the sign that stands for one in other texts can be in a name.
 #[tokio::test]
 async fn a_declared_directory_whose_name_is_not_whole_lets_nothing_be_reviewed() {
     let fixture = Fixture::new().await;
@@ -242,20 +242,23 @@ async fn a_declared_directory_whose_name_is_not_whole_lets_nothing_be_reviewed()
     let reviews = fixture.engine();
     let settings = fixture.settings().to_string();
     let whole = fixture.work.to_str().unwrap();
-    for sign in [r"\ud800", r"\udc00", r"\ufffd", "\u{fffd}"] {
+    let declare = |sign: &str| {
         let declared = settings.replace(&format!(r#""{whole}""#), &format!(r#""{whole}{sign}""#));
         assert_ne!(declared, settings);
         fixture.has_settings_that_say(&declared);
+    };
+    for half in [r"\ud800", r"\udc00"] {
+        declare(half);
         let (reason, message) = refused(&fixture, &reviews, &route(CLAUDE)).await;
         assert_eq!(reason, AttemptRefusal::TargetNotAllowed);
         assert_eq!(message, format!("add routing.reviewTargets for {}", checkout.display()));
     }
-    // The same checkout may be reviewed as part of a directory whose name is whole.
-    let above = fixture.home.parent().unwrap().to_str().unwrap();
-    fixture.has_settings_that_say(&settings.replace(&format!(r#""{whole}""#), &format!(r#""{above}""#)));
-    fixture.does(&format!("{INIT}{RESULT}"));
-    let id = begun(&reviews, CLAUDE).await;
-    assert_eq!(ended(&fixture, &reviews, &id).await["state"], "finished");
+    for sign in [r"\ufffd", "\u{fffd}"] {
+        declare(sign);
+        fixture.does(&format!("{INIT}{RESULT}"));
+        let id = begun(&reviews, CLAUDE).await;
+        assert_eq!(ended(&fixture, &reviews, &id).await["state"], "finished");
+    }
 }
 
 /// The text of its path lies in a directory that may be reviewed, and the checkout itself does not.

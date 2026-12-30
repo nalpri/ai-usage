@@ -1,7 +1,6 @@
 //! Review attempts and the facts that locate their targets. The writer uses the same decoder before committing.
 
 pub(crate) mod contract;
-pub mod executors;
 pub mod reservations;
 
 use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot, schema::columns_of};

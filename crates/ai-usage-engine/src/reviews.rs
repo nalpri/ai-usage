@@ -36,9 +36,8 @@ use ai_usage_sources::reviews::{
     self as clients, Event, Events, Harness, Kind, Launch, Limits, ProcessScan, ResultKind, Spec, find_processes,
 };
 use ai_usage_store::quota_read::{QuotaFilter, latest_observations};
-use ai_usage_store::reviews::executors::query_latest_executor_observations;
 use ai_usage_store::reviews::{Attempts, Query, Session, query_review_attempts, query_review_target_resolution};
-use ai_usage_store::{StoreError, StoreSnapshot, reviews as stored};
+use ai_usage_store::{StoreError, StoreSnapshot, executors, reviews as stored};
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::reviews::{
     Evidence, Field, NewReviewAttempt, Outcome, Patch, RequestResult, ReviewTarget as StoredTarget, State, Transition,
@@ -164,7 +163,7 @@ impl Facts {
         let desktop = session.desktop_session_id.as_deref();
         Ok(Self {
             attempts: query_review_attempts(store, &query)?,
-            executors: query_latest_executor_observations(store, machine_id, &zone)?,
+            executors: executors::latest_observations(store, Some(machine_id), &zone)?.observations,
             quotas: quotas(store, machine_id, &zone)?,
             session: query_review_target_resolution(store, machine_id, harness, source, desktop)?,
         })

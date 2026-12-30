@@ -4,7 +4,6 @@
 //! Nothing here allows a review by itself: [`policy`](super::policy) comes after it.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
 use std::ptr;
 
 use ai_usage_control::command::ReviewTarget;
@@ -19,16 +18,13 @@ use ai_usage_work::routing::candidates::{Candidate, Known, candidates};
 use ai_usage_work::routing::declarations::{Declaration, DeclaredTarget};
 use ai_usage_work::routing::evaluation::evaluate;
 use ai_usage_work::routing::recommendation::Recommendation;
+use ai_usage_work::routing::review_targets::{ReviewTarget as Reviewable, checkout_of};
 use ai_usage_work::routing::{Target, TargetKind};
 use serde_json::{Map, Value, json};
 
 /// In UTF-16 units, as every length of a text here.
 const MAX_ID: usize = 512;
-const MAX_PATH: usize = 4096;
-const MAX_LABEL: usize = 256;
 const MAX_REASON: usize = 512;
-/// Of the checkouts that may be reviewed.
-const MAX_TARGETS: usize = 32;
 /// Of the processes that a sentence names.
 const MAX_NAMED: usize = 4;
 
@@ -53,59 +49,16 @@ pub(super) struct NamedCheckout {
 }
 
 impl NamedCheckout {
-    /// From what the store knows of the session. The first place that is a path counts.
+    /// From what the store knows of the session.
     pub(super) fn of(session: &Value) -> Option<Self> {
-        let places = [
-            (&session["desktop"]["worktreePath"], "desktop-worktree"),
-            (&session["desktop"]["cwd"], "desktop-cwd"),
-            (&session["session"]["sourcePath"], "served-session"),
-        ];
-        places.into_iter().find_map(|(place, origin)| {
-            let path = plain_path(place.as_str()?)?;
-            Some(Self { origin, path })
-        })
+        checkout_of(session).map(|(path, origin)| Self { origin, path })
     }
-}
-
-/// An absolute path without the slashes that say nothing. One with `.` or `..` is none, because whether it may be reviewed
-/// is told from its text.
-fn plain_path(text: &str) -> Option<String> {
-    let parts: Vec<&str> = text.split('/').filter(|part| !part.is_empty()).collect();
-    let is_plain =
-        text.starts_with('/') && is_shown(text, MAX_PATH) && parts.iter().all(|part| !matches!(*part, "." | ".."));
-    is_plain.then(|| format!("/{}", parts.join("/")))
-}
-
-fn is_shown(text: &str, maximum: usize) -> bool {
-    !text.chars().all(is_blank) && !is_longer(text, maximum) && !text.chars().any(char::is_control)
 }
 
 /// Tells the review of a session from any other one, so that asking for it again finds it.
 pub(super) fn idempotency_key(machine_id: &str, session: &ReviewTarget, checkout: Option<&NamedCheckout>) -> String {
     let path = checkout.map_or("", |checkout| checkout.path.as_str());
     sha256_hex(&[machine_id, ACTION, &session.harness, &session.source_session_id, path].join("|"))
-}
-
-/// The directories that may be reviewed with everything below them, from `routing.reviewTargets`. A wrong entry is left
-/// out alone.
-///
-/// So is a path with U+FFFD, which is also what half of a character reads as: it may name another directory than the one
-/// that was meant.
-pub(super) fn review_targets(entries: &[Value]) -> Vec<PathBuf> {
-    entries.iter().take(MAX_TARGETS).filter_map(review_target).collect()
-}
-
-fn review_target(entry: &Value) -> Option<PathBuf> {
-    let entry = entry.as_object()?;
-    let is_known = entry.keys().all(|name| name == "checkoutPath" || name == "label");
-    let is_labelled = match entry.get("label") {
-        None | Some(Value::Null) => true,
-        Some(label) => label.as_str().is_some_and(|label| is_shown(label, MAX_LABEL)),
-    };
-    let path = entry.get("checkoutPath")?.as_str()?;
-    let is_whole = !path.contains(char::REPLACEMENT_CHARACTER);
-    let path = plain_path(path).filter(|_| is_known && is_labelled && is_whole)?;
-    Some(PathBuf::from(path))
 }
 
 /// A lost review that still holds its place, and what looking for its process gave.
@@ -179,7 +132,8 @@ pub(super) struct Question<'a> {
     pub(super) known: Known<'a>,
     /// A review of the same session that goes on under another identity, such as another checkout.
     pub(super) live_attempt: Option<&'a str>,
-    pub(super) review_targets: &'a [PathBuf],
+    /// With everything below each one.
+    pub(super) review_targets: &'a [Reviewable],
     pub(super) target: &'a Target,
     pub(super) unresolved: Option<&'a Unresolved>,
 }
@@ -240,11 +194,7 @@ pub(super) fn decide(question: Question<'_>) -> Result<Chosen, Refusal> {
                        to review";
         return Err(refusal(TargetNotAllowed, message));
     };
-    if !question
-        .review_targets
-        .iter()
-        .any(|admitted| Path::new(path).starts_with(admitted))
-    {
+    if !question.review_targets.iter().any(|admitted| admitted.admits(path)) {
         return Err(refusal(
             TargetNotAllowed,
             format!("add routing.reviewTargets for {path}"),
@@ -374,7 +324,6 @@ mod tests {
     use std::sync::LazyLock;
 
     use ai_usage_domain::executor::{AuthState, ExecutorObservation, ObservationOutcome};
-    use ai_usage_domain::json_input;
     use ai_usage_domain::json_output::stringify;
     use ai_usage_domain::quota::observation::QuotaState;
     use ai_usage_domain::quota::status::{ProviderStatus, ProviderStatusSource};
@@ -523,6 +472,14 @@ mod tests {
         }
     }
 
+    /// What the reference lets be reviewed.
+    fn work() -> Reviewable {
+        Reviewable {
+            checkout_path: "/work".to_owned(),
+            label: None,
+        }
+    }
+
     /// How a request ends, in the text of the reference.
     fn ends(question: Question<'_>) -> String {
         match decide(question) {
@@ -541,7 +498,7 @@ mod tests {
             origin: "desktop-cwd",
             path: "/work/checkout".to_owned(),
         };
-        let (target, reviewed) = (session(&REFERENCE["target"]), [PathBuf::from("/work")]);
+        let (target, reviewed) = (session(&REFERENCE["target"]), [work()]);
         let mut asked = list("asked").iter();
         for route in list("routes") {
             for seen in list("observations") {
@@ -595,7 +552,7 @@ mod tests {
             let live = changed("otherLiveAttempt").map(|live| one(&live["attemptId"]));
             let candidate = changed("candidateId").map(one);
             let lost = changed("unresolvedAttempt").map(unresolved);
-            let reviewed = [PathBuf::from("/work")];
+            let reviewed = [work()];
             let found = ends(Question {
                 candidate_id: candidate.as_deref().unwrap_or(&sources.candidate_id),
                 checkout: checkout.as_ref(),
@@ -641,22 +598,11 @@ mod tests {
     fn the_settings_let_the_same_checkouts_be_reviewed_as_in_the_reference() {
         let reviewed = each(&REFERENCE["reviewed"], one);
         for case in REFERENCE["admitted"].as_array().unwrap() {
-            let targets = review_targets(case[0].as_array().unwrap());
+            let (targets, _) = Reviewable::read_all(case[0].as_array().unwrap());
             let found = reviewed
                 .iter()
-                .filter(|checkout| targets.iter().any(|admitted| Path::new(checkout).starts_with(admitted)));
+                .filter(|checkout| targets.iter().any(|admitted| admitted.admits(checkout)));
             assert_eq!(json!(found.collect::<Vec<_>>()), case[1], "{}", case[0]);
-        }
-    }
-
-    /// The reference keeps half of a character, which is the name of no directory. Here it reads as a sign that can be in
-    /// the name of one.
-    #[test]
-    fn a_name_that_is_not_whole_lets_nothing_be_reviewed() {
-        for name in [r"\ud800", r"\udfff", r"\ufffd", "\u{fffd}"] {
-            let entries = format!(r#"[{{ "checkoutPath": "/work/{name}" }}, {{ "checkoutPath": "/work/other" }}]"#);
-            let entries: Vec<Value> = json_input::from_str(&entries).unwrap();
-            assert_eq!(review_targets(&entries), [PathBuf::from("/work/other")]);
         }
     }
 

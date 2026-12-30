@@ -502,6 +502,16 @@ bun crates/ai-usage-engine/tests/golden/make-source-warnings.js
 cargo test -p ai-usage-engine --bin ai-usage-engine warnings
 ```
 
+Whether a review of a Session may begin, and what is said when it may not, from
+`packages/report-core/src/work-attempts.ts`. The ignored test asks the engines of both languages for the same reviews and
+compares what they answer, keep and say:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-review-decisions.js
+cargo test -p ai-usage-engine --bin ai-usage-engine reviews
+cargo test -p ai-usage-engine --test live reviews -- --include-ignored
+```
+
 Build the candidate into a directory of its own, always in release mode:
 
 ```sh
