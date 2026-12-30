@@ -8,6 +8,8 @@
  *
  * In all texts `<root>` is the directory. `long` says what stands for the texts that are too long to be written there, as
  * they are in the JSON of a request or of an answer.
+ *
+ * `bounds` has what the reader of the projects tells of a store with too many Sessions, or with nearly as many.
  */
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
@@ -21,7 +23,11 @@ import { CLOCK, damaged, makeSessions, publish } from './sessions.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (name) => import(path.join(root, name));
-const { handleWebRpcRequest } = await load('apps/web/src/lib/server/rpc/handler.server.ts');
+const [Effect, { handleWebRpcRequest }, { queryCurrentServedLocalProjectSources }] = await Promise.all([
+  load('node_modules/effect/dist/Effect.js'),
+  load('apps/web/src/lib/server/rpc/handler.server.ts'),
+  load('packages/usage-store/src/reader.ts'),
+]);
 
 const ORIGIN = 'http://127.0.0.1:3000';
 /** The longest text of a Skill of the library. */
@@ -675,6 +681,31 @@ const STORES = {
   'with too much':
     "UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.source.sourcePath', '/' || ordinal || hex(zeroblob(20000)))",
 };
+const withoutSession = (ordinal) => `UPDATE served_report_rows SET source_row_json = '{}' WHERE ordinal = ${ordinal}`;
+/** The added ones are all of one project. */
+const withSessions = (count) =>
+  [
+    'CREATE TEMP TABLE more AS',
+    `WITH RECURSIVE numbers (number) AS (SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < ${count - 28})`,
+    'SELECT served_report_rows.* FROM served_report_rows, numbers WHERE ordinal = 23;',
+    "UPDATE more SET ordinal = 28 + rowid, row_id = 'more-' || rowid, row_json = '{}', search_text = '';",
+    'INSERT INTO served_report_rows SELECT * FROM more;',
+    'UPDATE served_report_revisions SET row_count = (SELECT COUNT(*) FROM served_report_rows)',
+  ].join(' ');
+const BOUNDS = [
+  // Only the first 13 of these paths fit, and no Session is read after the next one.
+  `${STORES['with too much']}; ${withoutSession(13)}`,
+  `${STORES['with too much']}; ${withoutSession(14)}`,
+  withSessions(50_000),
+  withSessions(50_001),
+];
+/** One path is as long as this, and one project has 13 Sessions. */
+const withPathOf = (length) =>
+  [
+    "UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.rawProject', 'many', '$.source.sourcePath', '/many') WHERE ordinal < 13;",
+    `UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.source.sourcePath', '/' || replace(hex(zeroblob(${length})), '00', 'p')) WHERE ordinal = 23`,
+  ].join(' ');
+const MOST_BYTES_OF_PROJECTS = 512 * 1024;
 const withRoot = (place) =>
   `UPDATE served_report_rows SET source_row_json = replace(source_row_json, '<root>', '${place}')`;
 
@@ -828,6 +859,22 @@ try {
     }
     return to;
   };
+  const projectsAfter = async (statement) => {
+    const to = path.join(stores, String(Bun.nanoseconds()), 'usage-store.sqlite');
+    await damaged({ from: published, row: 0, statement, to });
+    const found = Effect.match(queryCurrentServedLocalProjectSources({ dbPath: to, now: CLOCK }), {
+      onFailure: ({ cause, reason }) => ({ message: cause instanceof Error ? cause.message : cause, reason }),
+      onSuccess: (projects) => projects,
+    });
+    return Effect.runPromise(found);
+  };
+  const longest = 1 + MOST_BYTES_OF_PROJECTS - Buffer.byteLength(JSON.stringify(await projectsAfter(withPathOf(1))));
+  const bounds = [];
+  for (const statement of [...BOUNDS, withPathOf(longest), withPathOf(longest + 1)]) {
+    const { sources, ...refusal } = await projectsAfter(statement);
+    const sessions = sources?.reduce((all, project) => all + project.sessions, 0);
+    bounds.push({ change: statement, answer: sources === undefined ? refusal : { sessions } });
+  }
   const courses = [];
   for (const [name, course] of Object.entries(COURSES)) {
     courses.push(await run(name, course, databaseOf));
@@ -838,7 +885,7 @@ try {
   );
   await Bun.write(
     path.join(import.meta.dir, 'skills.json'),
-    `{\n"clock": ${CLOCK},\n"long": ${JSON.stringify(LONG)},\n"stores": ${JSON.stringify(STORES)},\n"rows": ${lines(rows)},\n"courses": [\n${written.join(',\n')}\n]\n}\n`,
+    `{\n"clock": ${CLOCK},\n"long": ${JSON.stringify(LONG)},\n"stores": ${JSON.stringify(STORES)},\n"bounds": ${lines(bounds)},\n"rows": ${lines(rows)},\n"courses": [\n${written.join(',\n')}\n]\n}\n`,
   );
   console.log(`${courses.length} courses, ${courses.flatMap(({ steps }) => steps).length} steps`);
 } finally {
