@@ -158,13 +158,21 @@ async fn a_command_that_was_cancelled_before_is_not_sent() {
 #[tokio::test]
 async fn a_command_that_is_cancelled_before_it_is_sent_is_not_taken_back() {
     let engine = Engine::start([json(&status()), Answer::Never]).await;
-    let client = engine.client(QUICK);
+    let patience = Duration::from_secs(60);
+    let client = engine.client(Timing {
+        request: patience,
+        event_idle: patience,
+        ..QUICK
+    });
     let cancelled = CancellationToken::new();
     let execution = detect_all();
     let (outcome, ()) = tokio::join!(client.complete(&execution, &cancelled), async {
-        while engine.requests().len() < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        let follows = async {
+            while engine.requests().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(patience, follows).await.unwrap();
         cancelled.cancel();
     });
     assert_eq!(outcome.unwrap_err().code(), ErrorCode::Aborted);
