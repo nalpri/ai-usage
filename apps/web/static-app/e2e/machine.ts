@@ -166,8 +166,9 @@ const handingIn = (review: DelegationReviewResult): readonly string[] => {
     `'claude auth status') ${says({ authMethod: 'claude.ai', loggedIn: true })}; exit ;;`,
     'codex*) exit 3 ;;',
     'esac',
-    'cat > /dev/null',
+    // Also one that nobody gives anything to read is counted.
     'echo $$ >> "$HOME/reviewers"',
+    'cat > /dev/null',
     says({ ...ofSession, subtype: 'init', type: 'system' }),
     // Whoever takes the file is the one that goes.
     'until rm "$HOME/go" 2> /dev/null; do [ -d "$HOME" ] || exit 9; sleep 0.05; done',

@@ -17,6 +17,7 @@ const SOON_ENOUGH = { timeout: 60_000 };
 const STATE = 'data-work-delegation-state';
 /** The engine writes down that a client has ended, and then what it makes of the answer. */
 const CHECKED = '1 automated check)';
+const VERIFIED = `Verified: confirmed (1 by the calling model, ${CHECKED}.`;
 
 test.setTimeout(180_000);
 
@@ -65,6 +66,7 @@ const start = async (assistant: Assistant, machine: Machine, request: Delegation
 /** What the person is told of a delegation that has ended. The assistant is told the same. */
 const toldOf = async (assistant: Assistant, machine: Machine, jobId: string): Promise<DelegationJobView> => {
   const told = await commandLine<DelegationJobView>(machine, ['status', jobId]);
+  expect(told.jobId).toBe(jobId);
   const { job } = await assistant.uses<{ readonly job: DelegationJobView }>('delegation.status', { jobId });
   expect(job).toEqual(told);
   return told;
@@ -125,28 +127,33 @@ for (const kind of IS_CURRENT_APPLICATION ? [] : ENGINES) {
       const request = await prepare(machine, kind);
       await machine.claudeEnds();
       const jobId = await start(assistant, machine, request);
-      await open(page);
-      const review = delegation(page, jobId);
-      await expect(review).toContainText(CHECKED, SOON_ENOUGH);
+      const checks = async () => (await commandLine<DelegationJobView>(machine, ['status', jobId])).evaluations;
+      await expect.poll(checks, SOON_ENOUGH).toMatchObject({ automatedChecks: [{ author: 'automated-check' }] });
 
       const evaluation = { kind: 'verification', note: 'Line 1 is as it says.', verdict: 'confirmed' };
       expect(await assistant.uses('delegation.evaluate', { evaluation, jobId })).toEqual({
         evaluationId: expect.any(String),
         refusal: null,
       });
+      const verifications = [{ author: 'calling-model', authorLabel: ASSISTANT, ...evaluation }];
+      expect(await toldOf(assistant, machine, jobId)).toMatchObject({
+        evaluations: { acceptance: null, acceptances: [], verifications },
+        status: { accepted: 'pending', executed: 'succeeded', verified: 'confirmed' },
+      });
+
+      await open(page);
+      const review = delegation(page, jobId);
+      await expect(review).toContainText(VERIFIED);
+      await expect(review).toContainText('Accepted: pending — not recorded by you.');
       await review.getByLabel('Note (optional)').fill('The next commit explains it.');
       await press(page, button(review, 'Accept'));
       await expect(status(review, 'Recorded as accepted by you ')).toBeVisible(SOON_ENOUGH);
       await expect(review).toContainText('Accepted: accepted (recorded ', SOON_ENOUGH);
-      await expect(review).toContainText('Verified: confirmed (1 by the calling model, 1 automated check).');
+      await expect(review).toContainText(VERIFIED);
 
+      const acceptance = { author: 'operator', authorLabel: 'web', note: 'The next commit explains it.' };
       expect(await toldOf(assistant, machine, jobId)).toMatchObject({
-        evaluations: {
-          acceptances: [
-            { author: 'operator', authorLabel: 'web', note: 'The next commit explains it.', verdict: 'accepted' },
-          ],
-          verifications: [{ author: 'calling-model', authorLabel: ASSISTANT, ...evaluation }],
-        },
+        evaluations: { acceptances: [{ ...acceptance, verdict: 'accepted' }], verifications },
         status: { accepted: 'accepted', executed: 'succeeded', verified: 'confirmed' },
       });
     });
@@ -176,6 +183,10 @@ for (const kind of IS_CURRENT_APPLICATION ? [] : ENGINES) {
       expect(await toldOf(assistant, machine, second)).toMatchObject({
         state: 'cancelled',
         status: { executed: 'cancelled' },
+      });
+      expect(await toldOf(assistant, machine, first)).toMatchObject({
+        state: 'finished',
+        status: { executed: 'succeeded' },
       });
       await expect(delegation(page, first)).toHaveAttribute(STATE, 'finished');
       const reviewers = await machine.claudeReviewers();
