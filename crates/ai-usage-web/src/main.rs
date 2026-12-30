@@ -19,6 +19,9 @@
 //! - A client that closes its half of the connection after a request gets no answer: this is how a page that leaves looks,
 //!   and its read of the store is given up.
 //! - A read of the store fails after 45 seconds.
+//! - `session.detail` reads two histories at a time, and another page waits for its turn. The other server reads as many
+//!   as it is asked for. They are in the home of the engine, which `AI_USAGE_HOME` can name, where the other server looks in
+//!   `HOME` only. A server that has to stop gives them up, and refuses.
 //! - `workAttempts.start`, `workRouting.qualify`, `delegation.saveSettings` and `delegation.simulate` refuse a request with
 //!   half of a surrogate pair in it. The other server hands it to its engine as it is.
 //! - A change of the files of the Skills that has begun has ten more seconds once the server has to stop. The other server
@@ -75,13 +78,13 @@ mod perf;
 mod project_group;
 mod question;
 mod quota;
+mod readers;
 mod report;
 mod services;
 mod session;
 mod settings;
 mod skills;
 mod source_control;
-mod store_readers;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -111,9 +114,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::idle::{ClientConnection, IDLE, IdleListener};
-use crate::output::{Outputs, tell_listening, tell_no_pages};
+use crate::output::{Outputs, tell_defect, tell_listening, tell_no_pages};
 use crate::pages::{Pages, PagesError};
 use crate::services::{Places, Services};
+use crate::session::keep_defects_private;
 use crate::settings::{Settings, SettingsError};
 
 #[global_allocator]
@@ -144,6 +148,7 @@ enum StartError {
 }
 
 fn main() -> ExitCode {
+    keep_defects_private(tell_defect);
     let ended = Runtime::new().map_err(StartError::from).and_then(|runtime| {
         let ended = runtime.block_on(run());
         // The search for a host may still run on a thread of its own, and a read of the store is only told to stop.

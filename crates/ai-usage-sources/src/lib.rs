@@ -2,8 +2,9 @@
 //! normalized observations, warnings and checkpoints they return. The Rust counterpart of `packages/local-collectors`
 //! and of the history readers of `packages/local-machine`.
 //!
-//! A source publishes nothing and opens no usage database. The web server, the CLI and the MCP server never depend on
-//! this crate, directly or not.
+//! A source publishes nothing and opens no usage database. The web server reaches this crate through
+//! `ai-usage-session-detail` alone, which reads one Session when a page asks for it. The CLI and the MCP server never
+//! depend on it, directly or not.
 
 mod cache;
 pub mod checkouts;

@@ -1674,6 +1674,98 @@
         }
       }
     },
+    "/api/v1/session/detail": {
+      "post": {
+        "summary": "The prompts, the turns and the sub-agents of a local Session, from the history of its harness.",
+        "operationId": "session.detail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionDetailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDetailResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Forbidden": "#/components/schemas/ForbiddenRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
     "/api/v1/session/lookup": {
       "post": {
         "summary": "One Session, by the identity of its row or by what its harness calls it.",
@@ -17520,6 +17612,760 @@
             "true": "#/components/schemas/ReadSessionCampaignChildren"
           }
         }
+      },
+      "SessionDetail": {
+        "type": "object",
+        "description": "A Session as the history of its harness tells it. It is 2 MiB of JSON at most.\n\nEvery part of it is within `startedAt` and `endedAt`.",
+        "required": [
+          "activeDurationMs",
+          "children",
+          "coverage",
+          "durationStatus",
+          "efforts",
+          "elapsedDurationMs",
+          "endedAt",
+          "idleDurationMs",
+          "interactions",
+          "models",
+          "observedAt",
+          "phases",
+          "prompts",
+          "promptsTruncated",
+          "sourceSessionId",
+          "startedAt",
+          "turns",
+          "turnsStatus"
+        ],
+        "properties": {
+          "activeDurationMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "For how long its turns ran, two at the same time counted once. Null when nothing was timed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailChildLink"
+            },
+            "maxItems": 512
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/SessionDetailCoverage"
+          },
+          "durationStatus": {
+            "$ref": "#/components/schemas/SessionDetailTimingStatus"
+          },
+          "efforts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1
+            },
+            "maxItems": 256
+          },
+          "elapsedDurationMs": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "endedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "idleDurationMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "The rest of the elapsed time."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "interactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailInteraction"
+            },
+            "maxItems": 2048
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1
+            },
+            "maxItems": 256
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When the history was read."
+          },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailPhase"
+            },
+            "maxItems": 256
+          },
+          "prompts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailPrompt"
+            },
+            "maxItems": 1024
+          },
+          "promptsTruncated": {
+            "type": "boolean",
+            "description": "There was more in the prompts than there is here."
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "description": "As its harness names it.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "turns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailTurn"
+            },
+            "maxItems": 1024
+          },
+          "turnsStatus": {
+            "$ref": "#/components/schemas/SessionDetailCoverageStatus"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailAvailable": {
+        "type": "object",
+        "required": ["consistency", "detail", "revision", "status"],
+        "properties": {
+          "consistency": {
+            "$ref": "#/components/schemas/SessionDetailConsistency"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/SessionDetail"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["available"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailCannotCompare": {
+        "type": "object",
+        "description": "Nothing differs, and one of the two does not know the tokens.",
+        "required": ["checkedFields", "reason", "status"],
+        "properties": {
+          "checkedFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailComparableField"
+            },
+            "maxItems": 7
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["insufficient-comparable-facts"]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["cannot-compare"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailChildEvidence": {
+        "type": "string",
+        "description": "What links the two Sessions. A thread edge does not tell the turn, a tool call does.",
+        "enum": [
+          "claude-agent-link",
+          "claude-agent-meta",
+          "codex-thread-edge",
+          "opencode-session-parent"
+        ]
+      },
+      "SessionDetailChildLink": {
+        "type": "object",
+        "description": "Another Session that this one started.",
+        "required": [
+          "agentType",
+          "evidence",
+          "label",
+          "sourceSessionId",
+          "spawnTurnIndex"
+        ],
+        "properties": {
+          "agentType": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/SessionDetailChildEvidence"
+          },
+          "label": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "description": "As its harness names it, which is also what a row of the report has.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "spawnTurnIndex": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "The `index` of the turn that started it. Null when that is not recorded."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailComparableField": {
+        "type": "string",
+        "description": "What a report and a history both say of a Session, in the order in which they are compared.",
+        "enum": [
+          "calls",
+          "duration",
+          "model-attribution",
+          "coverage",
+          "tokens",
+          "tools",
+          "turns"
+        ]
+      },
+      "SessionDetailConsistency": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SessionDetailMatchesReport"
+          },
+          {
+            "$ref": "#/components/schemas/SessionDetailDiffersFromReport"
+          },
+          {
+            "$ref": "#/components/schemas/SessionDetailCannotCompare"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "status",
+          "mapping": {
+            "cannot-compare": "#/components/schemas/SessionDetailCannotCompare",
+            "differs-from-report": "#/components/schemas/SessionDetailDiffersFromReport",
+            "matches-report": "#/components/schemas/SessionDetailMatchesReport"
+          }
+        }
+      },
+      "SessionDetailCostKind": {
+        "type": "string",
+        "enum": ["approximate", "reported", "unknown"]
+      },
+      "SessionDetailCoverage": {
+        "type": "object",
+        "description": "How much of the history the detail holds, for each of its parts.",
+        "required": [
+          "childDiscovery",
+          "grouping",
+          "interactionAttribution",
+          "promptBodies",
+          "recordedTiming"
+        ],
+        "properties": {
+          "childDiscovery": {
+            "$ref": "#/components/schemas/SessionDetailCoverageFact"
+          },
+          "grouping": {
+            "$ref": "#/components/schemas/SessionDetailCoverageFact"
+          },
+          "interactionAttribution": {
+            "$ref": "#/components/schemas/SessionDetailCoverageFact"
+          },
+          "promptBodies": {
+            "$ref": "#/components/schemas/SessionDetailCoverageFact"
+          },
+          "recordedTiming": {
+            "$ref": "#/components/schemas/SessionDetailCoverageFact"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailCoverageFact": {
+        "type": "object",
+        "required": ["omittedCount", "reasons", "status"],
+        "properties": {
+          "omittedCount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "How much is missing. Null when nobody knows."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailCoverageReason"
+            },
+            "description": "Why. Empty when the part is complete.",
+            "maxItems": 16
+          },
+          "status": {
+            "$ref": "#/components/schemas/SessionDetailCoverageState"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailCoverageReason": {
+        "type": "string",
+        "enum": [
+          "ancestry-budget",
+          "ancestry-conflict",
+          "ancestry-cycle",
+          "child-budget",
+          "child-metadata-unreadable",
+          "child-result-missing",
+          "harness-no-child-evidence",
+          "harness-no-spawn-evidence",
+          "interaction-budget",
+          "prompt-body-budget",
+          "prompt-budget",
+          "record-budget",
+          "record-malformed",
+          "record-oversized",
+          "thread-metadata-unreadable",
+          "timing-not-recorded",
+          "timing-rejected",
+          "turn-budget",
+          "unattributed-activity"
+        ]
+      },
+      "SessionDetailCoverageState": {
+        "type": "string",
+        "enum": ["complete", "partial", "unavailable"]
+      },
+      "SessionDetailCoverageStatus": {
+        "type": "string",
+        "enum": ["partial", "recorded"]
+      },
+      "SessionDetailDiffersFromReport": {
+        "type": "object",
+        "required": ["checkedFields", "differingFields", "status"],
+        "properties": {
+          "checkedFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailComparableField"
+            },
+            "maxItems": 7
+          },
+          "differingFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailComparableField"
+            },
+            "description": "Some of the checked ones.",
+            "maxItems": 7,
+            "minItems": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": ["differs-from-report"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailEffortKind": {
+        "type": "string",
+        "enum": ["default", "recorded", "unavailable"]
+      },
+      "SessionDetailInteraction": {
+        "type": "object",
+        "description": "A call that starts a sub-agent, or that writes to one.",
+        "required": [
+          "at",
+          "childSourceSessionId",
+          "kind",
+          "label",
+          "toolUseId",
+          "turnIndex"
+        ],
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "childSourceSessionId": {
+            "type": ["string", "null"],
+            "description": "One of the `children`. Null when the result of the call did not name it.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionDetailInteractionKind"
+          },
+          "label": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "toolUseId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "turnIndex": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "The `index` of its turn. Null when the call belongs to none that is known."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailInteractionKind": {
+        "type": "string",
+        "enum": ["message", "spawn"]
+      },
+      "SessionDetailInterval": {
+        "type": "object",
+        "required": ["endAt", "startAt"],
+        "properties": {
+          "endAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "startAt": {
+            "$ref": "#/components/schemas/Instant"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailMatchesReport": {
+        "type": "object",
+        "required": ["checkedFields", "status"],
+        "properties": {
+          "checkedFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailComparableField"
+            },
+            "maxItems": 7
+          },
+          "status": {
+            "type": "string",
+            "enum": ["matches-report"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailPhase": {
+        "type": "object",
+        "description": "The work of one model with one effort, from its first call to its last.",
+        "required": [
+          "cost",
+          "costKind",
+          "effort",
+          "effortKind",
+          "endAt",
+          "model",
+          "startAt",
+          "tokens"
+        ],
+        "properties": {
+          "cost": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "In US dollars. Null when a price is not known."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "costKind": {
+            "$ref": "#/components/schemas/SessionDetailCostKind"
+          },
+          "effort": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "effortKind": {
+            "$ref": "#/components/schemas/SessionDetailEffortKind"
+          },
+          "endAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "startAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/SessionDetailTokenCounts"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailPrompt": {
+        "type": "object",
+        "required": ["id", "text", "timestamp", "truncated"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "Empty when the text is left out, and then `truncated` is true.",
+            "maxLength": 32768
+          },
+          "timestamp": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailRequest": {
+        "type": "object",
+        "required": ["revision", "rowId"],
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "rowId": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailResponse": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SessionDetailAvailable"
+          },
+          {
+            "$ref": "#/components/schemas/SessionDetailUnavailable"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "status",
+          "mapping": {
+            "available": "#/components/schemas/SessionDetailAvailable",
+            "unavailable": "#/components/schemas/SessionDetailUnavailable"
+          }
+        }
+      },
+      "SessionDetailTimingStatus": {
+        "type": "string",
+        "description": "How many of the turns were timed: all, some or none.",
+        "enum": ["recorded", "partial", "unavailable"]
+      },
+      "SessionDetailTokenCounts": {
+        "type": "object",
+        "required": ["cacheRead", "cacheWrite", "input", "output", "total"],
+        "properties": {
+          "cacheRead": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "cacheWrite": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "input": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "output": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The sum of the others."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailTurn": {
+        "type": "object",
+        "description": "What followed one or more prompts, up to the next one.",
+        "required": [
+          "calls",
+          "cost",
+          "costKind",
+          "durationMs",
+          "effort",
+          "effortKind",
+          "endAt",
+          "index",
+          "intervals",
+          "model",
+          "promptIds",
+          "startAt",
+          "timingStatus",
+          "tokens",
+          "tools"
+        ],
+        "properties": {
+          "calls": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "Null when the harness does not record them."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "In US dollars. Null when a price is not known."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "costKind": {
+            "$ref": "#/components/schemas/SessionDetailCostKind"
+          },
+          "durationMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "Of its `intervals`, two at the same time counted once. Null when it was not timed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "effort": {
+            "type": ["string", "null"],
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "effortKind": {
+            "$ref": "#/components/schemas/SessionDetailEffortKind"
+          },
+          "endAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "index": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Names the turn in this detail."
+          },
+          "intervals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionDetailInterval"
+            },
+            "description": "When it ran, as the harness recorded it.",
+            "maxItems": 2048
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "promptIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1
+            },
+            "maxItems": 1024
+          },
+          "startAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "timingStatus": {
+            "type": "string",
+            "enum": ["recorded", "unavailable"]
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/SessionDetailTokenCounts"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailUnavailable": {
+        "type": "object",
+        "required": ["message", "reason", "status"],
+        "properties": {
+          "lastReadFromLocalHistoryAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When the history still had this Session, as far as the store knows. Only with `not-found`."
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1
+          },
+          "reason": {
+            "$ref": "#/components/schemas/SessionDetailUnavailableReason"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["unavailable"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionDetailUnavailableReason": {
+        "type": "string",
+        "enum": [
+          "history-unavailable",
+          "not-found",
+          "not-local",
+          "report-provenance-unavailable",
+          "report-row-not-found",
+          "revision-expired",
+          "unsupported"
+        ]
       },
       "SessionFieldFilters": {
         "type": "object",

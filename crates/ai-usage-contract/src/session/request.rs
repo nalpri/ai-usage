@@ -327,6 +327,41 @@ fn query(reader: &mut Reader, value: Value) -> Option<SessionQuery> {
     })
 }
 
+/// Declares a question about the Session behind one row of a revision.
+macro_rules! row_request {
+    ($name:ident) => {
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, utoipa::ToSchema)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        pub struct $name {
+            pub revision: crate::text::Revision,
+            #[schema(min_length = 1, max_length = 512)]
+            pub row_id: String,
+        }
+
+        impl crate::request::Request for $name {
+            const NO_OBJECT: &'static str = "Expected object";
+
+            fn of_members(
+                members: serde_json::Map<String, serde_json::Value>,
+            ) -> Result<Self, Vec<crate::request::Issue>> {
+                let (revision, row_id) = crate::session::request::row_of(members)?;
+                Ok(Self { revision, row_id })
+            }
+        }
+    };
+}
+pub(crate) use row_request;
+
+pub(crate) fn row_of(mut members: Map<String, Value>) -> Result<(Revision, String), Vec<Issue>> {
+    let mut reader = Reader::default();
+    reader.known(&members, &["revision", "rowId"]);
+    let revision = reader.member(&mut members, "revision", |reader, value| revision(reader, &value));
+    let row_id = reader.member(&mut members, "rowId", |reader, value| {
+        reader.bounded_text(value, 1, 512)
+    });
+    reader.finish(revision.zip(row_id))
+}
+
 pub(crate) fn revision(reader: &mut Reader, value: &Value) -> Option<Revision> {
     match value.as_str().and_then(Revision::parse) {
         Some(revision) => Some(revision),

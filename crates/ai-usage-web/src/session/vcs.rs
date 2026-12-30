@@ -8,12 +8,9 @@ use ai_usage_contract::session::{
 };
 use ai_usage_domain::pull_request::GITHUB;
 use ai_usage_platform::clock::Clock;
-use ai_usage_store::local_machine::local_machine;
 use ai_usage_store::served::ServedRevision;
-use ai_usage_store::source_row::SourceRow;
-use ai_usage_store::text_order::TextOrder;
+use ai_usage_store::session_anchor::{Locality, SessionAnchor};
 use ai_usage_store::{StoreError, StoreSnapshot};
-use serde_json::Value;
 
 use crate::operation::{Answer, Encoded, Failure};
 use crate::services::Services;
@@ -54,70 +51,23 @@ fn head_of(
     request: &SessionVcsResolveRequest,
     clock: Clock,
 ) -> Result<Result<Head, Reason>, StoreError> {
-    let revision = request.revision.as_str();
-    ServedRevision::read_when(snapshot, Some(revision), || clock.now().as_millisecond(), |_| Ok(()))?;
-    // The presentation row has neither the authority nor the original source. Both reads use the same transaction.
-    let anchor = snapshot.read("session-detail-anchor", |connection| {
-        let mut statement = connection.prepare(
-            "SELECT ordinal, source_authority, source_row_json FROM served_report_rows
-             WHERE revision = ? AND row_id = ? ORDER BY ordinal LIMIT 2",
-        )?;
-        let mut rows = statement.query((revision, &request.row_id))?;
-        let Some(row) = rows.next()? else {
-            return Ok(None);
-        };
-        let authority: String = row.get(1)?;
-        let order = TextOrder::new()?;
-        let source = SourceRow::parse(row.get(0)?, request.row_id.clone(), &row.get::<_, String>(2)?, &order)?;
-        let is_told = rows.next()?.is_none() && can_tell_models(&source, &order);
-        Ok(is_told.then_some((authority, source)))
+    let revision = Some(request.revision.as_str());
+    let now = || clock.now().as_millisecond();
+    let anchor = ServedRevision::read_when(snapshot, revision, now, |revision| {
+        SessionAnchor::read(revision, &request.row_id)
     })?;
     Ok(local_head(snapshot, anchor))
 }
 
-/// The TypeScript application reads the whole anchor of the page first, and refuses one whose models it cannot tell: a name
-/// that is too long, or two that sort as one. Nothing is told of several models without a segment for each.
-fn can_tell_models(row: &SourceRow, order: &TextOrder) -> bool {
-    let list = |name: &str| row.member(name).and_then(Value::as_array);
-    let mut models: Vec<&str> = match list("modelSegments") {
-        Some(segments) => segments
-            .iter()
-            .filter_map(|segment| segment.get("model")?.as_str())
-            .collect(),
-        None if list("models").is_some_and(|models| models.len() > 1) => Vec::new(),
-        None => row.member("model").and_then(Value::as_str).into_iter().collect(),
-    };
-    models.sort_by(|left, right| order.compare(left, right));
-    models
-        .iter()
-        .all(|model| row.stored(model).encode_utf16().count() <= 256)
-        && models.windows(2).all(|pair| order.compare(pair[0], pair[1]).is_lt())
-}
-
-fn local_head(snapshot: &StoreSnapshot, anchor: Option<(String, SourceRow)>) -> Result<Head, Reason> {
+fn local_head(snapshot: &StoreSnapshot, anchor: Option<SessionAnchor>) -> Result<Head, Reason> {
     let missing = Reason::ProvenanceUnavailable;
-    let (authority, row) = anchor.ok_or(missing)?;
-    for (name, maximum) in [("machineId", 512), ("sourceSessionId", 512), ("harnessKey", 256)] {
-        if row
-            .source_text(name)
-            .is_some_and(|text| text.encode_utf16().count() > maximum)
-        {
-            return Err(missing);
-        }
+    let anchor = anchor.ok_or(missing)?;
+    match anchor.locality(snapshot) {
+        Locality::Local => {}
+        Locality::NotLocal | Locality::UnknownHere => return Err(Reason::NotLocal),
+        Locality::Untold => return Err(missing),
     }
-    match authority.as_str() {
-        "local-observed" => {}
-        "portable-opaque" => return Err(Reason::NotLocal),
-        _ => return Err(missing),
-    }
-    let source = row.member("source").ok_or(missing)?;
-    let machine = source.get("machineId").and_then(Value::as_str).ok_or(missing)?;
-    // SQLite holds U+FFFD for half of a character, so a name with one is not the name that it has for this machine.
-    if row.stored(machine) != machine || local_machine(snapshot).map_err(|_| Reason::NotLocal)?.id != machine {
-        return Err(Reason::NotLocal);
-    }
-    let context = source.get("vcs").ok_or(missing)?;
-    let mut vcs: VcsContext = serde_json::from_value(context.clone()).map_err(|_| missing)?;
+    let mut vcs: VcsContext = serde_json::from_value(anchor.vcs.ok_or(missing)?).map_err(|_| missing)?;
     let repository = vcs.repository.ok_or(missing)?;
     let branch = vcs.branches.pop().ok_or(missing)?.name;
     if repository.host != GITHUB {

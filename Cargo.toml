@@ -20,6 +20,7 @@ ai-usage-control = { path = "crates/ai-usage-control" }
 ai-usage-domain = { path = "crates/ai-usage-domain" }
 ai-usage-platform = { path = "crates/ai-usage-platform" }
 ai-usage-reports = { path = "crates/ai-usage-reports" }
+ai-usage-session-detail = { path = "crates/ai-usage-session-detail" }
 ai-usage-skills = { path = "crates/ai-usage-skills" }
 ai-usage-sources = { path = "crates/ai-usage-sources" }
 ai-usage-store = { path = "crates/ai-usage-store" }

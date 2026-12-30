@@ -242,7 +242,7 @@ The layers follow the ownership above, and a crate depends only on lower ones:
 | --- | --- |
 | Programs | `ai-usage-engine`, `ai-usage-web`, `ai-usage-cli`, `ai-usage-mcp`, `ai-usage-seams` |
 | Work | `ai-usage-work` |
-| Reports and writer | `ai-usage-reports`, `ai-usage-store-writer` |
+| Reports, histories and writer | `ai-usage-reports`, `ai-usage-session-detail`, `ai-usage-store-writer` |
 | Access | `ai-usage-control`, `ai-usage-sources`, `ai-usage-store` |
 | Configuration and API types | `ai-usage-config`, `ai-usage-contract` |
 | Skills | `ai-usage-skills` |
@@ -250,9 +250,12 @@ The layers follow the ownership above, and a crate depends only on lower ones:
 
 Only the engine writes, so only `ai-usage-engine` depends on the writer, along
 with `ai-usage-seams`, which exists for the [verification harness](verification-harness.md)
-and in no production build. The web server, the CLI and the MCP server cannot
-reach the sources, even through another crate. SQLite itself is open to the
-store, the writer and the sources, which read the database of a harness.
+and in no production build. The CLI and the MCP server cannot reach the sources,
+even through another crate. The web server can through `ai-usage-session-detail`
+alone, which has a single read: the chronology of one Session. That crate cannot
+reach the store, so the web server is what holds a Session against the report
+before it asks for one. SQLite itself is open to the store, the writer and the
+sources, which read the database of a harness.
 
 The check refuses a list of known database, runtime and network crates below the
 domain. That is no guarantee: another crate can do the same, and the check does
@@ -300,6 +303,15 @@ others know. The four commands of the pages go
 through `/api/source-control/command`. A page learns that a command was taken,
 not how it ended. Both ends speak the private protocol of the engine, so either
 web server works with either engine.
+
+The panel of a Session shows what its harness wrote down of it, which the web server reads
+when it is asked, as the TypeScript server does. The anchor and the identity of the machine
+come from one snapshot of the store, which is given back before a history is opened. Two
+histories at most are read at once, on threads of their own, so that a long one holds up
+neither the panel of another page nor any other request, and the engine keeps most of the
+disk. A page that leaves gives its read up, and so does a server that has to stop. What is
+wrong with a history is told without a word of it, also where a program would tell its own
+defects.
 
 The files of the [Skills](skills-management.md) are the ones that the web server changes
 itself, as in the TypeScript server. Four requests at most work on them at once, on threads

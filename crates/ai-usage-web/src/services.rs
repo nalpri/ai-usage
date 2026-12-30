@@ -19,13 +19,16 @@ use crate::announcements::AnnouncementReader;
 use crate::idle::IDLE;
 use crate::inbox::Inbox;
 use crate::operation::Failure;
-use crate::session::PullRequests;
+use crate::readers::Readers;
+use crate::session::{Histories, PullRequests};
 use crate::skills::Disk;
 use crate::source_control::following::Follower;
-use crate::store_readers::StoreReaders;
 
 /// How often the engine is asked whether it is there, for as long as a page wants to know.
 const PROBE: Duration = Duration::from_secs(5);
+
+/// More requests than this wait for their turn to read the store.
+pub(crate) const MAX_STORE_READS: usize = 4;
 
 /// The directories and files of this machine that the server uses.
 pub(crate) struct Places {
@@ -45,6 +48,7 @@ pub(crate) struct Services {
     pub(crate) engine: Client,
     pub(crate) inbox: Arc<Inbox>,
     pub(crate) follower: Arc<Follower>,
+    pub(crate) histories: Histories,
     pub(crate) home: PathBuf,
     /// Works on the files of the Skills, which no engine does.
     pub(crate) skills: Disk,
@@ -55,7 +59,7 @@ pub(crate) struct Services {
     /// The one of this machine, for a time that names no offset.
     pub(crate) zone: TimeZone,
     database: Arc<PathBuf>,
-    store_readers: StoreReaders,
+    store_readers: Readers,
     /// What the server does is told here.
     log: EventLog,
 }
@@ -79,13 +83,14 @@ impl Services {
             follower: Arc::new(Follower::new(engine.clone(), PROBE)),
             engine,
             inbox: Arc::new(Inbox::new(inbox)),
+            histories: Histories::of(home.clone(), clock)?,
             home,
             skills: Disk::new(stopping.clone()),
             stopping,
             longest_read: IDLE,
             zone,
             database: Arc::new(database),
-            store_readers: StoreReaders::start()?,
+            store_readers: Readers::start("store-reader", MAX_STORE_READS)?,
             log: EventLog::none(),
         })
     }
@@ -114,6 +119,16 @@ impl Services {
     #[cfg(test)]
     pub(crate) fn with_longest_read(self, longest_read: Duration) -> Self {
         Self { longest_read, ..self }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_histories(self, histories: Histories) -> Self {
+        Self { histories, ..self }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn turns_to_read_the_store(&self) -> Arc<tokio::sync::Semaphore> {
+        self.store_readers.turns()
     }
 
     /// Runs reads on one state of the store, away from the threads that answer requests. `refusal` is what the client is

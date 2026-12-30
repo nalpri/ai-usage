@@ -13,7 +13,7 @@ const isCurrentApplication = (): boolean => {
   return application === 'TypeScript';
 };
 
-/** The application in use answers operations that the static pages do not have yet, and reads the files of a Session. */
+/** The application in use makes its pages on its server, asks for the rest in another form, and has programs of its own. */
 export const IS_CURRENT_APPLICATION = isCurrentApplication();
 
 export const REPOSITORY_DIRECTORY = path.resolve(import.meta.dirname, '../../../..');

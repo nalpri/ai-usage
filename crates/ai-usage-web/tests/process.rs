@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
-use rusqlite::Connection;
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, params_from_iter};
 use serde_json::{Value, json};
 use support::free_port;
 use tempfile::TempDir;
@@ -507,6 +508,98 @@ fn it_says_which_part_of_the_tasks_no_page_can_show_and_not_what_it_holds() {
         told,
         "Operation workThreads.list failed: .sources[0].message has 513 units, and the contract allows 1 to 512\n"
     );
+}
+
+/// A home with the report of the golden answers about histories, which lasts longer than a test, and with these files.
+fn home_with_histories(golden: &Value, names: &[&str]) -> TempDir {
+    let home = TempDir::new().unwrap();
+    for name in names {
+        let file = home.path().join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, golden["files"][name][0][1].as_str().unwrap()).unwrap();
+    }
+    let database = home.path().join(".config/ai-usage/usage-store.sqlite");
+    StoreWriter::open(&database, &Clock::from_environment().unwrap())
+        .unwrap()
+        .quiesce()
+        .unwrap();
+    let store = Connection::open(&database).unwrap();
+    store
+        .execute_batch("BEGIN; PRAGMA defer_foreign_keys = ON; DELETE FROM usage_store_metadata")
+        .unwrap();
+    for row in golden["rows"].as_array().unwrap() {
+        let columns: Vec<&str> = row["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(Value::as_str)
+            .collect();
+        let values = row["row"].as_array().unwrap().iter().zip(&columns);
+        let values = values.map(|(value, column)| match value {
+            Value::String(text) => SqlValue::Text(text.clone()),
+            // JSON has no word for the cost that comes after every other.
+            Value::Null if column.starts_with("sort_") => SqlValue::Real(f64::NEG_INFINITY),
+            Value::Null => SqlValue::Null,
+            Value::Number(number) => SqlValue::Real(number.as_f64().unwrap()),
+            Value::Bool(_) | Value::Array(_) | Value::Object(_) => panic!("{column} holds no {value}"),
+        });
+        let places = vec!["?"; columns.len()].join(", ");
+        let insert = format!(
+            "INSERT INTO {} ({}) VALUES ({places})",
+            row["table"].as_str().unwrap(),
+            columns.join(", ")
+        );
+        store.execute(&insert, params_from_iter(values)).unwrap();
+    }
+    store
+        .execute_batch("UPDATE served_report_revisions SET expires_at = 1e15; COMMIT")
+        .unwrap();
+    home
+}
+
+/// What a history holds, and where it is, is for the page that asks for it and for nobody else.
+#[test]
+fn it_tells_what_a_history_holds_only_to_the_page() {
+    let golden: Value = serde_json::from_str(include_str!("golden/session-detail.json")).unwrap();
+    let histories = [
+        ".codex/sessions/rollout-codex-same.jsonl",
+        ".codex/sessions/rollout-codex-broken.jsonl",
+    ];
+    let home = home_with_histories(&golden, &histories);
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    for (name, told) in [
+        ("codex-same", "Run the checks"),
+        ("codex-broken", "The local Codex history could not be read safely."),
+        (
+            "codex-gone",
+            "The local Codex history for this session is no longer available.",
+        ),
+    ] {
+        let exchanges = golden["exchanges"].as_array().unwrap();
+        let exchange = exchanges.iter().find(|exchange| exchange["name"] == name).unwrap();
+        let answer = ask(port, "/api/v1/session/detail", &exchange["input"].to_string());
+        assert!(
+            answer.starts_with("HTTP/1.1 200 OK\r\n") && answer.contains(told),
+            "{answer}"
+        );
+        assert!(!answer.contains(home.path().to_str().unwrap()), "{answer}");
+    }
+
+    running.terminate();
+    assert!(running.end().success());
+    let events = events(&home);
+    assert_eq!(events.len(), 3);
+    let said = format!("{} {}", said_by(&mut running), json!(events));
+    for private in [
+        "Run the checks",
+        "mmmm",
+        "codex-",
+        "rollout",
+        home.path().to_str().unwrap(),
+    ] {
+        assert!(!said.contains(private), "{private}: {said}");
+    }
 }
 
 /// The log has the failure too, but only by its kind.

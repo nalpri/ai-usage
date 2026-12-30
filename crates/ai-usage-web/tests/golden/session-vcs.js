@@ -182,6 +182,7 @@ const main = async () => {
       `replace(source_row_json, '"model":"${used.model}"', '"model":"${long.slice(2)}\\ud800"')`,
     ),
     'segments out of order': segmentsOf('o3', 'gpt-5'),
+    'source that tells more': update("json_set(source_row_json, '$.source.surprise', 1)"),
   })) {
     await record(name, { change, stdout: '[]' });
   }
@@ -195,6 +196,10 @@ const main = async () => {
     'no branch': update("json_set(source_row_json, '$.source.vcs.branches', json('[]'))"),
     unsupported: update("replace(source_row_json, 'github.com', 'gitlab.com')"),
     'malformed context': update("json_set(source_row_json, '$.source.vcs.extra', 1)"),
+    // The application makes an address of the name.
+    'half of a character in a branch': update(`replace(source_row_json, '"name":"first"', '"name":"\\ud800"')`),
+    'no source': update("json_remove(source_row_json, '$.source')"),
+    'source that is nothing': update("json_set(source_row_json, '$.source', NULL)"),
     'long model': update(`json_set(source_row_json, '$.model', '${long}')`),
     'long model of a segment': segmentsOf('o3', long),
     'models that sort as one': segmentsOf('caf\u00e9', 'cafe\u0301'),

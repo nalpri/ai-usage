@@ -289,7 +289,22 @@ async fn a_child_that_ends_with_the_output_still_open_leaves_no_descendants() {
 }
 
 /// Let Axum observe the page closing its HTTP connection while it waits for an answer.
-struct OnePage(Option<DuplexStream>);
+pub(super) struct OnePage(Option<DuplexStream>);
+
+impl OnePage {
+    /// A page that asks this server and leaves when what this gives back is gone.
+    pub(super) async fn asking(router: &Router, path: &str, question: &str) -> DuplexStream {
+        let (mut client, stream) = duplex(4096);
+        let service = router.clone().into_make_service();
+        tokio::spawn(axum::serve(Self(Some(stream)), service).into_future());
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:3000\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{question}",
+            question.len()
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        client
+    }
+}
 
 impl axum::serve::Listener for OnePage {
     type Io = DuplexStream;
@@ -312,16 +327,7 @@ async fn leaving_the_page_stops_the_group_and_gives_its_place_to_a_page_that_wai
     let fixture = Fixture::new(FAMILY);
     let mut pages = Vec::new();
     for _ in 0..4 {
-        let (mut client, stream) = duplex(4096);
-        let listener = OnePage(Some(stream));
-        tokio::spawn(axum::serve(listener, fixture.router.clone().into_make_service()).into_future());
-        let question = &fixture.question;
-        let request = format!(
-            "POST {VCS} HTTP/1.1\r\nHost: 127.0.0.1:3000\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{question}",
-            question.len()
-        );
-        client.write_all(request.as_bytes()).await.unwrap();
-        pages.push(client);
+        pages.push(OnePage::asking(&fixture.router, VCS, &fixture.question).await);
     }
     let descendants = fixture.started(4).await;
     assert_eq!(descendants.len(), 8);

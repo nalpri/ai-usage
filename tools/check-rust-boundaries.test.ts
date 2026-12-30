@@ -90,6 +90,7 @@ const problemsOf = (...crates: readonly Crate[]): readonly string[] => {
 const DOMAIN = { name: 'ai-usage-domain' };
 const SOURCES = { name: 'ai-usage-sources' };
 const RUSQLITE: Crate = { name: 'rusqlite', origin: 'registry' };
+const SESSION_DETAIL: Crate = { dependencies: ['ai-usage-sources'], name: 'ai-usage-session-detail' };
 const STORE: Crate = { dependencies: ['rusqlite'], name: 'ai-usage-store' };
 const WRITER: Crate = { dependencies: ['ai-usage-store', 'rusqlite'], name: 'ai-usage-store-writer' };
 
@@ -202,14 +203,56 @@ describe('the boundaries of the Rust workspace', () => {
     ).toEqual(['ai-usage-domain may not reach tokio, directly or through another crate.']);
   });
 
-  test.each(['ai-usage-cli', 'ai-usage-mcp', 'ai-usage-web'])('keep the sources out of %s', (name) => {
-    expect(
+  test.each(['ai-usage-cli', 'ai-usage-mcp'])('keep the sources out of %s, whatever the way', (name) => {
+    for (const way of ['ai-usage-session-detail', 'ai-usage-sources', 'ai-usage-work']) {
+      expect(
+        problemsOf(
+          SOURCES,
+          SESSION_DETAIL,
+          { dependencies: ['ai-usage-sources'], name: 'ai-usage-work' },
+          { dependencies: ['ai-usage-platform', way], name },
+        ),
+      ).toEqual([`${name} may not reach ai-usage-sources, directly or through another crate.`]);
+    }
+  });
+
+  test('open the sources to the web server through the detail of a Session alone, tests apart', () => {
+    const web = (...dependencies: readonly (Dependency | string)[]) =>
       problemsOf(
         SOURCES,
+        SESSION_DETAIL,
         { dependencies: ['ai-usage-sources'], name: 'ai-usage-work' },
-        { dependencies: ['ai-usage-platform', 'ai-usage-work'], name },
-      ),
-    ).toEqual([`${name} may not reach ai-usage-sources, directly or through another crate.`]);
+        { dependencies: ['ai-usage-platform', ...dependencies], name: 'ai-usage-web' },
+      );
+    const problem = 'ai-usage-web may not reach ai-usage-sources except through ai-usage-session-detail.';
+    expect(web('ai-usage-session-detail')).toEqual([]);
+    expect(web('ai-usage-session-detail', { kind: 'dev', name: 'ai-usage-sources' })).toEqual([]);
+    expect(web('ai-usage-sources')).toEqual([problem]);
+    // The gate opens nothing beside it.
+    expect(web('ai-usage-session-detail', 'ai-usage-sources')).toEqual([problem]);
+    expect(web('ai-usage-session-detail', 'ai-usage-work')).toEqual([problem]);
+  });
+
+  test('keep the usage database and the engine out of the detail of a Session', () => {
+    const detail = (dependency: string) =>
+      problemsOf(
+        RUSQLITE,
+        SOURCES,
+        STORE,
+        WRITER,
+        { name: 'ai-usage-control' },
+        { ...SESSION_DETAIL, dependencies: ['ai-usage-sources', dependency] },
+      );
+    expect(detail('ai-usage-control')).toEqual([
+      'ai-usage-session-detail may not reach ai-usage-control, directly or through another crate.',
+    ]);
+    const store = 'ai-usage-session-detail may not reach ai-usage-store, directly or through another crate.';
+    expect(detail('ai-usage-store')).toEqual([store]);
+    expect(detail('ai-usage-store-writer')).toEqual([
+      'ai-usage-session-detail may not depend on ai-usage-store-writer: its layer is not below.',
+      'ai-usage-session-detail may not reach ai-usage-store-writer: only ai-usage-engine and ai-usage-seams may.',
+      store,
+    ]);
   });
 
   test('refuse a crate without a layer', () => {

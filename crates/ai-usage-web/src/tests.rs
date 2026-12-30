@@ -50,6 +50,7 @@ mod report;
 mod review_commands;
 mod revision;
 mod session;
+mod session_detail;
 mod session_vcs;
 mod settings_commands;
 mod skills;

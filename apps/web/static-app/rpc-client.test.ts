@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { isDefinedError, ORPCError } from '@orpc/client';
 // What the TypeScript application answered to the questions of the tests of the Rust server.
 import golden from '../../../crates/ai-usage-web/tests/golden/review-commands.json';
+import details from '../../../crates/ai-usage-web/tests/golden/session-detail.json';
 import { isExpectedPrefetchFailure } from '../src/lib/features/shell/prefetch-errors';
 import { createBrowserWebRpcClient, createLimitedWebRpcClient, UnreadableAnswerError } from './rpc-client';
 
@@ -268,6 +269,34 @@ describe('the client of the static pages', () => {
     expect(count.longer).toBe(1);
   });
 
+  test('gives a page the chronology of a Session, or why there is none, as the application tells it', async () => {
+    const request = { revision: 'revision-one', rowId: 'row-one' };
+    const ask = () => createBrowserWebRpcClient().session.detail(request);
+    const count = { given: 0, invalid: 0 };
+    const exchanges: readonly Omit<Exchange, 'operation'>[] = details.exchanges;
+    for (const { answer: told, status } of exchanges) {
+      if (told === undefined) {
+        // It is too long to be kept.
+        continue;
+      }
+      answer = () => Promise.resolve(Response.json(told, { status: status ?? 200 }));
+      if (status === 200) {
+        expect<unknown>(await ask()).toEqual(told);
+        count.given += 1;
+        continue;
+      }
+      expect(await refusalOf(ask())).toMatchObject({ code: 'BAD_REQUEST', defined: false, status });
+      count.invalid += 1;
+    }
+    expect(count.given).toBeGreaterThan(70);
+    expect(count.invalid).toBeGreaterThan(5);
+    expect(requests[0]).toEqual({ body: request, owner: null, path: '/api/v1/session/detail' });
+
+    const { answer: told, status } = details.failed;
+    answer = () => Promise.resolve(Response.json(told, { status }));
+    expect(await refusalOf(ask())).toMatchObject({ ...told.error, defined: true, status });
+  });
+
   test('tells what came of a save: the text that is there now, or why nothing was saved', async () => {
     const request = { baseSha256: 'a'.repeat(64), content: 'Notes.\n', skillName: 'write-notes' };
     const document = {
@@ -361,15 +390,11 @@ describe('the client of the static pages', () => {
 
   test('fails an operation that the server does not have, and names it', async () => {
     const rpc = createBrowserWebRpcClient();
-    expect(await refusalOf(rpc.session.detail({ revision: 'revision-one', rowId: 'row-one' }))).toMatchObject({
-      code: 'Unavailable',
-      defined: true,
-      message: 'This server does not answer session.detail yet.',
-    });
-    // This one declares no such error, so its page tells a failure of the server.
+    // It declares no such error, so its page tells a failure of the server.
     expect(await refusalOf(rpc.runtime.reportPerfEnabled({}))).toMatchObject({
       code: 'Unavailable',
       defined: false,
+      message: 'This server does not answer runtime.reportPerfEnabled yet.',
       status: 501,
     });
     expect(requests).toEqual([]);

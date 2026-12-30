@@ -1,17 +1,13 @@
 //! The pull requests of the last branch recorded for a Session on this machine.
 
 use serde::Serialize;
-use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
 use super::VcsPullRequest;
-use super::request::revision;
+use super::request::row_request;
 use crate::choice::choice;
 use crate::operation::{Access, Operation};
-use crate::reader::Reader;
 use crate::refusal::Family;
-use crate::request::{Issue, Request};
-use crate::text::Revision;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Vcs;
@@ -31,27 +27,7 @@ impl Operation for Vcs {
     type Answer = SessionVcsResolveResponse;
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionVcsResolveRequest {
-    pub revision: Revision,
-    #[schema(min_length = 1, max_length = 512)]
-    pub row_id: String,
-}
-
-impl Request for SessionVcsResolveRequest {
-    const NO_OBJECT: &'static str = "Expected object";
-
-    fn of_members(mut members: Map<String, Value>) -> Result<Self, Vec<Issue>> {
-        let mut reader = Reader::default();
-        reader.known(&members, &["revision", "rowId"]);
-        let revision = reader.member(&mut members, "revision", |reader, value| revision(reader, &value));
-        let row_id = reader.member(&mut members, "rowId", |reader, value| {
-            reader.bounded_text(value, 1, 512)
-        });
-        reader.finish(revision.zip(row_id).map(|(revision, row_id)| Self { revision, row_id }))
-    }
-}
+row_request!(SessionVcsResolveRequest);
 
 choice!(SessionVcsResolveResponse by "status" {
     "available" => Available(SessionVcsAvailable),

@@ -16,17 +16,22 @@ const LAYERS: readonly (readonly string[])[] = [
   ['ai-usage-skills'],
   ['ai-usage-config', 'ai-usage-contract'],
   ['ai-usage-control', 'ai-usage-sources', 'ai-usage-store'],
-  ['ai-usage-reports', 'ai-usage-store-writer'],
+  ['ai-usage-reports', 'ai-usage-session-detail', 'ai-usage-store-writer'],
   ['ai-usage-work'],
   ['ai-usage-cli', 'ai-usage-engine', 'ai-usage-mcp', 'ai-usage-seams', 'ai-usage-web'],
 ];
 
+const STORE = 'ai-usage-store';
 const WRITER = 'ai-usage-store-writer';
 const WRITING_PROGRAMS: ReadonlySet<string> = new Set(['ai-usage-engine', 'ai-usage-seams']);
 
+const SOURCES = 'ai-usage-sources';
+/** Reads the history of one Session when a page asks for it, and hands on nothing else of the sources. */
+const SESSION_DETAIL = 'ai-usage-session-detail';
+
 /** SQLite is reached through these crates only. The sources read the databases of the harnesses. */
 const DATABASE = ['libsqlite3-sys', 'rusqlite'] as const;
-const DATABASE_CRATES: ReadonlySet<string> = new Set(['ai-usage-sources', 'ai-usage-store', WRITER]);
+const DATABASE_CRATES: ReadonlySet<string> = new Set([SOURCES, STORE, WRITER]);
 
 /**
  * Never reached, directly or through another crate. For the domain these are the usual runtime and network crates, and
@@ -34,9 +39,15 @@ const DATABASE_CRATES: ReadonlySet<string> = new Set(['ai-usage-sources', 'ai-us
  */
 const FORBIDDEN_REACH: ReadonlyMap<string, readonly string[]> = new Map([
   ['ai-usage-domain', ['axum', 'hyper', 'mio', 'reqwest', 'rustix', 'tokio', 'tower-http']],
-  ['ai-usage-cli', ['ai-usage-sources']],
-  ['ai-usage-mcp', ['ai-usage-sources']],
-  ['ai-usage-web', ['ai-usage-sources']],
+  ['ai-usage-cli', [SOURCES]],
+  ['ai-usage-mcp', [SOURCES]],
+  // The writer is kept from it as from every crate that is no writing program.
+  [SESSION_DETAIL, ['ai-usage-control', STORE]],
+]);
+
+/** Reached through the gate and through nothing else. */
+const GATED_REACH: ReadonlyMap<string, { readonly gate: string; readonly name: string }> = new Map([
+  ['ai-usage-web', { gate: SESSION_DETAIL, name: SOURCES }],
 ]);
 
 const PROGRAMS = LAYERS.at(-1) ?? [];
@@ -176,6 +187,13 @@ const dependencyProblems = (metadata: CargoMetadata, crate: CargoPackage): strin
   for (const name of FORBIDDEN_REACH.get(crate.name) ?? []) {
     if (reaches(name)) {
       problems.push(`${crate.name} may not reach ${name}, directly or through another crate.`);
+    }
+  }
+  const gated = GATED_REACH.get(crate.name);
+  if (gated !== undefined) {
+    const reachedOutside = reachedFrom(metadata, crate.id, isShipped, membersNamed(metadata, [gated.gate]));
+    if (idsOf(metadata, gated.name).some((id) => reachedOutside.has(id))) {
+      problems.push(`${crate.name} may not reach ${gated.name} except through ${gated.gate}.`);
     }
   }
   return problems;

@@ -34,6 +34,8 @@ interface SessionOf {
   /** Of `example/atlas` on GitHub, one after the other. */
   readonly branches?: readonly string[];
   readonly harness: 'Claude Code' | 'Codex' | 'OpenCode';
+  /** The one that a collector writes, when a history is to be found by it. */
+  readonly harnessKey?: string;
   readonly id: string;
   readonly lasted?: number;
   readonly machine?: typeof LOCAL_MACHINE;
@@ -64,7 +66,7 @@ const sessionOf = (now: Date, session: SessionOf, change: Partial<UsageRow> = {}
   const { begun, harness, id, lasted = 30, machine = LOCAL_MACHINE, model, name, parent, project, tokens } = session;
   const at = (minutesAgo: number): Date => new Date(now.getTime() - minutesAgo * MINUTE_MS);
   const source: UsageRowSource = {
-    harnessKey: HARNESS_KEYS[harness],
+    harnessKey: session.harnessKey ?? HARNESS_KEYS[harness],
     machineId: machine.id,
     machineLabel: machine.label,
     ...(parent === undefined ? {} : { parentSourceSessionId: parent }),
@@ -246,6 +248,48 @@ export const sessionsOnBranches = (now: Date): readonly UsageRowWithOptionalSour
       name: 'Plan the release',
       tokens: 60_000,
     }),
+  ];
+};
+
+/** A Session of Codex, and one of Claude Code with the agent that it launched. The histories of all three can be written. */
+export const sessionsWithHistories = (now: Date): readonly UsageRowWithOptionalSource[] => {
+  const release = {
+    harness: 'Claude Code',
+    harnessKey: 'claude',
+    model: 'claude-opus-4-6',
+    project: 'beacon',
+  } as const;
+  return [
+    sessionOf(
+      now,
+      {
+        begun: 5 * HOUR,
+        harness: 'Codex',
+        id: 'parser',
+        lasted: 8,
+        model: 'gpt-5.4',
+        name: 'Rebuild the parser',
+        project: 'atlas',
+        tokens: 4000,
+      },
+      // Codex does not write down how many there were.
+      { calls: 1 },
+    ),
+    sessionOf(now, { ...release, begun: 3 * HOUR, id: 'release', lasted: 8, name: 'Plan the release', tokens: 4000 }),
+    sessionOf(
+      now,
+      {
+        ...release,
+        begun: 170,
+        id: 'agent-notes',
+        lasted: 1,
+        name: 'Check the notes',
+        parent: 'release',
+        root: 'release',
+        tokens: 2000,
+      },
+      { origin: 'subagent', subagent: true },
+    ),
   ];
 };
 

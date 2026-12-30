@@ -66,6 +66,7 @@ macro_rules! for_each_operation {
             report::RevisionBootstrap,
             report::RevisionManifest,
             session::CampaignChildren,
+            session::Detail,
             session::Lookup,
             session::Neighbors,
             session::Page,

@@ -129,12 +129,12 @@ for (const way of ['by its address', 'by a link'] as const) {
   });
 }
 
-test('the panel of a campaign says in its place what the server does not answer', async ({ page }) => {
+test('the panel of a campaign says in its place that this machine has no history of it', async ({ page }) => {
   const seen = troubles(page);
   await page.goto('/campaigns/machine-one:codex:parser');
   const panel = page.getByRole('dialog');
   await expect(panel).toContainText('Rebuild the parser');
-  await expect(panel).toContainText('This server does not answer session.detail yet.');
+  await expect(panel).toContainText('The local Codex history for this session is no longer available.');
   expect(seen).toEqual([]);
 });
 

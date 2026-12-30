@@ -397,6 +397,18 @@ bun crates/ai-usage-sources/tests/golden/keep-session-analysis.js
 cargo test -p ai-usage-sources --test session_analysis -- --include-ignored
 ```
 
+What a page is told of that course has two more parts. `ai-usage-session-detail` holds a whole detail against the rules
+of `packages/report-core/src/session-detail.ts`, and compares it with the report: a case for a rule belongs in
+`rules.js`. `ai-usage-web` has the order of the checks and the words of `apps/web/src/server/session-detail.server.ts`:
+an answer belongs in `session-detail.js`, which reads histories in a home that it makes. The last command asks both web
+servers about the generated homes, where `SEED` and `COUNT` choose other ones:
+
+```sh
+bun crates/ai-usage-session-detail/tests/golden/rules.js
+bun crates/ai-usage-web/tests/golden/session-detail.js
+cargo test -p ai-usage-web --test compare it_tells_a_history -- --ignored
+```
+
 The registry of Claude Desktop is compared from its files to the rows of the store, over several looks at each.
 `SEED` and `REGISTRIES` choose the random ones. A case for a rule belongs in `desktop-registry-cases.js`:
 
@@ -672,15 +684,16 @@ is also delegated through the command line and the MCP server of the candidate:
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
-The scenarios about the Overview, the Observatory, campaigns, tasks, reviews, the names
-that a person gives, the machines, the Skills and what the server refuses hold for the
-application in use too. After `bun run build`, this opens them there. It tells whether an
-expectation is the application's or only that of its port:
+The scenarios about the Overview, the Observatory, campaigns, the histories of Sessions,
+tasks, reviews, the names that a person gives, the machines, the Skills and what the
+server refuses hold for the application in use too. After `bun run build`, this opens
+them there. It tells whether an expectation is the application's or only that of its
+port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
   bun run --cwd apps/web test:e2e-static \
-  campaigns names observatory overview refused review sync e2e/skills e2e/work
+  campaigns names observatory overview refused review sync e2e/session e2e/skills e2e/work
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

@@ -1,6 +1,10 @@
-//! `session.page`, `session.campaignChildren`, `session.neighbors`, `session.lookup` and `session.vcs`.
+//! `session.page`, `session.campaignChildren`, `session.neighbors`, `session.lookup`, `session.detail` and `session.vcs`.
 
+mod detail;
 mod vcs;
+#[cfg(test)]
+pub(crate) use detail::held;
+pub(crate) use detail::{Histories, keep_defects_private};
 pub(crate) use vcs::PullRequests;
 
 use std::sync::{Arc, OnceLock};

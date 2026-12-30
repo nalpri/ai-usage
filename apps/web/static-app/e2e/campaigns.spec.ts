@@ -2,7 +2,6 @@ import { expect, type Page } from '@playwright/test';
 import { cards, FAR, readFar, showsTitles, titlesFromStartToEnd, wheelUntilLoaded } from './campaign-list';
 import { answersReader, test } from './quiet-page';
 import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS, STEPS } from './report-fixture';
-import { IS_CURRENT_APPLICATION } from './web-program';
 
 const PARSER = 'machine-one:codex:parser';
 const RELEASE = 'machine-two:claude-code:release';
@@ -189,9 +188,7 @@ test('a Session opens from the map with the keyboard, and gives the focus back',
   await expect(page).toHaveURL(OF_A_SESSION);
   await expect(drawer(page)).toBeVisible();
   await expect(drawer(page)).toContainText('Write the grammar');
-  if (!IS_CURRENT_APPLICATION) {
-    await expect(drawer(page)).toContainText('This server does not answer session.detail yet.');
-  }
+  await expect(drawer(page)).toContainText('The local Codex history for this session is no longer available.');
   const address = page.url();
   await page.keyboard.press('Escape');
   await expect(drawer(page)).toHaveCount(0);

@@ -34,6 +34,7 @@ pub mod reviews;
 pub mod row_savings;
 pub mod schema;
 pub mod served;
+pub mod session_anchor;
 pub mod session_filter;
 pub mod session_read;
 pub mod session_row;
