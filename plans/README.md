@@ -154,7 +154,7 @@ Linux x64 and nobody here waits for it.
 | C3 | Judging a delegated job and saving the rules of delegation, on top of #400 | Reviewed, draft #401 |
 | C3 | Having the engine do something from the pages of Work and delegation, on top of #400 | Reviewed, draft #403 |
 | C3 | The engine starts, follows and stops the delegated jobs, on top of #399, #401 and #402 | Reviewed, draft #408 |
-| C3 | A delegation through the page, the command line, the tool server and the engine, on top of all of these | In progress |
+| C3 | A delegation through the page, the command line, the tool server and the engine, on top of all of these | Reviewed, draft #409 |
 | C4 | Which Skills the Sessions of this machine used | Reviewed, draft #397 |
 
 ### December 14 report maintenance
