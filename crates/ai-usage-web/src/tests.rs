@@ -37,10 +37,11 @@ use crate::announcements::tests::{page, reader};
 use crate::idle::{ClientConnection, IDLE, IdleListener};
 use crate::listener::application;
 use crate::pages::Pages;
-use crate::pages::tests::directory_of_pages;
+use crate::pages::tests::{directory_of_demo_pages, directory_of_pages};
 use crate::services::{Places, Services};
 
 mod campaign;
+mod demo;
 mod engine;
 mod events;
 mod file_import;
@@ -241,6 +242,12 @@ impl Parts {
     }
 }
 
+/// A client that shows a redirection as it is.
+fn following_nothing() -> Client {
+    let none = reqwest::redirect::Policy::none();
+    Client::builder().no_proxy().redirect(none).build().unwrap()
+}
+
 /// A server of its own on a port of its own. It ends with the runtime of the test.
 pub(crate) struct Server {
     client: Client,
@@ -284,13 +291,22 @@ impl Server {
 
     /// The pages of [`directory_of_pages`], over a store that does not exist.
     async fn of_pages(directory: &TempDir) -> Self {
-        let pages = Pages::open(directory.path()).unwrap();
+        let pages = Pages::open(directory.path(), false).unwrap();
         assert!(pages.is_some());
         let parts = Parts {
             pages,
             ..Parts::default()
         };
         parts.serve().await
+    }
+
+    /// A demo with the pages of [`directory_of_demo_pages`]. A test sees where it leads back to.
+    async fn of_demo_pages(directory: &TempDir) -> Self {
+        let pages = Pages::open(directory.path(), true).unwrap();
+        assert!(pages.is_some());
+        let mut server = Self::serving(IDLE, |port| application(None, pages, port)).await;
+        server.client = following_nothing();
+        server
     }
 
     /// What this home configures, over a store that does not exist.

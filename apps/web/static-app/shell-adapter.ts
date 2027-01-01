@@ -15,8 +15,15 @@ import { contentSecurityPolicyDirectives } from '../sveltekit-content-security-p
 export interface ShellDescription {
   /** The header that the document goes with. It names the inline scripts of that very document by their hash. */
   readonly contentSecurityPolicy: string;
+  /** What only the pages of the demo have. They show made-up data, and the server takes them for nothing else. */
+  readonly demo: DemoDescription | null;
   /** The paths that are documents, `/sessions/{rowId}` for instance. */
   readonly documentRoutes: readonly string[];
+}
+
+export interface DemoDescription {
+  /** The pages that a demo leaves out, with everything below each. They lead back to the report. */
+  readonly managementPaths: readonly string[];
 }
 
 const PARAMETER_PATTERN = /^\[(\w+)\]$/u;
@@ -77,7 +84,13 @@ export const contentSecurityPolicyOf = (html: string): string => {
   return headerOf(hashes);
 };
 
-export const staticShellAdapter = ({ out }: { readonly out: string }): Adapter => ({
+export const staticShellAdapter = ({
+  demo,
+  out,
+}: {
+  readonly demo: DemoDescription | null;
+  readonly out: string;
+}): Adapter => ({
   adapt: async (builder) => {
     const shell = path.join(out, 'shell.html');
     builder.rimraf(out);
@@ -86,6 +99,7 @@ export const staticShellAdapter = ({ out }: { readonly out: string }): Adapter =
     await builder.compress(out);
     const description: ShellDescription = {
       contentSecurityPolicy: contentSecurityPolicyOf(await readFile(shell, 'utf8')),
+      demo,
       documentRoutes: builder.routes
         .filter(({ page }) => page.methods.length > 0)
         .map(({ segments }) => documentRoute(segments))

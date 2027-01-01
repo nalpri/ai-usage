@@ -28,6 +28,10 @@ const openedReport = ({ params, route, untrack, url }: Parameters<LayoutLoad>[0]
 };
 
 export const load: LayoutLoad = async (event) => {
+  if (import.meta.env.RUNTIME_MODE === 'demo') {
+    // The page makes its report itself, and asks nobody.
+    return { mode: import.meta.env.RUNTIME_MODE, queryState: deferredLiveReportQueryState() };
+  }
   // Without a page that is shown, there is no document yet: this address is opened, or loaded again.
   const reportQueryState =
     browserQueryRuntime() === undefined ? await openedReport(event) : deferredLiveReportQueryState();

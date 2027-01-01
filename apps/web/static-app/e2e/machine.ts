@@ -1,7 +1,7 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -23,6 +23,7 @@ export type EngineKind = (typeof ENGINES)[number];
 
 /** The identity in the settings of the machine. */
 const MACHINE_ID = '10000000-0000-4000-8000-000000000001';
+const LONG_AGO = new Date('2026-01-01T00:00:00.000Z');
 /** Longer than a program should ever need, so that one that hangs fails its test. */
 const LONGEST_MS = 20_000;
 /** The web server then ends itself, and says that it ended well, with whatever is still open. */
@@ -443,8 +444,8 @@ export class Machine {
   }
 
   /** On the same port each time, as the pages that are open expect it. */
-  async startWeb(): Promise<void> {
-    this.#start('web', webCommand());
+  async startWeb(mode: Readonly<Record<string, string>> = {}): Promise<void> {
+    this.#start('web', webCommand(), mode);
     const isAnswering = async (): Promise<boolean> =>
       await fetch(`${this.origin}/quotas`).then(
         (response) => response.ok,
@@ -453,8 +454,33 @@ export class Machine {
     await until(isAnswering, 'The web server');
   }
 
+  /** The same, as a demo. All that the operator has is beside it, and named to it. */
+  async startDemo(): Promise<void> {
+    await this.startWeb({ VITE_AI_USAGE_DEMO: '1' });
+  }
+
   async stopWeb(): Promise<void> {
     await this.#stop('web');
+  }
+
+  /**
+   * Each file that the operator has, with what is in it and when it was last written and read. The log of events is left
+   * out, which every server writes. Each file then looks as if nobody had read it since it was written, so that a file
+   * system that notes the reads notes the next one.
+   */
+  async belongings(): Promise<readonly string[]> {
+    const entries = await readdir(this.#root, { recursive: true, withFileTypes: true });
+    const files = entries.filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+    const told = files
+      .filter((file) => !file.startsWith(this.environment.AI_USAGE_LOG_DIR ?? ''))
+      .sort()
+      .map(async (file) => {
+        const { atimeMs, mtimeMs } = await stat(file);
+        const content = new Bun.CryptoHasher('sha256').update(await readFile(file)).digest('hex');
+        await utimes(file, LONG_AGO, LONG_AGO);
+        return `${path.relative(this.#root, file)} ${content} written ${mtimeMs} read ${atimeMs}`;
+      });
+    return await Promise.all(told);
   }
 
   async dispose(): Promise<void> {
@@ -484,13 +510,21 @@ export class Machine {
     return existsSync(notes) ? (await readFile(notes, 'utf8')).trim().split('\n') : [];
   }
 
-  #start(name: 'engine' | 'web', [program, ...args]: readonly string[]): void {
+  #start(
+    name: 'engine' | 'web',
+    [program, ...args]: readonly string[],
+    mode: Readonly<Record<string, string>> = {},
+  ): void {
     if (program === undefined || this.#programs.has(name)) {
       throw new Error(`The ${name} runs already.`);
     }
     this.#programs.set(
       name,
-      spawn(program, args, { cwd: this.#root, env: this.environment, stdio: ['ignore', 'ignore', 'inherit'] }),
+      spawn(program, args, {
+        cwd: this.#root,
+        env: { ...this.environment, ...mode },
+        stdio: ['ignore', 'ignore', 'inherit'],
+      }),
     );
   }
 

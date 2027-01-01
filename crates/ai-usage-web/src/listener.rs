@@ -21,7 +21,7 @@ use tower_http::compression::predicate::Predicate;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::operation::serve;
-use crate::pages::{Pages, is_of_api};
+use crate::pages::{Pages, ROOT_OF_BEFORE, is_of_api, is_within};
 use crate::perf;
 use crate::services::Services;
 use crate::withheld::untrusted;
@@ -93,11 +93,8 @@ fn operations(application: Application) -> Router {
 /// No operation is there in a demo, known or not. The current application says so without a word, as for a page that does
 /// not exist. An operation with synthetic answers would get its route here.
 async fn refuse_in_demo(uri: Uri) -> Response {
-    let is_of_operations = uri
-        .path()
-        .strip_prefix(ROOT)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    if is_of_operations || OF_NO_OPERATION.contains(&uri.path()) {
+    let path = uri.path();
+    if is_within(path, ROOT) || is_within(path, ROOT_OF_BEFORE) || OF_NO_OPERATION.contains(&path) {
         return (StatusCode::NOT_FOUND, [(CACHE_CONTROL, "no-store")]).into_response();
     }
     rejected(&Refusal::unknown_operation())

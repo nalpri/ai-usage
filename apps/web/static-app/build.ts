@@ -4,8 +4,9 @@ import { parseArgs } from 'node:util';
 import { withProductionBuildLock } from '../sveltekit-production-build.ts';
 
 /**
- * Builds the application as static files: `bun run build:static [--out <absolute directory>]`. They are in
- * `.output-build/static`, and a copy is in the directory that is named, which must not be there yet.
+ * Builds the application as static files: `bun run build:static [--demo] [--out <absolute directory>]`. They are in
+ * `.output-build/static`, or `.output-build/static-demo` for the demo, and a copy is in the directory that is named, which
+ * must not be there yet.
  */
 
 const webDirectory = path.resolve(import.meta.dirname, '..');
@@ -25,7 +26,9 @@ const run = async (cwd: string, command: readonly string[], environment: Record<
   }
 };
 
-const { out } = parseArgs({ options: { out: { type: 'string' } } }).values;
+const { demo, out } = parseArgs({
+  options: { demo: { default: false, type: 'boolean' }, out: { type: 'string' } },
+}).values;
 if (out !== undefined && !path.isAbsolute(out)) {
   throw new Error('--out takes an absolute directory.');
 }
@@ -33,9 +36,12 @@ await withProductionBuildLock(webDirectory, async () => {
   await run(repositoryDirectory, ['--filter', '@ai-usage/design-system', 'build']);
   await run(repositoryDirectory, ['--filter', '@ai-usage/api-client', 'build']);
   await run(webDirectory, ['run', 'dev:prepare']);
-  await run(webDirectory, ['--bun', 'vite', 'build', '--config', 'vite.static.config.ts'], { NODE_ENV: 'production' });
+  const mode = demo ? ['--mode', 'demo'] : [];
+  await run(webDirectory, ['--bun', 'vite', 'build', '--config', 'vite.static.config.ts', ...mode], {
+    NODE_ENV: 'production',
+  });
   if (out !== undefined) {
-    await cp(path.join(webDirectory, '.output-build/static'), out, {
+    await cp(path.join(webDirectory, '.output-build', demo ? 'static-demo' : 'static'), out, {
       errorOnExist: true,
       force: false,
       recursive: true,

@@ -52,18 +52,19 @@ done
 `;
 
 /**
- * The pages take a build of the whole application, so `bun` stands in for that one command and is itself for every
- * other. The product runs the real one in CI, before the browser suite of the static pages.
+ * The pages take a build of the whole application, and those of the demo another one, so `bun` stands in for these two
+ * commands and is itself for every other. The product runs the real one in CI, before the browser suite of the static pages.
  */
 const fakeBun = (pages: string): string => `#!/usr/bin/env bash
 set -eu
-if [ "$*" = "--no-env-file run --cwd apps/web build:static --out \${@: -1}" ]; then
-  ${pages}
-  mkdir "\${@: -1}"
-  echo '<!doctype html>' > "\${@: -1}/shell.html"
-  exit 0
-fi
-exec '${process.execPath}' "$@"
+case "$*" in
+  "--no-env-file run --cwd apps/web build:static --out \${@: -1}") kind=application ;;
+  "--no-env-file run --cwd apps/web build:static --demo --out \${@: -1}") kind=demo ;;
+  *) exec '${process.execPath}' "$@" ;;
+esac
+${pages}
+mkdir "\${@: -1}"
+echo "$kind" > "\${@: -1}/shell.html"
 `;
 
 /** Replaces each program just before it is copied, as another build of the same checkout could. */
@@ -163,8 +164,9 @@ describe('the build of the candidate', () => {
     const { build, cargoArguments, directory, manifest, out } = await setUp();
     expect(await build()).toMatchObject({ exitCode: 0 });
 
-    expect((await readdir(out)).sort()).toEqual(['bin', 'candidate.json', 'web']);
-    expect(await readdir(path.join(out, 'web'))).toEqual(['shell.html']);
+    expect((await readdir(out)).sort()).toEqual(['bin', 'candidate.json', 'web', 'web-demo']);
+    expect(await readFile(path.join(out, 'web/shell.html'), 'utf8')).toBe('application\n');
+    expect(await readFile(path.join(out, 'web-demo/shell.html'), 'utf8')).toBe('demo\n');
     expect((await readdir(path.join(out, 'bin'))).sort()).toEqual(PRODUCTION_PROGRAMS);
     const { commit, ...built } = (await manifest()) as Record<string, unknown>;
     expect(String(commit)).toMatch(COMMIT_OR_NULL);
@@ -180,7 +182,7 @@ describe('the build of the candidate', () => {
     const { build, cargoArguments, manifest, out } = await setUp({ contents: 'AI_USAGE_VERIFICATION_CLOCK' });
     expect(await build('--verification')).toMatchObject({ exitCode: 0 });
 
-    expect((await readdir(out)).sort()).toEqual(['bin', 'candidate.json', 'seams', 'web']);
+    expect((await readdir(out)).sort()).toEqual(['bin', 'candidate.json', 'seams', 'web', 'web-demo']);
     expect(await manifest()).toMatchObject({
       binaries: [...PRODUCTION_PROGRAMS, 'ai-usage-seams'],
       verification: true,

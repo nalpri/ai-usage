@@ -823,6 +823,10 @@ fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
     let port = free_port();
     let mut demo = server(&home, &port.to_string());
     demo.env("VITE_AI_USAGE_DEMO", "1");
+    // No server of a store starts with any of these.
+    demo.env("AI_USAGE_HOME", "home")
+        .env("AI_USAGE_DATABASE_PATH", "store.sqlite")
+        .env("AI_USAGE_ENGINE_STATE_DIR", "state");
     let running = Running::spawn(demo, port);
     let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     let head = "POST /api/v1/quota/announcements HTTP/1.1\r\nhost: localhost\r\nconnection: close";
@@ -836,6 +840,7 @@ fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
     assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
     assert!(answer.ends_with("\r\n\r\n"), "{answer}");
     drop(running);
+    assert_eq!(home.path().read_dir().unwrap().count(), 0);
 
     let output = server(&home, "3000").env("VITE_AI_USAGE_E2E", "1").output().unwrap();
     assert_eq!(output.status.code(), Some(1));
