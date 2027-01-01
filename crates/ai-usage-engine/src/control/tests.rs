@@ -510,7 +510,12 @@ async fn an_engine_that_stops_ends_the_streams_and_refuses_what_comes() {
     assert_eq!(busy.json()["error"]["code"], "engine-busy");
     let port = served.server.port();
     served.server.stop().await.unwrap();
-    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err());
+    // The port is free then, and another test can have been given it meanwhile.
+    let deadline = tokio::time::Instant::now() + LONGEST;
+    while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_ok() {
+        assert!(tokio::time::Instant::now() < deadline, "the engine still listens");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 #[tokio::test]
