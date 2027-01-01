@@ -121,6 +121,8 @@ fn step(skill: &SourceSkill, projection: &Projection) -> Step {
             source_path: source_path(),
             target_identity: target.clone(),
         },
+        // So is a target that is the directory of the Skills itself. TypeScript takes the Skill for a link to itself
+        // there, fails on it, and leaves the links in the targets that come after.
         Entry::StillLinked(_) | Entry::StillCopied => refuse("disabled skill remains exposed by unmanaged content"),
         _ if !skill.enabled => noop("disabled skill has no managed symlink to remove"),
         Entry::Missing => Step::CreateSymlink {
