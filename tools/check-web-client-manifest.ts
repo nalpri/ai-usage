@@ -115,7 +115,8 @@ const forbiddenModuleRules: readonly ForbiddenModuleRule[] = [
     name: '.server module',
   },
   {
-    // The only way to it, which the build of the demo opens: the pages of the application never make up a report.
+    // What the build of the demo has in the place of `synthetic-report-runtime.ts`. The pages of the application never make
+    // up a report.
     matches: (moduleId) => includesPathSegment(normalizedModuleId(moduleId), 'static-app/demo-report-runtime.ts'),
     name: 'report of the demo',
   },
