@@ -38,7 +38,7 @@ use jobs::{
     start,
 };
 use machine::{has_settings, holds_the_store, is, is_gone, lets, review, reviewer, rows as reviews};
-use reviewed::{INIT, SESSION, alone_until, answers_late, until};
+use reviewed::{BEGAN, INIT, SESSION, alone_until, answers_late, until};
 use rusqlite::Connection;
 use rustix::process::Signal;
 use serde_json::{Map, Value, json};
@@ -376,10 +376,10 @@ async fn a_job_that_was_only_reserved_when_the_engine_died_is_free_after_a_resta
     assert_eq!((machine.noted("launches").len(), rows(&machine).len()), (1, 2));
 }
 
-/// Its client ends the engine at once, which has no time to write down that it is there.
+/// The engine dies once the client has begun, and could not write down yet that it is there.
 #[tokio::test]
 async fn a_client_that_was_started_right_before_the_engine_died_keeps_the_place_of_its_job() {
-    let machine = delegable_late(&alone_until("go", "kill -KILL $PPID\n"));
+    let machine = delegable_late(&alone_until("go", BEGAN));
     let engine = machine.serve().await;
     let (command, other) = (
         wanted(&machine, "first", CLAUDE).await,
@@ -389,7 +389,8 @@ async fn a_client_that_was_started_right_before_the_engine_died_keeps_the_place_
     machine.has("home/asked").await;
     let store = holds_the_store(&machine);
     lets(&machine, "answer");
-    assert_eq!(engine.ended().await.0, None);
+    machine.has("home/began").await;
+    dies(engine).await;
     store.execute_batch("ROLLBACK").unwrap();
     asking.abort();
     let row = &rows(&machine)[0];

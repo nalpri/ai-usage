@@ -10,6 +10,7 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 pub(super) const SMALL: usize = 1024 * 1024;
+/// What `git-runner.ts` in `packages/local-collectors` gives to every call, in its order.
 const OPTIONS: &[&str] = &[
     "--no-pager",
     "--no-optional-locks",
@@ -23,10 +24,6 @@ const OPTIONS: &[&str] = &[
     "maintenance.auto=false",
     "-c",
     "gc.auto=0",
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "protocol.allow=never",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -181,7 +178,6 @@ impl Git<'_> {
             .environment
             .bounded()
             .with("GIT_NO_LAZY_FETCH", "1")
-            .with("GIT_ALLOW_PROTOCOL", "")
             .with("GIT_OPTIONAL_LOCKS", "0")
             .with("GIT_TERMINAL_PROMPT", "0");
         let command = ProcessCommand {

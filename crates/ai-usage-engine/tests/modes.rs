@@ -206,9 +206,7 @@ async fn an_outcome_that_nobody_reads_keeps_neither_the_store_nor_the_signals() 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn one_command_ends_with_the_program_that_asked_for_it() {
-    use std::os::unix::process::CommandExt as _;
-
-    use rustix::process::{Pid, kill_process, kill_process_group, test_kill_process};
+    use rustix::process::{Pid, kill_process, test_kill_process};
 
     // In a terminal, Ctrl-C reaches both. The end of the parent is then no second signal.
     for (signal, reaches_both) in [(Signal::KILL, false), (Signal::INT, true), (Signal::TERM, true)] {
@@ -216,17 +214,16 @@ async fn one_command_ends_with_the_program_that_asked_for_it() {
         let mut parent = machine.program("/bin/sh");
         parent.args(["-c", "\"$0\" once \"$1\" & echo $! >home/engine; wait"]);
         parent.args([env!("CARGO_BIN_EXE_ai-usage-engine"), &run_codex()]);
-        let mut parent = parent.process_group(0).stderr(Stdio::null()).spawn().unwrap();
+        let mut parent = parent.stderr(Stdio::null()).spawn().unwrap();
         machine.has("home/arrived").await;
         let engine = machine.noted("engine").pop().unwrap();
         let engine = Pid::from_raw(engine.parse().unwrap()).unwrap();
         assert!(test_kill_process(engine).is_ok());
         let parent_id = Pid::from_child(&parent);
         if reaches_both {
-            kill_process_group(parent_id, signal).unwrap();
-        } else {
-            kill_process(parent_id, signal).unwrap();
+            kill_process(engine, signal).unwrap();
         }
+        kill_process(parent_id, signal).unwrap();
         parent.wait().unwrap();
 
         let deadline = Instant::now() + LONGEST;

@@ -8,24 +8,22 @@ use std::fmt::Display;
 use std::fs::Metadata;
 use std::mem;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::pricing::rates_for;
-use ai_usage_domain::quota::instant::{instant_ms, instant_ms_in};
 use ai_usage_domain::source_turn::{SourceTurn, TurnKey};
 use ai_usage_domain::text::trimmed;
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, TokenCounts};
 use jiff::tz::TimeZone;
-use regex::Regex;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::CursorExports;
+use super::dates::date_ms;
 use crate::input::{database_path, list};
 use crate::jsonl::{ReadLimits, read_records};
-use crate::pattern::pattern;
 use crate::warning::CollectionWarning;
 
 const LIMITS: ReadLimits = ReadLimits {
@@ -189,10 +187,7 @@ impl Lines<'_> {
         if self.user.is_some_and(|wanted| wanted != user) {
             return Line::Nothing;
         }
-        // For JavaScript a date ends at a zero byte, which a disk may have put there.
-        let date = date.split_once('\0').map_or(date, |(date, _)| date);
-        let at = instant_ms_in(date, self.zone).or_else(|| loose_date(date, self.zone));
-        let Some(at) = at.and_then(Instant::from_ms) else {
+        let Some(at) = date_ms(date, self.zone).and_then(Instant::from_ms) else {
             return Line::Nonsense;
         };
         let counts = [input, output, cache_read, cache_write].map(count);
@@ -236,48 +231,6 @@ impl Lines<'_> {
             path: Arc::clone(&self.path),
         })
     }
-}
-
-/// What JavaScript makes of a text that is no whole date. The last one of a file may be cut, and in a line that was cut a
-/// count, a cost or a model may stand in its place. A year or a month is in UTC. In another text the numbers are a day of
-/// `zone`: its month, day and year, or its year first when the first one is no day. What is missing is a one, which for the
-/// year is 2001. Words may only stand before the numbers. In such a text JavaScript also reads times, offsets, names of
-/// months, years before the first one and comments in parentheses. Here it is no date when it has one of them.
-fn loose_date(text: &str, zone: &TimeZone) -> Option<i64> {
-    static NUMBERS: LazyLock<Regex> = LazyLock::new(|| {
-        // What may follow a number. Any character from `A` on is one of a word.
-        let marks = r"\.?-?[^()+\-0-:A-\u{10ffff}]*";
-        pattern(&format!(
-            r"^(?:[^(\d]*[^(\dA-\u{{10ffff}}])?(\d+){marks}(?:(\d+){marks}(?:(\d+){marks})?)?$"
-        ))
-    });
-    static EARLY_YEAR_OR_MONTH: LazyLock<Regex> = LazyLock::new(|| {
-        pattern(r"(?i)^-\d{6}(?:[^\d]|$)|(?:^|[^a-z])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)")
-    });
-    let whole = |rest| instant_ms(&format!("{text}{rest}"));
-    if let Some(at) = whole("-01-01").or_else(|| whole("-01")) {
-        return Some(at);
-    }
-    if EARLY_YEAR_OR_MONTH.is_match(text) {
-        return None;
-    }
-    let found = NUMBERS.captures(text)?;
-    let number = |place| found.get(place).map_or(Some(1), |number| number.as_str().parse().ok());
-    let (first, second, third): (i64, i64, i64) = (number(1)?, number(2)?, number(3)?);
-    let (year, month, day) = if (1..=31).contains(&first) {
-        (third, first, second)
-    } else {
-        (first, second, third)
-    };
-    let year = match year {
-        0..=49 => 2000 + year,
-        50..=99 => 1900 + year,
-        _ => year,
-    };
-    // The one of a zone ends in 9999, and every calendar repeats itself after 400 years.
-    let repeated = (year - 9600).max(0) / 400;
-    let day = format!("{:04}-{month:02}-{day:02}T00:00", year - repeated * 400);
-    instant_ms_in(&day, zone)?.checked_add(repeated.checked_mul(146_097 * 86_400_000)?)
 }
 
 /// Two exports that tell of one request say the same of it here. Whoever changes this makes every record of the store one
@@ -369,26 +322,4 @@ pub(super) fn merged<'a>(files: impl IntoIterator<Item = &'a [Arc<Turn>]>) -> Ve
         .collect();
     turns.sort_by_key(|turn| turn.source.at);
     turns
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// All of them are dates for JavaScript. The kept homes hold what is one here as well.
-    #[test]
-    fn some_dates_of_javascript_are_none() {
-        for text in [
-            "Mar 5",
-            "5 March 2026",
-            "nova-2",
-            "5Z",
-            "1/2/2026 8:30",
-            "-038564,1/7",
-            "1(2",
-            "(1)2",
-        ] {
-            assert_eq!(loose_date(text, &TimeZone::UTC), None, "{text}");
-        }
-    }
 }

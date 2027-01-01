@@ -31,6 +31,9 @@ pub const FINDING: &str = "Finding 1: packages/a.ts:7 (low) the summary ignores 
 /// The account that the fake app server of Codex is signed in to.
 pub const CODEX_ACCOUNT: &str = "0ba6bd87ec7119cf";
 
+/// Tells the test that the client has begun. It is the test that ends the engine, never the client: whoever started a
+/// client may be gone, and its parent is then a process of the host.
+pub const BEGAN: &str = "echo > \"$HOME/began\"\n";
 /// Says that the review has begun.
 pub const INIT: &str = r#"say '{"type":"system","subtype":"init","session_id":"native-engine-1"}'
 "#;

@@ -21,7 +21,7 @@ use ai_usage_domain::executor::ExecutorHarness;
 use ai_usage_domain::review::AttemptState;
 use handed::ask;
 use machine::{MACHINE, holds_the_store, is, is_gone, lets, review, reviewable, reviewer, root, rows};
-use reviewed::{FINDING, INIT, RESULT, TITLE, alone_until, answers_late, claude, git, route, until};
+use reviewed::{BEGAN, FINDING, INIT, RESULT, TITLE, alone_until, answers_late, claude, git, route, until};
 use rusqlite::Connection;
 use rustix::process::Signal;
 use serde_json::{Value, json};
@@ -226,11 +226,11 @@ async fn a_review_that_was_only_reserved_when_the_engine_died_is_free_after_a_re
     assert_eq!((machine.noted("launches").len(), rows(&machine).len()), (1, 2));
 }
 
-/// Its client ends the engine at once, which has no time to write down that it is there.
+/// The engine dies once the client has begun, and could not write down yet that it is there.
 #[tokio::test]
 async fn a_client_that_was_started_right_before_the_engine_died_keeps_the_place_of_its_review() {
     let machine = reviewable("");
-    machine.behaves_always(&answers_late(&alone_until("go", "kill -KILL $PPID\n")));
+    machine.behaves_always(&answers_late(&alone_until("go", BEGAN)));
     let engine = machine.serve().await;
     let run = Execution::new(review(), 5);
     let client = machine.client();
@@ -238,7 +238,8 @@ async fn a_client_that_was_started_right_before_the_engine_died_keeps_the_place_
     machine.has("home/asked").await;
     let store = holds_the_store(&machine);
     lets(&machine, "answer");
-    assert_eq!(engine.ended().await.0, None);
+    machine.has("home/began").await;
+    dies(engine).await;
     store.execute_batch("ROLLBACK").unwrap();
     asking.abort();
     let row = &rows(&machine)[0];
