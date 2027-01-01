@@ -54,6 +54,8 @@ const open = async (page: Page): Promise<void> => {
 };
 
 const press = async (page: Page, control: Locator): Promise<void> => {
+  // A control that waits for an answer takes no key, and says nothing of it.
+  await expect(control).toBeEnabled();
   await control.focus();
   await page.keyboard.press('Enter');
 };
