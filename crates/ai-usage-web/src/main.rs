@@ -61,6 +61,8 @@
 //! - A request for the engine without trust is refused in the words of the API, and not in those of the commands.
 //! - A demo answers the operations of the tasks with synthetic ones, and each other operation with a 404 without a body, as
 //!   there. The synthetic answers for end-to-end tests are not here: the server does not start when it is asked for them.
+//! - Nothing starts a demo in a home of its own. So it keeps no log of events, whatever `AI_USAGE_LOG_DIR` names, and it
+//!   listens on the port that the launcher of the other one gives, 4176, unless `PORT` is set.
 
 mod announcements;
 mod campaign;

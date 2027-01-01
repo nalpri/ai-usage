@@ -42,7 +42,7 @@ static CANDIDATE: LazyLock<PathBuf> = LazyLock::new(|| {
     }
     fs::write(
         root.join("web/shell.json"),
-        r#"{"contentSecurityPolicy":"script-src 'self'","documentRoutes":["/"]}"#,
+        r#"{"contentSecurityPolicy":"script-src 'self'","demo":null,"documentRoutes":["/"]}"#,
     )
     .unwrap();
     let program = root.join("bin/ai-usage-web");
@@ -840,6 +840,8 @@ fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
     assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
     assert!(answer.ends_with("\r\n\r\n"), "{answer}");
     drop(running);
+    // Where its log would be, if it kept one.
+    assert!(!home.path().join("logs").exists());
     assert_eq!(home.path().read_dir().unwrap().count(), 0);
 
     let output = server(&home, "3000").env("VITE_AI_USAGE_E2E", "1").output().unwrap();

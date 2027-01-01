@@ -8,6 +8,9 @@ use ai_usage_platform::event_log::copy::Copying;
 use ai_usage_platform::event_log::settings::{self as log_settings, SettingError};
 
 const DEFAULT_PORT: u16 = 3000;
+/// The one of the launcher of the TypeScript demo. A page that is still open then never finds the server of a store where
+/// the one of a demo was, or the other way round.
+const DEFAULT_DEMO_PORT: u16 = 4176;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
@@ -18,7 +21,8 @@ pub(crate) struct Settings {
     /// Whether a benchmark asks for what the work of the server takes.
     pub(crate) is_measured: bool,
     pub(crate) copying: Copying,
-    /// Where the log of events is written, if anywhere.
+    /// Where the log of events is written, if anywhere. A demo leaves the one of the user alone, which is also cut when it
+    /// grows.
     pub(crate) log_directory: Option<PathBuf>,
 }
 
@@ -53,7 +57,9 @@ impl Settings {
         if is_set("VITE_AI_USAGE_E2E") {
             return Err(SettingsError::EndToEnd);
         }
-        let port = variable("PORT").map_or(Ok(DEFAULT_PORT), |text| {
+        let is_demo = is_set("VITE_AI_USAGE_DEMO");
+        let usual_port = if is_demo { DEFAULT_DEMO_PORT } else { DEFAULT_PORT };
+        let port = variable("PORT").map_or(Ok(usual_port), |text| {
             text.to_str().and_then(canonical_port).ok_or(SettingsError::Port)
         })?;
         let is_measured = match variable("AI_USAGE_PERF").as_ref().map(|value| value.to_str()) {
@@ -62,17 +68,17 @@ impl Settings {
             Some(_) => return Err(SettingsError::Perf),
         };
         let copying = log_settings::copying(variable, io::stderr().is_terminal())?;
-        let program = std::env::current_exe().ok();
-        let log_directory = log_settings::directory(variable, program.as_deref())?;
-        if is_set("VITE_AI_USAGE_DEMO") {
+        if is_demo {
             return Ok(Self {
                 paths: None,
                 port,
                 is_measured,
                 copying,
-                log_directory,
+                log_directory: None,
             });
         }
+        let program = std::env::current_exe().ok();
+        let log_directory = log_settings::directory(variable, program.as_deref())?;
         // The engine is found under the same installation, so both are started with the same one.
         let paths = RuntimePaths::resolve(environment, None)?;
         Ok(Self {
@@ -141,11 +147,18 @@ mod tests {
     }
 
     #[test]
-    fn a_demo_has_no_store() {
+    fn a_demo_has_no_store_and_no_log_and_is_found_elsewhere() {
         let store = ("AI_USAGE_DATABASE_PATH", "/data/store.sqlite");
-        let demo = |value| settings(&[("HOME", "/a"), store, ("VITE_AI_USAGE_DEMO", value)]).unwrap();
-        assert!(demo("1").paths.is_none());
-        assert_eq!(demo("0").paths.unwrap().database, Path::new("/data/store.sqlite"));
+        let log = ("AI_USAGE_LOG_DIR", "/logs");
+        let demo = |value| settings(&[("HOME", "/a"), store, log, ("VITE_AI_USAGE_DEMO", value)]).unwrap();
+        let (made_up, real) = (demo("1"), demo("0"));
+        assert!(made_up.paths.is_none());
+        assert_eq!(made_up.log_directory, None);
+        assert_eq!(real.paths.unwrap().database, Path::new("/data/store.sqlite"));
+        assert_eq!(real.log_directory.as_deref(), Some(Path::new("/logs")));
+        assert_eq!((made_up.port, real.port), (4176, 3000));
+        let named = settings(&[("VITE_AI_USAGE_DEMO", "1"), ("PORT", "3000")]).unwrap();
+        assert_eq!(named.port, 3000);
         for others in [&[store][..], &[store, ("VITE_AI_USAGE_DEMO", "1")]] {
             let variables = [others, &[("VITE_AI_USAGE_E2E", "1")]].concat();
             assert!(settings(&variables).unwrap_err().contains("unset VITE_AI_USAGE_E2E"));

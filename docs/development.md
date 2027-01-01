@@ -20,11 +20,11 @@ A [Rust candidate](#rust-candidate) has the same demo, with pages of its own tha
 make up the report in the browser. Its tasks are in the memory of its Web server and
 end with it. That server binds only to `127.0.0.1` and
 opens no store, history, engine or configuration, whatever `HOME` and the
-`AI_USAGE_*` paths name. It still writes its [event log](#environment-variables).
-`PORT` is 3000 unless it is set:
+`AI_USAGE_*` paths name, and keeps no event log. It listens on port 4176 unless
+`PORT` is set, as `bun run demo` does:
 
 ```sh
-VITE_AI_USAGE_DEMO=1 PORT=3000 /absolute/directory/bin/ai-usage-web
+VITE_AI_USAGE_DEMO=1 /absolute/directory/bin/ai-usage-web
 ```
 
 ## Run against this machine's data
@@ -96,7 +96,7 @@ Operator settings:
 
 | Name | What it changes | Default |
 |---|---|---|
-| `PORT` | Port of the web listener, always bound to `127.0.0.1` | `3000` (`5173` for `bun run dev`) |
+| `PORT` | Port of the web listener, always bound to `127.0.0.1` | `3000` (`5173` for `bun run dev`, `4176` for a demo of a Rust candidate) |
 | `AI_USAGE_HOME` | Home directory whose harness histories are read and under which the store and engine state live | `HOME` |
 | `AI_USAGE_DATABASE_PATH` | The usage store file | `.config/ai-usage/usage-store.sqlite` under the usage home |
 | `AI_USAGE_ENGINE_STATE_DIR` | Engine state directory: rendezvous file, upload inbox and the working directory of the quota helpers | `.config/ai-usage/engine` under the usage home |

@@ -37,6 +37,8 @@ const APIS: [&str; 2] = ["/api", ROOT_OF_BEFORE];
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ShellDescription {
     content_security_policy: String,
+    /// Null for the pages of the application, which say so: a description that leaves it out is none.
+    #[serde(deserialize_with = "Option::deserialize")]
     demo: Option<DemoDescription>,
     document_routes: Vec<String>,
 }
@@ -524,9 +526,17 @@ pub(crate) mod tests {
         let description = directory.path().join("shell.json");
         for (content, expected) in [
             ("{", "does not describe the pages"),
-            (r#"{"documentRoutes":[]}"#, "does not describe the pages"),
             (
-                r#"{"contentSecurityPolicy":"a\nb","documentRoutes":[]}"#,
+                r#"{"demo":null,"documentRoutes":[]}"#,
+                "missing field `contentSecurityPolicy`",
+            ),
+            // Of a demo or not: the pages say it themselves.
+            (
+                r#"{"contentSecurityPolicy":"a","documentRoutes":[]}"#,
+                "missing field `demo`",
+            ),
+            (
+                r#"{"contentSecurityPolicy":"a\nb","demo":null,"documentRoutes":[]}"#,
                 "is no header",
             ),
         ] {

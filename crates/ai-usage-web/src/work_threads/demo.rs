@@ -28,7 +28,7 @@ use ai_usage_work::threads::{Known, List, Reference};
 use uuid::Uuid;
 
 pub(crate) use self::seed::UnreadTask;
-use super::command::answer_to;
+use super::command::{answer_to, unrecorded};
 use super::detail::detail_of;
 use super::{UnreadTasks, fitting, list_of, maybe, query_of, unavailable};
 use crate::operation::{Answer, Encoded, Failure};
@@ -37,6 +37,8 @@ use crate::operation::{Answer, Encoded, Failure};
 const MAX_PROJECTS: usize = 200;
 /// The UTF-16 units of a title inside a sentence.
 const MAX_TITLE_IN_SENTENCE: usize = 60;
+/// The UTF-16 units of what the person is told. The engine has a limit of its own, where there is one.
+const MAX_MESSAGE: usize = 512;
 
 /// The service that the pages of a demo ask.
 pub(crate) struct Demo(Mutex<Tasks>);
@@ -81,6 +83,11 @@ impl Answer<contract::Detail> for Demo {
 impl Answer<contract::Command> for Demo {
     async fn answer(&self, request: contract::TaskCommand) -> Result<Encoded<contract::Command>, Failure> {
         let result = self.tasks().answer(request.into());
+        if let WorkThreadResult::Refused { message, .. } = &result
+            && message.encode_utf16().count() > MAX_MESSAGE
+        {
+            return Err(unrecorded("the reason for a refusal is longer than an answer may tell"));
+        }
         answer_to(result)
     }
 }

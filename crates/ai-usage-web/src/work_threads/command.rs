@@ -74,7 +74,7 @@ fn change_of(result: WorkThreadResult) -> Option<contract::TaskChange> {
 #[error(transparent)]
 pub(crate) struct UnrecordedCommand(Box<dyn Error + Send + Sync>);
 
-fn unrecorded(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Failure {
+pub(super) fn unrecorded(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Failure {
     let message = "The task command could not be recorded.";
     let refusal = Refusal::without_data::<contract::Command>(Family::Unavailable, message);
     Failure::new(refusal, UnrecordedCommand(cause.into()))

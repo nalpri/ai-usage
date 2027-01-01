@@ -40,7 +40,12 @@ const numbered = (prefix, first = 1) => {
   };
 };
 const commandId = numbered('20000000');
-const CREATED = Array.from({ length: 3 }, (_, index) => numbered('f0000000', index + 1)());
+const CREATED = Array.from({ length: 8 }, (_, index) => numbered('f0000000', index + 1)());
+/** Tasks that follow one ticket, which cannot become one. */
+const REVIEWS = CREATED.slice(3);
+const EACH_REVIEW = Object.fromEntries(REVIEWS.map((id) => [id, 1]));
+/** Together 288 units for the tasks of `REVIEWS`, when the first one has 56. */
+const titleOf = (at, unitsOfFirst) => `😀${'r'.repeat((at === 0 ? unitsOfFirst : 58) - 2)}`;
 
 const EVERYTHING = { cursor: null, limit: 50, project: null, search: null, tab: 'open' };
 const list = (input = {}) => ['list', { ...EVERYTHING, ...input }];
@@ -212,6 +217,15 @@ const QUESTIONS = [
   // A third task follows a ticket. The oldest one is kept.
   on(TASKS.tests, 'link', { key: ticket('SHOP-3100'), kind: 'jira-issue' }),
   list(),
+
+  // Each review says why it stays alone. Together that is as long as an answer may be, and then one unit longer.
+  ...REVIEWS.map((_, at) =>
+    create(titleOf(at, 56), [{ key: ticket('SHOP-3200'), kind: 'jira-issue' }], { intent: 'review' }),
+  ),
+  combine(REVIEWS[0], 'SHOP-3200', EACH_REVIEW),
+  on(REVIEWS[0], 'rename', { title: titleOf(0, 57) }),
+  combine(REVIEWS[0], 'SHOP-3200', EACH_REVIEW),
+  detail(REVIEWS[0]),
 ];
 
 const told = (value) => {

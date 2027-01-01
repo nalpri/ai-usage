@@ -464,26 +464,23 @@ export class Machine {
   }
 
   /**
-   * Each file that the operator has, with what is in it and when it was last written and read. The log of events is left
-   * out, which every server writes. Each file then looks as if nobody had read it since it was written, so that the next
-   * read is noted. Many a disk is mounted without that: this fails there, since it could not tell whether one was read.
+   * Each file that the operator has, with what is in it and when it was last written and read. Each then looks as if
+   * nobody had read it since it was written, so that the next read is noted. Many a disk is mounted without that: this
+   * fails there, since it could not tell whether one was read.
    */
   async belongings(): Promise<readonly string[]> {
     const entries = await readdir(this.#root, { recursive: true, withFileTypes: true });
     const files = entries.filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
-    const told = files
-      .filter((file) => !file.startsWith(this.environment.AI_USAGE_LOG_DIR ?? ''))
-      .sort()
-      .map(async (file) => {
-        const { atimeMs, mtimeMs, size } = await stat(file);
-        await utimes(file, LONG_AGO, LONG_AGO);
-        const content = new Bun.CryptoHasher('sha256').update(await readFile(file)).digest('hex');
-        if (size > 0 && (await stat(file)).atimeMs === LONG_AGO.getTime()) {
-          throw new Error(`The file system of ${this.#root} does not note when a file is read.`);
-        }
-        await utimes(file, LONG_AGO, LONG_AGO);
-        return `${path.relative(this.#root, file)} ${content} written ${mtimeMs} read ${atimeMs}`;
-      });
+    const told = files.sort().map(async (file) => {
+      const { atimeMs, mtimeMs, size } = await stat(file);
+      await utimes(file, LONG_AGO, LONG_AGO);
+      const content = new Bun.CryptoHasher('sha256').update(await readFile(file)).digest('hex');
+      if (size > 0 && (await stat(file)).atimeMs === LONG_AGO.getTime()) {
+        throw new Error(`The file system of ${this.#root} does not note when a file is read.`);
+      }
+      await utimes(file, LONG_AGO, LONG_AGO);
+      return `${path.relative(this.#root, file)} ${content} written ${mtimeMs} read ${atimeMs}`;
+    });
     return await Promise.all(told);
   }
 
