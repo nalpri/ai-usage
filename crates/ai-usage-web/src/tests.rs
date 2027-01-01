@@ -35,10 +35,11 @@ use self::events::Told;
 use crate::announcements::AnnouncementReader;
 use crate::announcements::tests::{page, reader};
 use crate::idle::{ClientConnection, IDLE, IdleListener};
-use crate::listener::application;
+use crate::listener::{application, demo};
 use crate::pages::Pages;
 use crate::pages::tests::{directory_of_demo_pages, directory_of_pages};
 use crate::services::{Places, Services};
+use crate::work_threads::Demo;
 
 mod campaign;
 mod demo;
@@ -217,7 +218,7 @@ impl Parts {
         let told = Told::default();
         let (idle, pages) = (self.idle, self.pages.take());
         let services = self.services(&told);
-        let server = Server::serving(idle, |port| application(Some(services), pages, port)).await;
+        let server = Server::serving(idle, |port| application(services, pages, port)).await;
         Server { told, ..server }
     }
 
@@ -286,7 +287,14 @@ impl Server {
     }
 
     pub(crate) async fn of_demo() -> Self {
-        Self::serving(IDLE, |port| application(None, None, port)).await
+        Self::of_tasks(Demo::new().unwrap(), None).await
+    }
+
+    /// A demo with these tasks.
+    async fn of_tasks(tasks: Demo, pages: Option<Pages>) -> Self {
+        let told = Told::default();
+        let server = Self::serving(IDLE, |port| demo(tasks, told.log(), pages, port)).await;
+        Self { told, ..server }
     }
 
     /// The pages of [`directory_of_pages`], over a store that does not exist.
@@ -304,7 +312,7 @@ impl Server {
     async fn of_demo_pages(directory: &TempDir) -> Self {
         let pages = Pages::open(directory.path(), true).unwrap();
         assert!(pages.is_some());
-        let mut server = Self::serving(IDLE, |port| application(None, pages, port)).await;
+        let mut server = Self::of_tasks(Demo::new().unwrap(), pages).await;
         server.client = following_nothing();
         server
     }
@@ -635,7 +643,7 @@ async fn no_operation_takes_a_list_for_its_request() {
 }
 
 #[tokio::test]
-async fn a_demo_answers_no_operation() {
+async fn a_demo_answers_no_operation_but_those_of_the_tasks() {
     let server = Server::of_demo().await;
     for path in [HISTORY, ANNOUNCEMENTS, "/api/v1/quota/unknown", "/api/v1", "/api/v1/"] {
         for request in [server.post(path, RANGE), server.request(Method::GET, path)] {

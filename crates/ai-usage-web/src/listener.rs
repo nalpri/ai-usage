@@ -5,6 +5,8 @@ use std::sync::Arc;
 use ai_usage_contract::openapi;
 use ai_usage_contract::operation::{MAXIMUM_BODY_BYTES, ROOT, path_of};
 use ai_usage_contract::refusal::Refusal;
+use ai_usage_contract::work_threads;
+use ai_usage_platform::event_log::EventLog;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -25,29 +27,67 @@ use crate::pages::{Pages, ROOT_OF_BEFORE, is_of_api, is_within};
 use crate::perf;
 use crate::services::Services;
 use crate::withheld::untrusted;
+use crate::work_threads::Demo;
 use crate::{file_import, file_transfer, source_control, trust};
 
-#[derive(Clone)]
-pub(crate) struct Application {
+/// `S` answers the operations.
+pub(crate) struct Application<S = Services> {
     /// The origin of the pages of this server.
     pub(crate) origin: Arc<str>,
-    pub(crate) services: Arc<Services>,
+    pub(crate) services: Arc<S>,
+    /// Is told of each request for an operation.
+    pub(crate) log: EventLog,
 }
 
-/// Everything the server answers on `127.0.0.1:<port>`. A demo has no services: nothing of the user can be read there, and
-/// no page of somebody else. Without pages every path is one of the API.
-pub(crate) fn application(services: Option<Services>, pages: Option<Pages>, port: u16) -> Router {
+impl<S> Application<S> {
+    fn at(port: u16, services: S, log: EventLog) -> Self {
+        Self {
+            origin: origin_of(port).into(),
+            services: Arc::new(services),
+            log,
+        }
+    }
+}
+
+impl<S> Clone for Application<S> {
+    fn clone(&self) -> Self {
+        Self {
+            origin: Arc::clone(&self.origin),
+            services: Arc::clone(&self.services),
+            log: self.log.clone(),
+        }
+    }
+}
+
+/// Everything the server answers on `127.0.0.1:<port>`. Without pages every path is one of the API.
+pub(crate) fn application(services: Services, pages: Option<Pages>, port: u16) -> Router {
+    let (is_measured, log) = (services.is_measured(), services.log().clone());
+    guarded(operations(Application::at(port, services, log)), pages, is_measured)
+}
+
+/// The same for a demo. It has no services: nothing of the user can be read there, and no page of somebody else. Only the
+/// operations of the tasks have synthetic answers.
+pub(crate) fn demo(tasks: Demo, log: EventLog, pages: Option<Pages>, port: u16) -> Router {
+    let routes = Router::new()
+        .route(&path_of::<work_threads::List>(), any(serve::<work_threads::List, Demo>))
+        .route(
+            &path_of::<work_threads::Detail>(),
+            any(serve::<work_threads::Detail, Demo>),
+        )
+        .route(
+            &path_of::<work_threads::Command>(),
+            any(serve::<work_threads::Command, Demo>),
+        )
+        .fallback(refuse_in_demo)
+        .with_state(Application::at(port, tasks, log));
+    guarded(routes, pages, false)
+}
+
+/// The pages and the description of the API beside these routes, and what holds for all of them.
+fn guarded(routes: Router, pages: Option<Pages>, is_measured: bool) -> Router {
     let description = Bytes::from(openapi::document().to_pretty_json().unwrap_or_default());
     let description = get(async || answered(description))
         .fallback(async || wrong_method(&Refusal::description_is_read(), "GET, HEAD"));
-    let is_measured = services.as_ref().is_some_and(Services::is_measured);
-    let routes = match services {
-        Some(services) => operations(Application {
-            origin: origin_of(port).into(),
-            services: Arc::new(services),
-        }),
-        None => Router::new().fallback(refuse_in_demo),
-    };
     let pages = pages.map(Arc::new).map(|pages| (pages, is_measured));
     routes
         .route(openapi::PATH, description)
@@ -73,7 +113,7 @@ fn operations(application: Application) -> Router {
             $(
                 routes = routes.route(
                     &path_of::<ai_usage_contract::$namespace::$operation>(),
-                    any(serve::<ai_usage_contract::$namespace::$operation>),
+                    any(serve::<ai_usage_contract::$namespace::$operation, Services>),
                 );
             )+
         };
@@ -90,8 +130,8 @@ fn operations(application: Application) -> Router {
         .with_state(application)
 }
 
-/// No operation is there in a demo, known or not. The current application says so without a word, as for a page that does
-/// not exist. An operation with synthetic answers would get its route here.
+/// No other operation is there in a demo, known or not. The current application says so without a word, as for a page that
+/// does not exist.
 async fn refuse_in_demo(uri: Uri) -> Response {
     let path = uri.path();
     if is_within(path, ROOT) || is_within(path, ROOT_OF_BEFORE) || OF_NO_OPERATION.contains(&path) {

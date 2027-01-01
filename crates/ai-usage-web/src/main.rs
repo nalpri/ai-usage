@@ -59,8 +59,8 @@
 //! - The state of the engine that a page is told never goes back to an older one, to an engine that was replaced, or to a
 //!   report before the last. In the other server a late answer or event can bring them back.
 //! - A request for the engine without trust is refused in the words of the API, and not in those of the commands.
-//! - A demo answers no operation, as there: a 404 without a body. The synthetic answers for end-to-end tests are not
-//!   here: the server does not start when it is asked for them.
+//! - A demo answers the operations of the tasks with synthetic ones, and each other operation with a 404 without a body, as
+//!   there. The synthetic answers for end-to-end tests are not here: the server does not start when it is asked for them.
 
 mod announcements;
 mod campaign;
@@ -121,6 +121,7 @@ use crate::pages::{Pages, PagesError};
 use crate::services::{Places, Services};
 use crate::session::keep_defects_private;
 use crate::settings::{Settings, SettingsError};
+use crate::work_threads::{Demo, UnreadTask};
 
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -141,6 +142,8 @@ enum StartError {
     Settings(#[from] SettingsError),
     #[error(transparent)]
     Pages(#[from] PagesError),
+    #[error(transparent)]
+    Demo(#[from] UnreadTask),
     #[error(transparent)]
     Engine(#[from] ControlError),
     #[error("The web server cannot listen on http://127.0.0.1:{port}/: {error}")]
@@ -233,7 +236,10 @@ async fn run() -> Result<Stopped, StartError> {
     tell_listening(port)?;
 
     let listener = IdleListener { limit: IDLE, listener };
-    let application = listener::application(services, pages, port);
+    let application = match services {
+        Some(services) => listener::application(services, pages, port),
+        None => listener::demo(Demo::new()?, log.clone(), pages, port),
+    };
     let server = axum::serve(
         listener,
         application.into_make_service_with_connect_info::<ClientConnection>(),

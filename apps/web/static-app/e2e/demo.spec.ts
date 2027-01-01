@@ -14,6 +14,11 @@ const DEMO_DATA = { exact: true, name: 'Demo data' } as const;
 /** A Session that the operator has, and one that only the demo has. */
 const STORED = 'Rebuild the parser';
 const MADE_UP = 'Build report UI';
+/** The same, for the tasks. */
+const STORED_TASK = 'Announce the release';
+const MADE_UP_TASK = 'Draft the notification preferences';
+/** What a demo is asked for, and all of it is about its own tasks. */
+const ANSWERED = ['/api/v1/workThreads/command', '/api/v1/workThreads/detail', '/api/v1/workThreads/list'];
 
 const test = base.extend<{ machine: Machine }>({
   // Playwright reads the fixtures a fixture needs from this pattern.
@@ -65,11 +70,49 @@ test('a demo opens nothing that the operator has, whatever is asked of it', asyn
   }
   expect(asked).toEqual([]);
 
-  for (const operation of await operations()) {
+  await page.goto('/work');
+  await answersReader(page);
+  await expect(page.getByRole('link', { exact: true, name: MADE_UP_TASK }).first()).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(STORED_TASK);
+  expect(asked.filter((address) => !ANSWERED.includes(address))).toEqual([]);
+
+  const known = await operations();
+  expect(known).toEqual(expect.arrayContaining(ANSWERED));
+  for (const operation of known.filter((address) => !ANSWERED.includes(address))) {
     const answer = await request.post(operation, { data: {} });
     expect([operation, answer.status(), await answer.text()]).toEqual([operation, 404, '']);
     expect(answer.headers()['cache-control']).toBe('no-store');
   }
+  await machine.stopWeb();
+  expect(await machine.belongings()).toEqual(before);
+});
+
+test('a demo keeps what is done with its tasks until it ends', async ({ machine, page }) => {
+  await machine.belongings();
+  const before = await machine.belongings();
+  await machine.startDemo();
+  const pane = page.getByRole('complementary', { exact: true, name: 'Task detail' });
+  const open = async () => {
+    await page.goto('/work');
+    await answersReader(page);
+    await expect(page.locator('[data-work-hydrated="true"]')).toBeVisible();
+    await page.getByRole('link', { exact: true, name: MADE_UP_TASK }).first().click();
+    await expect(pane.getByRole('heading', { exact: true, level: 2, name: MADE_UP_TASK })).toBeVisible();
+  };
+  const state = (name: 'following' | 'waiting') => pane.locator(`.wt-follow-controls [data-follow-state="${name}"]`);
+
+  await open();
+  await pane.getByRole('button', { exact: true, name: 'Mark as waiting' }).click();
+  await pane.getByLabel('Waiting for').fill('A synthetic answer');
+  await page.keyboard.press('Enter');
+  await expect(state('waiting')).toBeVisible();
+  await open();
+  await expect(state('waiting')).toBeVisible();
+
+  await machine.stopWeb();
+  await machine.startDemo();
+  await open();
+  await expect(state('following')).toBeVisible();
   await machine.stopWeb();
   expect(await machine.belongings()).toEqual(before);
 });

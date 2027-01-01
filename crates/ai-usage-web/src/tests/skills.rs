@@ -346,7 +346,7 @@ async fn projects_with_settings_that_change() {
         let services = place.parts(store.path()).services(&Told::default());
         let work = services.skills.under_way();
         let connection = Extension(ConnectInfo(ClientConnection::default()));
-        let router = application(Some(services), None, 3000).layer(connection);
+        let router = application(services, None, 3000).layer(connection);
         let ask = |procedure, body: &Value| {
             let body = place.within(body.as_str().unwrap());
             answer_without_connection(&router, procedure, body)

@@ -53,7 +53,7 @@ async fn tell(State(application): State<Application>, request: Request) -> Respo
         };
         return withheld(&Withheld::Method(request.method().clone(), allowed));
     }
-    if is_url_too_long(&application, request.uri()) {
+    if is_url_too_long(&application.origin, request.uri()) {
         return withheld(&Withheld::Url);
     }
     let headers = [
@@ -147,7 +147,7 @@ async fn read_command(application: &Application, request: Request) -> Result<Com
     if !trust::is_from_own_page(request.headers(), &application.origin) {
         return Err(Refused::Withheld(Withheld::Origin));
     }
-    if is_url_too_long(application, request.uri()) {
+    if is_url_too_long(&application.origin, request.uri()) {
         return Err(Refused::Withheld(Withheld::Url));
     }
     let is_json = content_type(request.headers()).is_some_and(|content_type| content_type == "application/json");

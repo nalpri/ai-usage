@@ -81,7 +81,7 @@ impl Fixture {
         .unwrap()
         .telling(told.log());
         services.pull_requests = PullRequests::new(&environment, DEADLINE);
-        let router = application(Some(services), None, 3000).layer(Extension(ConnectInfo(ClientConnection::default())));
+        let router = application(services, None, 3000).layer(Extension(ConnectInfo(ClientConnection::default())));
         Self {
             router,
             store,

@@ -18,7 +18,7 @@ pub struct SourceStatus {
 }
 
 /// How each source did when it last ran, and how many of the records of that cannot be read.
-type Runs = (Vec<Run>, u64);
+pub(super) type Runs = (Vec<Run>, u64);
 
 /// The sources of a page without a task. `served_at` is when the served report was made.
 pub(super) fn of_no_task(runs: &Runs, machine_id: &str, served_at: Option<Instant>) -> Vec<SourceStatus> {

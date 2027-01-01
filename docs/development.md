@@ -17,7 +17,8 @@ bun run demo
 This isolated runtime binds only to `127.0.0.1`, uses a temporary home, and disables local reads, mutations, source events, and live collector construction. It is intended for development, reproduction, and browser tests.
 
 A [Rust candidate](#rust-candidate) has the same demo, with pages of its own that
-make up the report in the browser. Its Web server binds only to `127.0.0.1` and
+make up the report in the browser. Its tasks are in the memory of its Web server and
+end with it. That server binds only to `127.0.0.1` and
 opens no store, history, engine or configuration, whatever `HOME` and the
 `AI_USAGE_*` paths name. It still writes its [event log](#environment-variables).
 `PORT` is 3000 unless it is set:

@@ -84,7 +84,7 @@ fn services_of(golden: &Value, home: &Path, store: &Store, stopping: &Cancellati
 }
 
 fn router_of(services: Services) -> Router {
-    application(Some(services), None, 3000).layer(Extension(ConnectInfo(ClientConnection::default())))
+    application(services, None, 3000).layer(Extension(ConnectInfo(ClientConnection::default())))
 }
 
 /// The status and the body of an answer, which has to come while somebody still waits for it.
