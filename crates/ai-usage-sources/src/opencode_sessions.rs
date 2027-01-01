@@ -44,7 +44,7 @@ use crate::warning::CollectionWarning;
 /// Of what [`Reading`] holds and of how it is read. Another number makes the next collection read every database.
 ///
 /// What is kept has its price, so another price needs another number too.
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 /// Little enough for one transaction of the store.
 const ROWS_IN_A_BATCH: usize = 500;
 
@@ -460,7 +460,7 @@ mod tests {
         let digest = sha256_hex(&sources.concat());
         assert_eq!(
             (CACHE_VERSION, digest.as_str()),
-            (3, "24654db296d9c1ef060b1c5697f52dd6fe0f2f61c076cdd160b34df4bd7d0b25")
+            (4, "24654db296d9c1ef060b1c5697f52dd6fe0f2f61c076cdd160b34df4bd7d0b25")
         );
     }
 }

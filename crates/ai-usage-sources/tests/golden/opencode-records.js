@@ -67,7 +67,7 @@ const MODELS = [
   ...['deepseek-chat', 'deepseek-v4-flash', 'openai/gpt-5.5', 'qwen-free', 'b/c', '', ' gpt-5.5', 'x'.repeat(512)],
 ];
 const DATES = [
-  ...['"2026-08-20T10:00:05.250Z"', '"7/15/2026 13:00"', '"2026-07"', '"5"', '"x"'],
+  ...['"2026-08-20T10:00:05.250Z"', '"7/15/2026 13:00 GMT+0200"', '"2026-07"', '"5 GMT"', '"x"'],
   ...['1.5', 'null', '8640000000000001', '-5', 'true', '{}', '1e400'],
 ];
 const date = (at, odds) => (chance(odds) ? pick([...DATES, undefined]) : String(at));

@@ -680,9 +680,10 @@ const skillKeysAndDates = () => {
   const at = (start, more) => [stateOf({ time: { start } }), more];
   const times = {
     text: at('2026-08-20T12:00:05.250+02:00'),
-    'as a spreadsheet writes it': at('7/15/2026 13:00'),
+    // With their zone: the collector takes that of the machine for the others.
+    'as a spreadsheet writes it': at('7/15/2026 13:00 GMT+0200'),
     'a month': at('2026-07'),
-    'a number in a text': at('5'),
+    'a number in a text': at('5 GMT'),
     half: at(START + 0.9),
     'before 1970': at(-1.5),
     'far from now': at(8_640_000_000_000_000),
