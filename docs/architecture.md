@@ -339,7 +339,8 @@ a source reads just then.
 The command line has the nine commands of the TypeScript one: `report`, `quota`,
 `snapshot`, `merge`, `machine`, `projects`, `cursor`, `work` and `delegation`. A line
 that begins with none of them is one for `report`. What a command does not know ends it
-with status 1 before it touches anything, unless `--help` is in the line as well.
+with status 1 before it touches anything, unless `--help` or
+`-h` is in the line as well.
 `work context`, `delegation list` and `delegation status` only read the store. The other
 commands of `delegation` need an engine that runs already, and start none.
 `merge` reads the names and the groups that people gave their projects from the

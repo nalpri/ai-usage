@@ -206,7 +206,8 @@ async fn an_outcome_that_nobody_reads_keeps_neither_the_store_nor_the_signals() 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn one_command_ends_with_the_program_that_asked_for_it() {
-    use rustix::process::{Pid, PidfdFlags, kill_process, pidfd_open, pidfd_send_signal, test_kill_process};
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::process::{Pid, PidfdFlags, kill_process, pidfd_open, pidfd_send_signal};
 
     // In a terminal, Ctrl-C reaches both. The end of the parent is then no second signal.
     for (signal, reaches_both) in [(Signal::KILL, false), (Signal::INT, true), (Signal::TERM, true)] {
@@ -233,7 +234,8 @@ async fn one_command_ends_with_the_program_that_asked_for_it() {
         parent.wait().unwrap();
 
         let deadline = Instant::now() + LONGEST;
-        while test_kill_process(engine).is_ok() {
+        // Whether somebody has asked for its status already or not.
+        while poll(&mut [PollFd::new(&exactly, PollFlags::IN)], Some(&Timespec::default())).unwrap() == 0 {
             assert!(Instant::now() < deadline, "the engine goes on");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
