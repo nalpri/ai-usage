@@ -24,6 +24,9 @@ pub(super) struct Layout {
     /// What a person asked, and nothing that OpenCode wrote in their name.
     pub(super) requests: &'static str,
     pub(super) tools: &'static str,
+    /// The calls of the tool that loads a Skill, at most as many as are asked for. What is sorted is held in memory, so they
+    /// come without the text that the Skill gives to the model.
+    pub(super) skills: &'static str,
 }
 
 /// The layouts that a database holds, the first one before the current one: of a message that is in both, the first is
@@ -74,6 +77,11 @@ const FIRST: Layout = Layout {
     tools: "SELECT session_id, message_id, count(*) FROM part
         WHERE json_valid(data) AND json_extract(data, '$.type') = 'tool'
         GROUP BY session_id, message_id",
+    // JSON that was written as bytes is JSON to SQLite, and no call to the TypeScript application.
+    skills: "SELECT message_id, session_id, time_created,
+            CASE typeof(data) WHEN 'text' THEN json_remove(data, '$.state.output') END, id FROM part
+        WHERE json_valid(data) AND json_extract(data, '$.type') = 'tool' AND json_extract(data, '$.tool') = 'skill'
+        ORDER BY session_id, time_created, id LIMIT ?1",
 };
 
 /// Whether a compaction says what it cost: it was a call of a model of its own then. The type is asked for first, since
@@ -125,6 +133,12 @@ const CURRENT: Layout = Layout {
         WHERE sm.type = 'assistant' AND json_valid(sm.data) AND json_type(sm.data, '$.content') = 'array'
             AND c.type = 'object' AND json_extract(c.value, '$.type') = 'tool'
         GROUP BY sm.session_id, sm.id",
+    skills: "SELECT sm.id, sm.session_id, sm.time_created, json_remove(c.value, '$.state.output'), NULL
+        FROM session_message sm, json_each(sm.data, '$.content') c
+        WHERE sm.type = 'assistant' AND json_valid(sm.data) AND json_type(sm.data, '$.content') = 'array'
+            AND c.type = 'object' AND json_extract(c.value, '$.type') = 'tool'
+            AND json_extract(c.value, '$.name') = 'skill'
+        ORDER BY sm.session_id, sm.time_created, sm.id, c.key LIMIT ?1",
 };
 
 /// Keep the same metric columns (including their positions) for a single Session.

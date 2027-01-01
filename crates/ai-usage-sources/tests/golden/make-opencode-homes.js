@@ -3,6 +3,7 @@
  * `bun crates/ai-usage-sources/tests/golden/make-opencode-homes.js [seed] [homes] [file]`, where the last three are for
  * other homes than the ones that are kept.
  */
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,8 @@ const { Effect } = await import(Bun.resolveSync('effect', collectors));
 const { createLocalHistoryStorage, LocalHistoryStorage } = await reference('local-machine/src/local-history.ts');
 const { collectOpenCodeResult } = await reference('local-collectors/src/collectors/opencode.ts');
 const { stripProjectPath } = await reference('local-collectors/src/rtk-enrichment.ts');
+const { SKILL_OBSERVATION_EXPOSURE_RETENTION_MS } = await reference('report-core/src/skill-observation.ts');
+const { prepareSkillObservationImport } = await reference('usage-engine-runtime/src/session-sources.ts');
 const { toSerializedMergeRow } = await reference('report-core/src/merge-bundle.ts');
 const { prepareMergeRow } = await reference('usage-store/src/local-rows.ts');
 
@@ -70,6 +73,40 @@ const homeOf = () => {
   return { passes };
 };
 
+/** Of a long list of uses, the first ones are kept and a digest of them all. */
+const MOST_USES = 40;
+/** The uses of Skills as the engine imports them, and what the pass has missed of them. */
+const usesOf = ({ observationCompleteness, observations }, home) => {
+  const prepared = prepareSkillObservationImport({
+    completeness: observationCompleteness,
+    minimumExposureObservedAt: new Date(Date.now() - SKILL_OBSERVATION_EXPOSURE_RETENTION_MS).toISOString(),
+    observations,
+  });
+  const lines = prepared.observations.map((observation) => {
+    const { sessionId, tier, observationKey, skillName, observedAt } = observation;
+    const { projectPath, resolvedPath, argsPresent, success } = observation;
+    const said = [
+      sessionId,
+      tier,
+      observationKey,
+      skillName,
+      observedAt,
+      projectPath,
+      resolvedPath,
+      argsPresent,
+      success,
+    ];
+    return JSON.stringify(said).replaceAll(home, '{home}');
+  });
+  const { exposure, invocation } = prepared.completeness;
+  return {
+    missed: [invocation, exposure].map(({ rejected, truncated }) => [rejected, truncated]),
+    uses: lines.slice(0, MOST_USES).map((line) => JSON.parse(line)),
+    count: lines.length,
+    digest: lines.length > MOST_USES ? createHash('sha256').update(lines.join('\n')).digest('hex') : null,
+  };
+};
+
 /** What a warning says of the types that are not known. */
 const TYPES = /\(types: (.*)\)/;
 const MACHINE = { id: 'machine-1', label: 'Machine one' };
@@ -94,21 +131,19 @@ const collect = async (home, changes) => {
     rows: rows
       .map(stripProjectPath)
       .map((row) => JSON.stringify(prepareMergeRow(toSerializedMergeRow(plain(row), MACHINE)).row)),
-    // The ones of Skills come with what is read of them.
-    warnings: warnings
-      .filter(({ operation }) => !operation.startsWith('skillObservation'))
-      .map(({ operation, rejectedRecords, message }) => [
-        operation,
-        rejectedRecords ?? null,
-        TYPES.exec(message)?.[1] ?? '',
-      ]),
+    told: usesOf(collected, home),
+    warnings: warnings.map(({ operation, rejectedRecords, message }) => [
+      operation,
+      rejectedRecords ?? null,
+      TYPES.exec(message)?.[1] ?? '',
+    ]),
   };
 };
 
 const temporary = mkdtempSync(path.join(tmpdir(), 'opencode-golden-'));
 const homes = [];
 const seen = new Map();
-let sessions = 0;
+let [sessions, uses] = [0, 0];
 try {
   const fixed = fixedHomes();
   for (let index = 0; index < fixed.length + Number(count); index += 1) {
@@ -122,6 +157,7 @@ try {
       }
       const found = await collect(home, changes);
       sessions += found.rows.length;
+      uses += found.told.count;
       for (const [operation] of [...found.warnings, ...found.retired.map(() => ['retired'])]) {
         seen.set(operation, (seen.get(operation) ?? 0) + 1);
       }
@@ -136,4 +172,4 @@ try {
 }
 await Bun.write(file, `[\n${homes.map((home) => JSON.stringify(home)).join(',\n')}\n]\n`);
 const told = [...seen].map(([operation, times]) => `${operation} ${times}`).join(', ');
-process.stdout.write(`seed ${seed}: ${homes.length} homes, ${sessions} rows, ${told}\n`);
+process.stdout.write(`seed ${seed}: ${homes.length} homes, ${sessions} rows, ${uses} uses of Skills, ${told}\n`);

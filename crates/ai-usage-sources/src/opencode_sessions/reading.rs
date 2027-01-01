@@ -5,13 +5,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use ai_usage_domain::instant::Instant;
 use jiff::tz::TimeZone;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, Params, Row};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::fields::{count_or_zero, some_text};
 use super::layout::{Layout, TABLES, layouts_among};
 use super::session::{Description, Session};
+use super::skills::{MAX_PARTS, Parts, Skills};
 use super::work::{Call, Message, Names, Work};
 use crate::foreign_database::{Unread, text};
 
@@ -29,6 +30,8 @@ pub(super) struct Reading {
     /// The records whose counters make no sense or that cannot be read.
     pub(super) refused_records: u64,
     pub(super) unknown: UnknownTypes,
+    /// Of all Sessions, also of those without a row.
+    pub(super) skills: Skills,
 }
 
 /// Records that nothing is known of. No Session depends on them.
@@ -83,6 +86,7 @@ pub(super) struct Records {
     /// What they lost may be the work that makes them Sessions of OpenCode.
     damaged_sessions: HashSet<String>,
     unknown: UnknownTypes,
+    parts: Parts,
 }
 
 /// The messages that were read. One that an earlier layout has is a copy in a later one.
@@ -122,7 +126,7 @@ impl MessageIds {
 /// Reads all that is needed of a database, which is not needed any more then.
 pub(super) fn read(connection: &Connection, zone: &TimeZone) -> Result<Records, Unread> {
     let mut tables = BTreeSet::new();
-    each(connection, TABLES, |row| {
+    each(connection, TABLES, (), |row| {
         tables.extend(text(row.get_ref(0)?).map(String::from));
         Ok(())
     })?;
@@ -144,10 +148,11 @@ pub(super) fn read(connection: &Connection, zone: &TimeZone) -> Result<Records, 
 fn each(
     connection: &Connection,
     statement: &str,
+    asked: impl Params,
     mut visit: impl FnMut(&Row<'_>) -> Result<(), rusqlite::Error>,
 ) -> Result<(), rusqlite::Error> {
     let mut statement = connection.prepare(statement)?;
-    let mut rows = statement.query(())?;
+    let mut rows = statement.query(asked)?;
     while let Some(row) = rows.next()? {
         visit(row)?;
     }
@@ -161,18 +166,30 @@ fn size_of_group(row: &Row<'_>, column: usize) -> Result<u64, rusqlite::Error> {
 
 impl Records {
     fn read(&mut self, connection: &Connection, layout: &Layout, zone: &TimeZone) -> Result<(), rusqlite::Error> {
-        each(connection, layout.sessions, |row| self.describe(row, layout.is_current))?;
-        each(connection, layout.messages, |row| self.take_message(row, zone))?;
-        each(connection, layout.unreadable_messages, |row| {
+        each(connection, layout.sessions, (), |row| {
+            self.describe(row, layout.is_current)
+        })?;
+        each(connection, layout.messages, (), |row| self.take_message(row, zone))?;
+        each(connection, layout.unreadable_messages, (), |row| {
             self.refuse(row.get_ref(0)?, size_of_group(row, 1)?);
             Ok(())
         })?;
-        each(connection, layout.unknown_messages, |row| {
+        each(connection, layout.unknown_messages, (), |row| {
             self.unknown.count(row.get_ref(0)?, size_of_group(row, 1)?);
             Ok(())
         })?;
-        each(connection, layout.requests, |row| self.take_request(row))?;
-        each(connection, layout.tools, |row| self.take_tools(row))
+        each(connection, layout.requests, (), |row| self.take_request(row))?;
+        each(connection, layout.tools, (), |row| self.take_tools(row))?;
+        // One more than are read, which tells that there are more.
+        let mut asked = 0;
+        each(connection, layout.skills, [MAX_PARTS + 1], |row| {
+            asked += 1;
+            if asked > MAX_PARTS {
+                self.parts.cut();
+                return Ok(());
+            }
+            self.take_part(row, zone)
+        })
     }
 
     fn refuse(&mut self, session: ValueRef<'_>, records: u64) {
@@ -254,6 +271,13 @@ impl Records {
         Ok(())
     }
 
+    fn take_part(&mut self, row: &Row<'_>, zone: &TimeZone) -> Result<(), rusqlite::Error> {
+        if self.messages.claim(some_text(row.get_ref(0)?).as_deref()) {
+            self.parts.take(row, zone)?;
+        }
+        Ok(())
+    }
+
     /// Makes the Sessions, unless it is cancelled.
     pub(super) fn reading(self, now: Instant, cancellation: &CancellationToken) -> Result<Reading, Unread> {
         let Self {
@@ -267,10 +291,13 @@ impl Records {
             refused_records,
             damaged_sessions,
             unknown,
+            parts,
         } = self;
+        let folder_of = |id: &str| descriptions.get(id).map(|description| description.folder.as_str());
         let mut reading = Reading {
             refused_records,
             unknown,
+            skills: parts.skills(folder_of),
             ..Reading::default()
         };
         let count = |counts: &HashMap<String, u64>, id: &str| counts.get(id).copied().unwrap_or(0);

@@ -8,7 +8,8 @@
 //! One that cannot be read is told, unless it is as it was when it was read: what is kept of it counts then. The Sessions
 //! that no other database has keep the rows they have. Another one that has them decides alone, and can retire them.
 //!
-//! What it says of Skills is not read yet.
+//! What the databases say of Skills comes with the Sessions. While one of them cannot be read, some uses may be missing, and
+//! that is told too.
 
 pub(crate) mod analysis;
 mod fields;
@@ -16,6 +17,7 @@ mod layout;
 mod reading;
 mod repository;
 mod session;
+mod skills;
 mod work;
 
 use std::collections::HashSet;
@@ -23,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::skill_observation::{Missed, SkillEvidence, SkillGathering};
 use ai_usage_domain::text::utf16_order;
 use ai_usage_domain::usage_row::UsageRow;
 use jiff::tz::TimeZone;
@@ -31,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use self::reading::{Reading, UnknownTypes};
 use self::repository::versions_of;
 use self::session::Session;
+use self::skills::Skills;
 use crate::foreign_database;
 use crate::input::{HistoryError, go_on};
 use crate::known_databases::KnownDatabases;
@@ -40,7 +44,7 @@ use crate::warning::CollectionWarning;
 /// Of what [`Reading`] holds and of how it is read. Another number makes the next collection read every database.
 ///
 /// What is kept has its price, so another price needs another number too.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 /// Little enough for one transaction of the store.
 const ROWS_IN_A_BATCH: usize = 500;
 
@@ -80,6 +84,8 @@ pub struct OpencodeCollection {
     pub retired_session_ids: Vec<String>,
     /// The worst ones first, since a source shows only some of them.
     pub warnings: Vec<CollectionWarning>,
+    /// The Skills that the Sessions used, also of those without a row here.
+    pub skill_evidence: SkillEvidence,
     sessions: std::vec::IntoIter<Session>,
     repositories: Repositories,
     now: Instant,
@@ -122,7 +128,6 @@ pub fn collect(
 }
 
 /// All that was read of the databases, before anything is made of it.
-#[derive(Default)]
 struct Pass {
     ids: HashSet<String>,
     sessions: Vec<Session>,
@@ -130,17 +135,36 @@ struct Pass {
     unread: Vec<CollectionWarning>,
     refused_records: u64,
     unknown: UnknownTypes,
+    skills: SkillGathering,
+    /// The uses that were told already, each by its Session and its key.
+    told_uses: HashSet<(String, String)>,
+    missed_uses: Missed,
     cache: Option<CollectionWarning>,
 }
 
 impl Pass {
+    fn at(now: Instant) -> Self {
+        Self {
+            ids: HashSet::new(),
+            sessions: Vec::new(),
+            of_another_harness: HashSet::new(),
+            unread: Vec::new(),
+            refused_records: 0,
+            unknown: UnknownTypes::default(),
+            skills: SkillGathering::at(now),
+            told_uses: HashSet::new(),
+            missed_uses: Missed::default(),
+            cache: None,
+        }
+    }
+
     fn over(
         places: &OpencodePlaces,
         now: Instant,
         zone: &TimeZone,
         cancellation: &CancellationToken,
     ) -> Result<Self, HistoryError> {
-        let mut pass = Self::default();
+        let mut pass = Self::at(now);
         let databases: Vec<(&str, &Path)> = places.databases().filter(|(_, path)| path.exists()).collect();
         let mut known = KnownDatabases::open(&places.cache, CACHE_VERSION, zone, !databases.is_empty());
         for (kind, path) in &databases {
@@ -175,12 +199,21 @@ impl Pass {
             of_another_harness,
             refused_records,
             unknown,
+            skills: Skills { observations, missed },
         } = reading;
         let of_no_other = |session: &Session| session.id.is_empty() || self.ids.insert(session.id.clone());
         self.sessions.extend(sessions.into_iter().filter(of_no_other));
         self.of_another_harness.extend(of_another_harness);
         self.refused_records = self.refused_records.saturating_add(refused_records);
         self.unknown.add(unknown);
+        // By themselves, since a Session of one database may have uses that only another one has.
+        for observation in observations {
+            let identity = (observation.session_id.clone(), observation.key.clone());
+            if self.told_uses.insert(identity) {
+                self.skills.add(observation);
+            }
+        }
+        self.missed_uses.add(missed);
     }
 
     /// Whoever cancels it gets nothing, however far it came: the Sessions to retire are not to be retired then.
@@ -195,8 +228,14 @@ impl Pass {
             ids,
             sessions,
             of_another_harness,
+            unread,
+            skills,
+            mut missed_uses,
             ..
         } = self;
+        // One that could not be read may tell of more. OpenCode does not say which Skills it offers.
+        missed_uses.is_cut |= !unread.is_empty();
+        let skill_evidence = skills.finish(missed_uses, Missed::default());
         let is_wanted = || go_on(cancellation).map_err(|fault| fault.at(&places.cache));
         let mut repositories = Repositories::default();
         for folder in sessions.iter().filter_map(Session::folder) {
@@ -212,6 +251,7 @@ impl Pass {
         Ok(OpencodeCollection {
             retired_session_ids,
             warnings,
+            skill_evidence,
             sessions: sessions.into_iter(),
             repositories,
             now,
@@ -230,8 +270,19 @@ impl Pass {
         };
         let refused = "records that cannot be read, or whose counters make no sense";
         let unknown = format!("of types that are not known: {}", self.unknown.names.join(", "));
+        let refused_uses = "calls of the tool that loads a Skill, which do not say what was loaded, when or where";
         let others = [
             rejected("metricValidation", self.refused_records, refused.to_owned()),
+            rejected(
+                "skillObservationValidation",
+                self.missed_uses.rejected,
+                refused_uses.to_owned(),
+            ),
+            self.missed_uses.is_cut.then(|| CollectionWarning {
+                operation: "skillObservationTruncated",
+                detail: "a database tells of more Skills than are read".to_owned(),
+                ..CollectionWarning::default()
+            }),
             self.cache.clone(),
             rejected("unrecognizedRecordType", self.unknown.records, unknown),
         ];
@@ -250,6 +301,7 @@ mod tests {
 
     use ai_usage_domain::json_output::sha256_hex;
     use rusqlite::Connection;
+    use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use super::*;
@@ -350,6 +402,33 @@ mod tests {
         assert_eq!((found.row_count(), found.warnings), (2, Vec::new()));
     }
 
+    /// A cache from before Skills were read says nothing of them, which is not to say that none was used. The version alone
+    /// tells it, also of a reading that has a place for them.
+    #[test]
+    fn what_was_kept_before_skills_were_read_is_read_again() {
+        let part = "INSERT INTO part VALUES ('p', 'm', 's00001', 1782900000000,
+            '{\"type\":\"tool\",\"tool\":\"skill\",\"state\":{\"input\":{\"name\":\"deploy\"}}}')";
+        let without_skills = json!({ "sessions": [], "of_another_harness": [], "refused_records": 0,
+                                     "unknown": { "records": 0, "names": [] } });
+        let mut with_none = without_skills.clone();
+        with_none["skills"] = json!({ "observations": [], "missed": { "rejected": 0, "is_cut": false } });
+        for (version, kept, uses) in [
+            (2, &without_skills, 1),
+            (2, &with_none, 1),
+            (CACHE_VERSION, &with_none, 0),
+        ] {
+            let home = Home::with_sessions(1);
+            home.write(part);
+            let mut known = KnownDatabases::<Value>::open(&home.places.cache, version, &TimeZone::system(), true);
+            let database = &home.places.live[0];
+            let read = known.reading_of(database, long_after(), |_| true, |_| Ok(kept.clone()));
+            assert_eq!(read.unwrap(), *kept);
+            known.finish(|_| false);
+            let found = home.collected().skill_evidence;
+            assert_eq!(found.observations.len(), uses, "version {version}, {kept}");
+        }
+    }
+
     #[test]
     fn a_cache_that_cannot_be_used_is_told_when_there_was_something_to_read() {
         let home = Home::with_sessions(1);
@@ -381,7 +460,7 @@ mod tests {
         let digest = sha256_hex(&sources.concat());
         assert_eq!(
             (CACHE_VERSION, digest.as_str()),
-            (2, "24654db296d9c1ef060b1c5697f52dd6fe0f2f61c076cdd160b34df4bd7d0b25")
+            (3, "24654db296d9c1ef060b1c5697f52dd6fe0f2f61c076cdd160b34df4bd7d0b25")
         );
     }
 }
