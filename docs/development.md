@@ -20,8 +20,8 @@ A [Rust candidate](#rust-candidate) has the same demo, with pages of its own tha
 make up the report in the browser. Its tasks are in the memory of its Web server and
 end with it. That server binds only to `127.0.0.1` and
 opens no store, history, engine or configuration, whatever `HOME` and the
-`AI_USAGE_*` paths name, and keeps no event log. It listens on port 4176 unless
-`PORT` is set, as `bun run demo` does:
+`AI_USAGE_*` paths name, and keeps no event log. It listens on port 4176, as
+`bun run demo` does, unless `PORT` is set:
 
 ```sh
 VITE_AI_USAGE_DEMO=1 /absolute/directory/bin/ai-usage-web

@@ -61,8 +61,8 @@
 //! - A request for the engine without trust is refused in the words of the API, and not in those of the commands.
 //! - A demo answers the operations of the tasks with synthetic ones, and each other operation with a 404 without a body, as
 //!   there. The synthetic answers for end-to-end tests are not here: the server does not start when it is asked for them.
-//! - Nothing starts a demo in a home of its own. So it keeps no log of events, whatever `AI_USAGE_LOG_DIR` names, and it
-//!   listens on the port that the launcher of the other one gives, 4176, unless `PORT` is set.
+//! - Nothing starts a demo in a home of its own. So it tells of no event, whatever `AI_USAGE_LOG_DIR` names, and it listens
+//!   on the port that the launcher of the other one gives, 4176, unless `PORT` is set.
 
 mod announcements;
 mod campaign;
@@ -201,8 +201,12 @@ async fn run() -> Result<Stopped, StartError> {
     } = Settings::from_environment()?;
     let mode = std::env::var("NODE_ENV").ok();
     let origin = Origin::new("web", InstanceId::random().as_str(), mode.as_deref());
-    let log = EventLog::start(log_directory, Some(copying), origin, clock, Outputs);
     let is_demo = paths.is_none();
+    let log = if is_demo {
+        EventLog::none()
+    } else {
+        EventLog::start(log_directory, Some(copying), origin, clock, Outputs)
+    };
     let directory = Pages::directory(is_demo)?;
     let pages = Pages::open(&directory, is_demo)?;
     if pages.is_none() {
