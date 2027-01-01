@@ -789,6 +789,44 @@ done
     );
 }
 
+/// The same options and variables as the TypeScript application, and no other ones.
+#[tokio::test]
+async fn git_is_given_what_the_typescript_application_gives_it() {
+    let mut f = Fixture::new("success");
+    script(
+        &f.home.join("git"),
+        &format!(
+            r#"PATH=${{PATH#*:}}
+printf '%s\n' "$*" >> "$HOME/calls"
+env | grep ^GIT_ | sort > "$HOME/variables"
+{}"#,
+            AS_GIT.lines().last().unwrap()
+        ),
+    );
+    f.env = f.env.with("PATH", before_tools(&f.home));
+    f.prepare().await.unwrap();
+    let options = "--no-pager --no-optional-locks -c core.quotePath=false -c core.fsmonitor=false -c color.ui=never \
+                   -c maintenance.auto=false -c gc.auto=0";
+    let [head, base] = ["head", "base"].map(|name| GOLDEN[name].as_str().unwrap());
+    let calls = [
+        "rev-parse --verify --quiet --end-of-options HEAD^{commit}".to_owned(),
+        "rev-parse --show-prefix".to_owned(),
+        format!("cat-file commit {head}"),
+        format!(
+            "diff-tree -r -p -M --no-commit-id --no-ext-diff --no-textconv --no-color --no-relative \
+             --submodule=short --unified=3 --src-prefix=a/ --dst-prefix=b/ --end-of-options {base} {head}"
+        ),
+        "status --porcelain=v1 -z --untracked-files=no --ignore-submodules=dirty".to_owned(),
+        "rev-parse --verify --quiet --end-of-options HEAD^{commit}".to_owned(),
+    ]
+    .map(|call| format!("{options} {call}\n"));
+    assert_eq!(fs::read_to_string(f.home.join("calls")).unwrap(), calls.concat());
+    assert_eq!(
+        fs::read_to_string(f.home.join("variables")).unwrap(),
+        "GIT_NO_LAZY_FETCH=1\nGIT_OPTIONAL_LOCKS=0\nGIT_TERMINAL_PROMPT=0\n"
+    );
+}
+
 #[tokio::test]
 async fn newline_in_a_filename_is_counted_but_not_listed_and_the_patch_is_a_line_prefix() {
     let mut f = Fixture::new("success");
