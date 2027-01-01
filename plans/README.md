@@ -123,8 +123,13 @@ in the engine.
 A local campaign on a Mac continued from `3f0f0734`. Its lots were reviewed one by
 one, as the drafts below. They stand on each other and the repository only squashes,
 so one pull request from `mac/rust-integration` brings them to main together. They
-were checked on macOS, and the checks of their pull requests ran on Linux. No new
-scenario is claimed: that needs the harness on Linux x64.
+were checked on macOS, and the checks of their pull requests ran on Linux.
+
+On 1 January 2027 the harness judged that branch on Linux x64. With what it found
+corrected, the parity manifest claims 43 of the 46 scenarios of main.
+`config.effective-values` and `mcp.conversation` pass with the correction of the
+harness in #412. `collection.opencode-histories` waits for a decision on the files
+that SQLite leaves beside a history of OpenCode.
 
 | Packet | Local work | State on 30 December 2026 |
 | --- | --- | --- |
