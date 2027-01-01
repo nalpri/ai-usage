@@ -114,6 +114,11 @@ const forbiddenModuleRules: readonly ForbiddenModuleRule[] = [
     matches: (moduleId) => serverModulePattern.test(normalizedModuleId(moduleId)),
     name: '.server module',
   },
+  {
+    // The only way to it, which the build of the demo opens: the pages of the application never make up a report.
+    matches: (moduleId) => includesPathSegment(normalizedModuleId(moduleId), 'static-app/demo-report-runtime.ts'),
+    name: 'report of the demo',
+  },
 ];
 
 export const parseWebClientModuleManifest = (text: string): WebClientModuleManifest => {

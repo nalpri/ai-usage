@@ -53,6 +53,7 @@ describe('emitted Web client module manifest scanner', () => {
     ['resolved $lib server directory', './src/lib/server/report.ts', 'server-only directory'],
     ['Web app server directory', './src/server/skills.ts', 'server-only directory'],
     ['server module suffix', './src/lib/report.server.ts', '.server module'],
+    ['made-up report', './static-app/demo-report-runtime.ts', 'report of the demo'],
   ])('rejects a %s present in a client chunk', (_scenario, moduleId, rule) => {
     const manifest = parseWebClientModuleManifest(manifestText([moduleId]));
 

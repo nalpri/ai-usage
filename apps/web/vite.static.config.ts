@@ -12,7 +12,7 @@ import { webClientModuleManifest } from './vite-client-module-manifest.ts';
  * RPC of the TypeScript server. `vite.config.ts` stays the build that is in use. It shares no output with this one.
  *
  * `--mode demo` builds the demo, whose report is made up in the browser. It is a build of its own, so that the files of the
- * application hold nothing of it, and no address or setting turns one into the other.
+ * application do not hold that report, and no address or setting turns one into the other.
  */
 
 const inThisDirectory = (file: string): string => path.join(import.meta.dirname, file);
