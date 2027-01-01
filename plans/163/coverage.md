@@ -31,7 +31,7 @@ request as well as their schema.
 | `session` | `campaignChildren`, `detail`, `lookup`, `neighbors`, `page`, `vcs` | Stable paging, exact selections outside the visible page, provenance and authorized local analysis | P, C1, C2 |
 | `campaign` | `labelOverrides`, `setLabelOverride` | Identity, stale writes and immediate projection of changes | C2 |
 | `projectGroup` | `save` | Conflict detection, path authority and preservation of unrelated settings | C2 |
-| `runtime` | `reportPerfEnabled` | Decide where performance diagnostics live in the static build. Record an explicit disposition. | I |
+| `runtime` | `reportPerfEnabled` | It stays an operation. The web server says whether `AI_USAGE_PERF` makes it write its timings. The pages do not ask for it. | I |
 | `delegation` | `cancel`, `jobs`, `recordAcceptance`, `saveSettings`, `settings`, `simulate` | Distinguish execution, caller verification and operator acceptance. Simulation launches nothing. | C3 |
 | `work` | `attention` | Consistent snapshot and action eligibility | C3 |
 | `workAttempts` | `list`, `release`, `start`, `stop` | Reservation ownership, idempotence, interruption and terminal state | C3 |
