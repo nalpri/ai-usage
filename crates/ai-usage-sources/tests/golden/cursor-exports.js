@@ -295,6 +295,19 @@ export const fixedHomes = () => [
       '2026-07-14T25:00:00Z',
     ].map((date) => line({ Date: date })),
   ]),
+  one(
+    'dates as a spreadsheet writes them',
+    [
+      '7/15/2026 13:00',
+      '7/15/2026, 1:30:00\u202FPM',
+      '15-Jul-26 14:00',
+      'Wednesday, July 15, 2026 2:30 PM',
+      '15 Jul 2026 15:00 GMT+0300 (Moscow Standard Time)',
+      '2026/07/15 15:30:10.5 UTC',
+      '15/07/2026 16:00',
+      '15.07.2026',
+    ].map((date, index) => line({ Date: date, 'Output Tokens': `${index + 1}` })),
+  ),
   home(
     'dates that were cut',
     pass([database(), file('a', cutDates(['2026-10-14T08:31:45.678Z', '1999-12-31T08:31:45+02:00']))], {
