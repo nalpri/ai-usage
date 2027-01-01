@@ -603,7 +603,11 @@ const stateOf = ({ skill = 'deploy', status = 'completed', seconds = 0, dir = `/
   ...more,
 });
 const used = (callID, said, more) => ({ type: 'tool', tool: 'skill', callID, state: stateOf(said), ...more });
-const currentUsed = (id, said, more) => ({ type: 'tool', name: 'skill', id, state: stateOf(said), ...more });
+/** The current layout has what the Skill says in a list, and no `output`. */
+const currentUsed = (id, said, more) => {
+  const { output: text, ...state } = stateOf(said);
+  return { type: 'tool', name: 'skill', id, state: { ...state, content: [{ type: 'text', text }] }, ...more };
+};
 /** A part with an id and a date of its own, which count when it says neither. */
 const datedPart = (of, id, date, data) => insert('part', id, nextId(), of, date, data.sql ? data : json(data));
 
@@ -747,6 +751,8 @@ const damagedUses = () =>
       ].map((data) => part('one', nextId(), data)),
       // It is JSON to SQLite, and no text to JavaScript.
       datedPart('one', nextId(), START, sqlBytes(used('bytes'))),
+      // JSON to SQLite, which stops at the zero byte.
+      datedPart('one', nextId(), START, { sql: `${inSql(json(used('more behind it')))} || char(0) || 'x'` }),
       // A byte that is no character.
       datedPart('one', nextId(), START, {
         sql: `replace(${inSql(json(used('odd byte', { skill: 'a?b' })))}, '?', CAST(x'ff' AS TEXT))`,

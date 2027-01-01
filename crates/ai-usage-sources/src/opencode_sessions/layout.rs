@@ -77,9 +77,11 @@ const FIRST: Layout = Layout {
     tools: "SELECT session_id, message_id, count(*) FROM part
         WHERE json_valid(data) AND json_extract(data, '$.type') = 'tool'
         GROUP BY session_id, message_id",
-    // JSON that was written as bytes is JSON to SQLite, and no call to the TypeScript application.
+    // JSON that was written as bytes, or that has a zero byte and more behind it, is JSON to SQLite. To the TypeScript
+    // application it is no call.
     skills: "SELECT message_id, session_id, time_created,
-            CASE typeof(data) WHEN 'text' THEN json_remove(data, '$.state.output') END, id FROM part
+            CASE WHEN typeof(data) = 'text' AND instr(data, char(0)) = 0 THEN json_remove(data, '$.state.output') END, id
+        FROM part
         WHERE json_valid(data) AND json_extract(data, '$.type') = 'tool' AND json_extract(data, '$.tool') = 'skill'
         ORDER BY session_id, time_created, id LIMIT ?1",
 };
@@ -133,7 +135,9 @@ const CURRENT: Layout = Layout {
         WHERE sm.type = 'assistant' AND json_valid(sm.data) AND json_type(sm.data, '$.content') = 'array'
             AND c.type = 'object' AND json_extract(c.value, '$.type') = 'tool'
         GROUP BY sm.session_id, sm.id",
-    skills: "SELECT sm.id, sm.session_id, sm.time_created, json_remove(c.value, '$.state.output'), NULL
+    // The text that the Skill gives is in `content` here. An `output` goes as well, as in the first layout.
+    skills: "SELECT sm.id, sm.session_id, sm.time_created,
+            json_remove(c.value, '$.state.output', '$.state.content'), NULL
         FROM session_message sm, json_each(sm.data, '$.content') c
         WHERE sm.type = 'assistant' AND json_valid(sm.data) AND json_type(sm.data, '$.content') = 'array'
             AND c.type = 'object' AND json_extract(c.value, '$.type') = 'tool'
