@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::clock::Clock;
 use ai_usage_skills::alone_at;
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use support::{Home, LONGEST, program};
@@ -428,8 +428,8 @@ fn codex_ends_with_the_registration_that_is_stopped() {
             [i32::try_from(registration.id()).unwrap(), codex].map(|id| Pid::from_raw(id).unwrap());
         kill_process(registering, signal).unwrap();
         let output = registration.wait_with_output().unwrap();
-        // It would stay for ever.
-        let is_left = kill_process(codex, Signal::KILL).is_ok();
+        // It would stay for ever. Its number may already be the one of another program, so it gets no signal.
+        let is_left = test_kill_process(codex).is_ok();
         assert_eq!(output.status.code(), Some(exit_code));
         assert_eq!([output.stdout, output.stderr].concat(), b"");
         assert!(!is_left, "Codex is still there");

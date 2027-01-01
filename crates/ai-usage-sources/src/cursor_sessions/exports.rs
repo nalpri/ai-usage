@@ -21,7 +21,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::CursorExports;
-use super::dates::date_ms;
+use crate::dates::date_ms;
 use crate::input::{database_path, list};
 use crate::jsonl::{ReadLimits, read_records};
 use crate::warning::CollectionWarning;

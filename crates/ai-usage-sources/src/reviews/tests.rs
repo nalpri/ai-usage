@@ -798,7 +798,7 @@ async fn git_is_given_what_the_typescript_application_gives_it() {
         &format!(
             r#"PATH=${{PATH#*:}}
 printf '%s\n' "$*" >> "$HOME/calls"
-env | grep ^GIT_ | sort > "$HOME/variables"
+env | grep ^GIT_ | sort >> "$HOME/variables"
 {}"#,
             AS_GIT.lines().last().unwrap()
         ),
@@ -823,7 +823,7 @@ env | grep ^GIT_ | sort > "$HOME/variables"
     assert_eq!(fs::read_to_string(f.home.join("calls")).unwrap(), calls.concat());
     assert_eq!(
         fs::read_to_string(f.home.join("variables")).unwrap(),
-        "GIT_NO_LAZY_FETCH=1\nGIT_OPTIONAL_LOCKS=0\nGIT_TERMINAL_PROMPT=0\n"
+        "GIT_NO_LAZY_FETCH=1\nGIT_OPTIONAL_LOCKS=0\nGIT_TERMINAL_PROMPT=0\n".repeat(calls.len())
     );
 }
 

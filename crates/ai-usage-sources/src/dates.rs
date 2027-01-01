@@ -23,7 +23,7 @@ const CYCLE_MS: i64 = 146_097 * 86_400_000;
 /// The milliseconds from 1970 to this date. One that does not say how far it is from UTC is one of `zone`, unless it is
 /// a year, a month or a day alone in ISO 8601. `None` for what is no date. It may be further away than a JavaScript
 /// date can be.
-pub(super) fn date_ms(text: &str, zone: &TimeZone) -> Option<i64> {
+pub(crate) fn date_ms(text: &str, zone: &TimeZone) -> Option<i64> {
     let text = with_plain_spaces(text);
     let written = Written::read(&mut Tokens::of(text.as_bytes()))?;
     let (year, month, day) = written.day()?;
@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn dates_are_read_as_the_typescript_application_reads_them() {
-        let (count, differences) = differences(include_str!("../../tests/golden/cursor-dates.json"));
+        let (count, differences) = differences(include_str!("../tests/golden/cursor-dates.json"));
         assert!(count > 1000);
         assert!(differences.is_empty(), "{}", differences.join("\n"));
     }
