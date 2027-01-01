@@ -107,7 +107,7 @@ async fn take(
     if !(is_not_a_form(&headers) && trust::is_from_own_page(&headers, &application.origin)) {
         return withheld(&Withheld::Origin);
     }
-    if is_url_too_long(&application, request.uri()) {
+    if is_url_too_long(&application.origin, request.uri()) {
         return withheld(&Withheld::Url);
     }
     let maximum = usize::try_from(PORTABLE_BYTES).unwrap_or(usize::MAX);

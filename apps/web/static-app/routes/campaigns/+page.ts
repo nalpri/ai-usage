@@ -14,7 +14,7 @@ import { openedWith } from '../../opening.ts';
 /** Asks once more after a failure, for what is not there yet. A failure that nobody expects is told, also when it heals. */
 const prefetchOpenedPage = async (runtime: WebQueryRuntime, url: URL): Promise<void> => {
   const isWhole = (): Promise<boolean> =>
-    prefetchCampaignsRoute(runtime, url, 'live').then(
+    prefetchCampaignsRoute(runtime, url, import.meta.env.RUNTIME_MODE).then(
       () => true,
       (cause: unknown) => {
         reportUnexpectedPrefetchFailure(cause);
@@ -32,7 +32,7 @@ const prefetchOpenedPage = async (runtime: WebQueryRuntime, url: URL): Promise<v
  * room for one of them. What failed twice is left to the page, which asks again and says why it has no answer.
  */
 const openedPageData = async (url: URL): Promise<CampaignsPageData> => ({
-  mode: 'live',
+  mode: import.meta.env.RUNTIME_MODE,
   queryState: await openedWith((rpc) =>
     createAwaitedRouteQueryState({ rpc }, (runtime) => prefetchOpenedPage(runtime, url)),
   ),
@@ -44,5 +44,8 @@ export const load: PageLoad = async (event) => {
   if (browserQueryRuntime() === undefined) {
     return await openedPageData(event.untrack(() => new URL(event.url.href)));
   }
-  return await currentLoad({ ...event, data: { ...deferredCampaignsPageData('live'), tellsUnanswered: true } });
+  return await currentLoad({
+    ...event,
+    data: { ...deferredCampaignsPageData(import.meta.env.RUNTIME_MODE), tellsUnanswered: true },
+  });
 };

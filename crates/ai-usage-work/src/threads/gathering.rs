@@ -8,12 +8,13 @@ use ai_usage_domain::work_link::{JiraIssueKey, LinkKey, jira_issues_in};
 use ai_usage_domain::work_reading::TaskSource;
 use ai_usage_domain::work_thread::{LinkKind, MAX_EVENTS, MAX_LINKS, ThreadEvent, ThreadLink, WorkThread};
 use ai_usage_store::text_order::TextOrder;
+use ai_usage_store::work::MAX_PAGE;
 use ai_usage_store::work::facts::{self, Latest};
 use ai_usage_store::work::sessions::{self, Evidence, Scope};
 use ai_usage_store::work::threads;
-use ai_usage_store::work::{MAX_PAGE, facts::Facts as Looks};
 use ai_usage_store::{StoreError, StoreFailure, StoreSnapshot};
 
+use super::given::Given;
 use super::history::{StepOf, after, dates, last_activity, marks, steps_of};
 use super::markers::{Uses, checkouts_of, jira_issues_of, pull_requests_of};
 use super::requests::{self, Asked};
@@ -56,9 +57,9 @@ pub(super) struct Facts {
 pub(super) struct Known<T>(HashMap<String, HashMap<String, Latest<T>>>);
 
 impl<T: Clone + Observation> Known<T> {
-    fn of(looks: Looks<T>, name_of: impl Fn(&T) -> (String, String)) -> Self {
+    fn of(looks: Vec<Latest<T>>, name_of: impl Fn(&T) -> (String, String)) -> Self {
         let mut known: HashMap<String, HashMap<String, Latest<T>>> = HashMap::new();
-        for look in looks.items {
+        for look in looks {
             let (machine, name) = name_of(&look.last);
             known.entry(machine).or_default().insert(name, look);
         }
@@ -274,11 +275,43 @@ impl Facts {
                 .into_iter()
                 .filter_map(|(source, skipped)| (skipped > 0).then_some(source))
                 .collect(),
-            asked: requests::read(snapshot, tasks.iter().map(|task| &task.evidence))?,
+            ..Self::of(
+                pull_requests.items,
+                jira_issues.items,
+                checkouts.items,
+                requests::read(snapshot, tasks.iter().map(|task| &task.evidence))?,
+            )
+        })
+    }
+
+    /// From looks that could all be read.
+    pub(super) fn of(
+        pull_requests: Vec<Latest<PullRequestObservation>>,
+        jira_issues: Vec<Latest<JiraIssueObservation>>,
+        checkouts: Vec<Latest<CheckoutObservation>>,
+        asked: HashMap<String, Asked>,
+    ) -> Self {
+        Self {
+            truncated: HashSet::new(),
+            asked,
             pull_requests: Known::of(pull_requests, |look| (look.machine_id.clone(), look.name())),
             jira_issues: Known::of(jira_issues, |look| (look.machine_id.clone(), look.key.clone())),
             checkouts: Known::of(checkouts, |look| (look.machine_id.clone(), look.path.clone())),
-        })
+        }
+    }
+}
+
+impl From<Given> for Gathering {
+    fn from(given: Given) -> Self {
+        Self {
+            links: joined_links(&given.thread.id, given.links.into_iter()),
+            events: joined_events(given.events),
+            thread: given.thread,
+            last_activity_at: None,
+            combined: given.combined,
+            combined_into: given.combined_into,
+            evidence: given.evidence,
+        }
     }
 }
 

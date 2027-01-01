@@ -25,7 +25,7 @@ impl Answer<contract::Detail> for Services {
     }
 }
 
-fn detail_of(detail: Detail) -> Option<contract::TaskDetail> {
+pub(super) fn detail_of(detail: Detail) -> Option<contract::TaskDetail> {
     if detail.sessions.iter().any(|root| size_of(root) > MAX_SESSIONS_OF_ROOT) {
         return None;
     }

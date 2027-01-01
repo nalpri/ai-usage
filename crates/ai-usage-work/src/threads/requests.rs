@@ -119,6 +119,21 @@ pub(super) fn read<'page>(
     Ok(asked)
 }
 
+/// The same when the records were read at `read_at` and hold no question.
+pub(super) fn none<'page>(evidence: impl Iterator<Item = &'page Evidence>, read_at: Instant) -> HashMap<String, Asked> {
+    let asked_by = |session: &LinkedSession| match session.harness.as_str() {
+        "codex" => Asked {
+            observed_at: Some(read_at),
+            is_partial: false,
+            requests: Vec::new(),
+        },
+        // Those of Claude need the registry of Desktop, which none of these Sessions is in.
+        _ => Asked::NOTHING_READ,
+    };
+    let sessions = evidence.flat_map(|evidence| &evidence.sessions);
+    sessions.map(|session| (session.key(), asked_by(session))).collect()
+}
+
 fn of_codex(key: &str, session: &LinkedSession, work: &CodexWork) -> Asked {
     let Some((observation, observed_at)) = work.of_session.get(&session.id) else {
         return Asked::NOTHING_READ;

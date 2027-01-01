@@ -1,14 +1,14 @@
 <script lang="ts">
   import { page, shell } from '@ai-usage/design-system/svelte';
   import { onDestroy, onMount, untrack } from 'svelte';
-  import { browser, dev } from '$app/env';
+  import { browser } from '$app/env';
   import { page as pageState } from '$app/state';
   import { askUntilReadEnds, createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { activeReportTab, reportDestinationHeading } from '../../shell/navigation';
   import { useSourceControl } from '../../sources/context.svelte';
-  import { createSyntheticReportRuntime } from '../composition/focused-report-e2e-fixture';
   import ReportDestinationOwner from '../composition/report-destination-owner.svelte';
+  import { syntheticReportRuntime } from '../composition/synthetic-report-runtime';
   import type { ReportPageData } from './report-bootstrap';
   import { createReportClients } from './report-clients';
   import ReportHeader from './report-header.svelte';
@@ -41,14 +41,13 @@
   });
   const rpc = useOptionalWebQueryRpcContext()?.rpc;
   const sourceControl = useSourceControl();
-  // The build-time dev guard keeps fixture data and its in-memory client out of production.
   const clients = untrack(() =>
     createReportClients({
       browser,
       mode: data.mode,
       publicationRevision: () => sourceControl.state().publication?.revision,
       rpc,
-      synthetic: dev ? createSyntheticReportRuntime : undefined,
+      synthetic: syntheticReportRuntime,
     }),
   );
   const liveQuery = createHydratedReportBootstrapQuery(clients.reportClient, () => browser);

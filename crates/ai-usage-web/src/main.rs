@@ -49,8 +49,8 @@
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
 //!   that sends a byte now and then can keep one. One that waits for something to be changed stays open.
 //! - The pages are files, the same document for each, with a policy that names its inline scripts by their hash instead of
-//!   a nonce. They are found in `web` beside the directory of the program. Without it the server is the API only, and says
-//!   so on its error output.
+//!   a nonce. They are found in `web` beside the directory of the program, and those of a demo in `web-demo`. Without it the
+//!   server is the API only, and says so on its error output.
 //! - The engine and the store are the ones the environment names when the server starts. The other server reads the
 //!   environment again for each request. Both programs find each other by their store and their installation, so they are
 //!   started in the same directory or with the same `AI_USAGE_ROOT_DIR`.
@@ -59,9 +59,8 @@
 //! - The state of the engine that a page is told never goes back to an older one, to an engine that was replaced, or to a
 //!   report before the last. In the other server a late answer or event can bring them back.
 //! - A request for the engine without trust is refused in the words of the API, and not in those of the commands.
-//! - A demo has no pages yet.
-//! - A demo answers no operation, as there: a 404 without a body. The synthetic answers for end-to-end tests are not
-//!   here: the server does not start when it is asked for them.
+//! - A demo answers the operations of the tasks with synthetic ones, and each other operation with a 404 without a body, as
+//!   there. The synthetic answers for end-to-end tests are not here: the server does not start when it is asked for them.
 
 mod announcements;
 mod campaign;
@@ -82,6 +81,7 @@ mod question;
 mod quota;
 mod readers;
 mod report;
+mod runtime;
 mod services;
 mod session;
 mod settings;
@@ -121,6 +121,7 @@ use crate::pages::{Pages, PagesError};
 use crate::services::{Places, Services};
 use crate::session::keep_defects_private;
 use crate::settings::{Settings, SettingsError};
+use crate::work_threads::{Demo, UnreadTask};
 
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -141,6 +142,8 @@ enum StartError {
     Settings(#[from] SettingsError),
     #[error(transparent)]
     Pages(#[from] PagesError),
+    #[error(transparent)]
+    Demo(#[from] UnreadTask),
     #[error(transparent)]
     Engine(#[from] ControlError),
     #[error("The web server cannot listen on http://127.0.0.1:{port}/: {error}")]
@@ -197,18 +200,12 @@ async fn run() -> Result<Stopped, StartError> {
     let mode = std::env::var("NODE_ENV").ok();
     let origin = Origin::new("web", InstanceId::random().as_str(), mode.as_deref());
     let log = EventLog::start(log_directory, Some(copying), origin, clock, Outputs);
-    // The application reads the store of the user. It has no synthetic form for a demo yet.
-    let pages = match paths {
-        Some(_) => {
-            let directory = Pages::directory()?;
-            let pages = Pages::open(&directory)?;
-            if pages.is_none() {
-                tell_no_pages(&directory);
-            }
-            pages
-        }
-        None => None,
-    };
+    let is_demo = paths.is_none();
+    let directory = Pages::directory(is_demo)?;
+    let pages = Pages::open(&directory, is_demo)?;
+    if pages.is_none() {
+        tell_no_pages(&directory);
+    }
     let stopping = CancellationToken::new();
     let services = match paths {
         Some(paths) => {
@@ -239,7 +236,10 @@ async fn run() -> Result<Stopped, StartError> {
     tell_listening(port)?;
 
     let listener = IdleListener { limit: IDLE, listener };
-    let application = listener::application(services, pages, port);
+    let application = match services {
+        Some(services) => listener::application(services, pages, port),
+        None => listener::demo(Demo::new()?, log.clone(), pages, port),
+    };
     let server = axum::serve(
         listener,
         application.into_make_service_with_connect_info::<ClientConnection>(),

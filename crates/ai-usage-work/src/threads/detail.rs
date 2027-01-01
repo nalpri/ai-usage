@@ -12,10 +12,10 @@ use ai_usage_store::work::sessions::{Evidence, LinkedSession};
 use ai_usage_store::work::threads;
 use ai_usage_store::{StoreError, StoreSnapshot};
 
-use super::gathering::{Found, Gathered};
+use super::gathering::{Found, Gathered, Gathering};
 use super::history::{StepOf, title_of};
 use super::requests::Request;
-use super::sources::{self, SourceStatus};
+use super::sources::{self, Runs, SourceStatus};
 use super::tree::{Node, began_at};
 use super::{MAX_TEXT, Reference, Row, reading};
 
@@ -107,10 +107,26 @@ pub fn detail(snapshot: &StoreSnapshot, id: &str, now: Instant) -> Result<Option
     let found = snapshot.read("queryWorkThreadDetail", |_| {
         task.assemble(&gathered.facts, now, &TextOrder::new()?)
     })?;
+    Ok(Some(detail_of(
+        task,
+        found,
+        gathered.skipped_events,
+        (&runs, &machine_id),
+        now,
+    )))
+}
 
+/// The task with what was found of it, and with what the sources did when they last ran on a machine.
+pub(super) fn detail_of(
+    task: Gathering,
+    found: Found,
+    skipped_events: u64,
+    (runs, machine_id): (&Runs, &str),
+    now: Instant,
+) -> Detail {
     let mut detached: Vec<ThreadLink> = task.links.iter().filter(|link| !link.is_active()).cloned().collect();
     detached.sort_by(|left, right| (right.detached_at, &right.id).cmp(&(left.detached_at, &left.id)));
-    let mut sources = sources::of_tasks(&runs, &machine_id, std::slice::from_ref(&found));
+    let mut sources = sources::of_tasks(runs, machine_id, std::slice::from_ref(&found));
     let omitted: HashSet<TaskSource> = detached
         .iter()
         .skip(MAX_LINKS)
@@ -125,7 +141,7 @@ pub fn detail(snapshot: &StoreSnapshot, id: &str, now: Instant) -> Result<Option
     let sessions = sessions
         .filter_map(|root| episode(root, &found, &task.evidence))
         .collect();
-    Ok(Some(Detail {
+    Detail {
         generated_at: now,
         combined_into: task.combined_into,
         detached,
@@ -137,8 +153,8 @@ pub fn detail(snapshot: &StoreSnapshot, id: &str, now: Instant) -> Result<Option
             task: found.task,
         },
         sources,
-        skipped_events: gathered.skipped_events,
-    }))
+        skipped_events,
+    }
 }
 
 /// The source that tells of what a link leads to.

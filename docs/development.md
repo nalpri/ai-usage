@@ -16,6 +16,17 @@ bun run demo
 
 This isolated runtime binds only to `127.0.0.1`, uses a temporary home, and disables local reads, mutations, source events, and live collector construction. It is intended for development, reproduction, and browser tests.
 
+A [Rust candidate](#rust-candidate) has the same demo, with pages of its own that
+make up the report in the browser. Its tasks are in the memory of its Web server and
+end with it. That server binds only to `127.0.0.1` and
+opens no store, history, engine or configuration, whatever `HOME` and the
+`AI_USAGE_*` paths name. It still writes its [event log](#environment-variables).
+`PORT` is 3000 unless it is set:
+
+```sh
+VITE_AI_USAGE_DEMO=1 PORT=3000 /absolute/directory/bin/ai-usage-web
+```
+
 ## Run against this machine's data
 
 Run the report app in development:
@@ -105,7 +116,7 @@ Set by tooling; do not set by hand:
 | `AI_USAGE_DELEGATION_DEPTH` | The engine, on every delegated or review worker; a process that has it never delegates |
 | `AI_USAGE_SVELTEKIT_PHASE` | The web scripts (`dev`, `build`, `check`), to keep each phase's generated output apart |
 | `AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES` | The dev Playwright configs; honoured only in E2E mode, and `bun run start` pins it to `0` |
-| `VITE_AI_USAGE_DEMO`, `VITE_AI_USAGE_E2E` | The demo launcher and the dev Playwright configs select the synthetic modes; `bun run start` pins both to `0` |
+| `VITE_AI_USAGE_DEMO`, `VITE_AI_USAGE_E2E` | The demo launcher and the dev Playwright configs select the synthetic modes; `bun run start` pins both to `0`. Only the [demo of a Rust candidate](#run-against-synthetic-data) is started with the first by hand |
 | `AI_USAGE_WEB_ADAPTER_*` | Owned by `apps/web/start.mjs`; inherited values are deleted |
 | `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
 | `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
@@ -600,8 +611,8 @@ bun run build:rust --out /absolute/directory
 bun run build:rust --out /absolute/directory --verification
 ```
 
-The candidate holds the programs in `bin` and the pages of the application in
-`web`, where `bin/ai-usage-web` looks for them. The build of the pages needs the
+The candidate holds the programs in `bin`, the pages of the application in `web`
+and those of the demo in `web-demo`, where `bin/ai-usage-web` looks for them. The build of the pages needs the
 dependencies of the repository (`bun install`).
 
 `candidate.json` says what was built. Its `commit` is null when the checkout had
@@ -679,7 +690,8 @@ Open the static pages of a production candidate, served by its Rust web server
 over a synthetic store. A part of the suite starts an engine on a machine of its
 own, once the Rust one of the candidate and once the TypeScript one of the
 checkout, with a script in the place of each client. Beside each engine, a review
-is also delegated through the command line and the MCP server of the candidate:
+is also delegated through the command line and the MCP server of the candidate.
+The suites of `test:e2e-demo` hold for the demo of the candidate and run here too:
 
 ```sh
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static

@@ -32,9 +32,13 @@ impl Answer<contract::Command> for Services {
         let Output::WorkThread { result } = completed.output else {
             return Err(unrecorded("the engine answered with something else than a task"));
         };
-        let change = change_of(result).ok_or_else(|| unrecorded("the engine tells a revision that no answer can"))?;
-        Encoded::of(&change)
+        answer_to(result)
     }
+}
+
+pub(super) fn answer_to(result: WorkThreadResult) -> Result<Encoded<contract::Command>, Failure> {
+    let change = change_of(result).ok_or_else(|| unrecorded("the task has a revision that no answer can tell"))?;
+    Encoded::of(&change)
 }
 
 fn change_of(result: WorkThreadResult) -> Option<contract::TaskChange> {

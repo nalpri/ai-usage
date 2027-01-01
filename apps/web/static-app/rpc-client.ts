@@ -10,6 +10,7 @@ import {
   revisionBootstrap,
   revisionManifest,
 } from '@ai-usage/api-client/report';
+import { reportPerfEnabled } from '@ai-usage/api-client/runtime';
 import type { SettingsPart } from '@ai-usage/api-client/schemas';
 import { campaignChildren, lookup, neighbors, page, detail as sessionDetail, vcs } from '@ai-usage/api-client/session';
 import {
@@ -110,10 +111,10 @@ type Told<Value> = JsonWireValue extends Value
               : Told<Value[Key]>;
           };
 
-/** Each procedure of the contract that is there takes the same input and gives the same answer. */
+/** Each procedure of the contract is there, takes the same input and gives the same answer. */
 type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]) => Promise<infer Answer>
   ? (input: Asked<Input>, options: CallOptions) => Promise<Called<Told<Answer>>>
-  : { readonly [Name in keyof Procedure]?: Served<Procedure[Name]> };
+  : { readonly [Name in keyof Procedure]: Served<Procedure[Name]> };
 
 /**
  * What came of a save has the reason why nothing was saved, or both other members. Nothing tags the two, so the API can
@@ -135,13 +136,14 @@ const saveSkill = async (...asked: Parameters<typeof saveManagedMarkdown>) => {
   return { error, ok: false, status: 200 } as const;
 };
 
-/** The operations of the server, at the place each has in the contract. An operation is moved by adding its line. */
+/** The operations of the server, at the place each has in the contract. */
 const served = {
   campaign: { labelOverrides, setLabelOverride },
   delegation: { cancel, jobs, recordAcceptance, saveSettings, settings, simulate },
   projectGroup: { save },
   quota: { announcements, history },
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
+  runtime: { reportPerfEnabled },
   session: { campaignChildren, detail: sessionDetail, lookup, neighbors, page, vcs },
   skills: {
     createTargetDirectory,
@@ -213,7 +215,7 @@ const rejectionOf = (path: readonly string[], failure: Failure, status: number |
 type Operation = (input: unknown, options: CallOptions) => Promise<Called<unknown>>;
 
 /** Two levels, as the contract has: the keys come from the calls of the application, never from an address. */
-const operationAt = (path: readonly string[]): Operation | undefined => {
+const operationAt = (path: readonly string[]): Operation => {
   let found: unknown = served;
   for (const name of path) {
     found =
@@ -221,8 +223,11 @@ const operationAt = (path: readonly string[]): Operation | undefined => {
         ? Object.entries(found).find(([key]) => key === name)?.[1]
         : undefined;
   }
+  if (typeof found !== 'function') {
+    throw new TypeError(`The contract has no operation ${path.join('.')}.`);
+  }
   // `served` holds nothing but operations, each checked there against its procedure.
-  return typeof found === 'function' ? (found as Operation) : undefined;
+  return found as Operation;
 };
 
 /** The signals that end a call of this operation, as `report/activityRange`. */
@@ -235,15 +240,6 @@ const linkOf = (
   call: async (path, input, { signal }) => {
     signal?.throwIfAborted();
     const operation = operationAt(path);
-    if (operation === undefined) {
-      const missing = { code: 'Unavailable', data: { reason: 'operation-not-served' } };
-      throw new ORPCError(missing.code, {
-        data: missing.data,
-        defined: isDeclared(path, missing),
-        message: `This server does not answer ${path.join('.')} yet.`,
-        status: 501,
-      });
-    }
     const limits = limitsOf(path.join('/'));
     const ends = [...(signal === undefined ? [] : [signal]), ...limits];
     const answer = operation(input, {

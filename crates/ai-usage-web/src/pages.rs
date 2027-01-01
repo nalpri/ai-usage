@@ -1,5 +1,5 @@
 //! The pages of the application: files that `apps/web/static-app/shell-adapter.ts` writes, in `web` beside the directory
-//! of the programs.
+//! of the programs. Those of the demo are in `web-demo`. They are another build, and no server takes one for the other.
 //!
 //! Every page is one document, the shell, which asks the API for what it shows. The server tells documents from files: a
 //! file that is not there is not found, and never the shell, which a script could not read.
@@ -27,15 +27,24 @@ use tower_http::services::ServeDir;
 const IMMUTABLE: &str = "/_app/immutable/";
 /// What only the build puts there.
 const BUILT: &str = "/_app/";
-/// Whose errors a program reads. The second one is of the TypeScript server, for a page of it that is still open.
-const APIS: [&str; 2] = ["/api", "/rpc"];
+/// Where the operations of the TypeScript server are, which a page of it that is still open asks for.
+pub(crate) const ROOT_OF_BEFORE: &str = "/rpc";
+/// Whose errors a program reads.
+const APIS: [&str; 2] = ["/api", ROOT_OF_BEFORE];
 
 /// `shell.json`, as the build writes it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ShellDescription {
     content_security_policy: String,
+    demo: Option<DemoDescription>,
     document_routes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DemoDescription {
+    management_paths: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -46,11 +55,17 @@ pub(crate) enum PagesError {
     Description { path: PathBuf, error: serde_json::Error },
     #[error("The content security policy in {} is no header.", path.display())]
     Policy { path: PathBuf },
+    #[error("The pages in {} show made-up data, and only a demo may give them.", path.display())]
+    OfDemo { path: PathBuf },
+    #[error("The pages in {} are not those of the demo.", path.display())]
+    NotOfDemo { path: PathBuf },
 }
 
 pub(crate) struct Pages {
     documents: Vec<DocumentRoute>,
     files: ServeDir,
+    /// The pages that a demo leaves out, with everything below each. They lead back to the report.
+    left_out: Vec<String>,
     shell: Shell,
 }
 
@@ -64,14 +79,14 @@ struct Shell {
 
 impl Pages {
     /// Where a candidate or an installation holds them: `<root>/web`, when this program is `<root>/bin/ai-usage-web`.
-    pub(crate) fn directory() -> io::Result<PathBuf> {
+    pub(crate) fn directory(is_demo: bool) -> io::Result<PathBuf> {
         let program = env::current_exe()?;
         let root = program.parent().and_then(Path::parent).unwrap_or(Path::new("/"));
-        Ok(root.join("web"))
+        Ok(root.join(if is_demo { "web-demo" } else { "web" }))
     }
 
     /// Nothing when there is no such directory: the server is then an API without pages.
-    pub(crate) fn open(directory: &Path) -> Result<Option<Self>, PagesError> {
+    pub(crate) fn open(directory: &Path, is_demo: bool) -> Result<Option<Self>, PagesError> {
         match directory.try_exists() {
             Ok(true) => {}
             Ok(false) => return Ok(None),
@@ -94,6 +109,18 @@ impl Pages {
             Ok(description) => description,
             Err(error) => return Err(PagesError::Description { path, error }),
         };
+        let left_out = match description.demo {
+            Some(demo) if is_demo => demo.management_paths,
+            None if !is_demo => Vec::new(),
+            Some(_) => {
+                let path = directory.to_owned();
+                return Err(PagesError::OfDemo { path });
+            }
+            None => {
+                let path = directory.to_owned();
+                return Err(PagesError::NotOfDemo { path });
+            }
+        };
         let policy =
             HeaderValue::try_from(description.content_security_policy).map_err(|_| PagesError::Policy { path })?;
         Ok(Some(Self {
@@ -106,6 +133,7 @@ impl Pages {
                 .append_index_html_on_directories(false)
                 .precompressed_br()
                 .precompressed_gzip(),
+            left_out,
             shell: Shell {
                 brotli,
                 gzip,
@@ -119,6 +147,10 @@ impl Pages {
     pub(crate) async fn answer(&self, request: Request) -> Response {
         // Nothing of the pages reads a body.
         let (request, _) = request.into_parts();
+        // As the address is written, and whatever is asked of it.
+        if self.left_out.iter().any(|root| is_within(request.uri.path(), root)) {
+            return Redirect::temporary("/").into_response();
+        }
         if request.method != Method::GET && request.method != Method::HEAD {
             return (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, "GET,HEAD")]).into_response();
         }
@@ -226,10 +258,13 @@ fn encoding_of(request: &HeaderMap) -> Option<Encoding> {
 
 /// Whether the API answers there, whatever it knows of the path.
 pub(crate) fn is_of_api(path: &str) -> bool {
-    APIS.iter().any(|root| {
-        path.strip_prefix(root)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
+    APIS.iter().any(|root| is_within(path, root))
+}
+
+/// Whether a path is this one, or one below it.
+pub(crate) fn is_within(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The method, the path and the encodings. A file is given whole or not at all, whatever a browser holds of it already.
@@ -351,7 +386,19 @@ pub(crate) mod tests {
         }
         write(
             "shell.json",
-            r#"{"contentSecurityPolicy":"script-src 'self'","documentRoutes":["/","/quotas","/sessions/{rowId}"]}"#,
+            r#"{"contentSecurityPolicy":"script-src 'self'","demo":null,"documentRoutes":["/","/quotas","/sessions/{rowId}"]}"#,
+        )?;
+        Ok(directory)
+    }
+
+    /// The same, as the build of the demo writes them.
+    pub(crate) fn directory_of_demo_pages() -> io::Result<TempDir> {
+        let directory = directory_of_pages()?;
+        let description = directory.path().join("shell.json");
+        let of_demo = r#""demo":{"managementPaths":["/skills","/sync","/sources","/delegation","/quotas"]}"#;
+        fs::write(
+            &description,
+            fs::read_to_string(&description)?.replace(r#""demo":null"#, of_demo),
         )?;
         Ok(directory)
     }
@@ -359,7 +406,7 @@ pub(crate) mod tests {
     #[test]
     fn a_page_is_told_from_everything_else() -> Result<(), Box<dyn Error>> {
         let directory = directory_of_pages()?;
-        let pages = Pages::open(directory.path())?.ok_or("no pages")?;
+        let pages = Pages::open(directory.path(), false)?.ok_or("no pages")?;
         let is_document = |path: &str| segments_of(path).is_some_and(|segments| pages.is_document(&segments));
         for path in [
             "/",
@@ -443,7 +490,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn no_path_leads_out_of_the_files() -> Result<(), Box<dyn Error>> {
         let directory = directory_of_pages()?;
-        let pages = Pages::open(directory.path())?.ok_or("no pages")?;
+        let pages = Pages::open(directory.path(), false)?.ok_or("no pages")?;
         for path in [
             "/_app/../../shell.json",
             "/_app/%2e%2e/%2e%2e/shell.json",
@@ -472,7 +519,7 @@ pub(crate) mod tests {
     fn pages_are_whole_or_the_server_does_not_start() -> Result<(), Box<dyn Error>> {
         let directory = directory_of_pages()?;
         let nowhere = directory.path().join("nowhere");
-        assert!(Pages::open(&nowhere)?.is_none());
+        assert!(Pages::open(&nowhere, false)?.is_none());
 
         let description = directory.path().join("shell.json");
         for (content, expected) in [
@@ -484,12 +531,33 @@ pub(crate) mod tests {
             ),
         ] {
             fs::write(&description, content)?;
-            let error = Pages::open(directory.path()).err().ok_or("it opened")?.to_string();
+            let error = Pages::open(directory.path(), false)
+                .err()
+                .ok_or("it opened")?
+                .to_string();
             assert!(error.contains(expected), "{error}");
         }
         fs::remove_file(&description)?;
-        let error = Pages::open(directory.path()).err().ok_or("it opened")?.to_string();
+        let error = Pages::open(directory.path(), false)
+            .err()
+            .ok_or("it opened")?
+            .to_string();
         assert!(error.starts_with("The pages cannot be read: "), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_pages_of_a_demo_and_those_of_the_application_are_never_taken_for_each_other() -> Result<(), Box<dyn Error>> {
+        let (live, demo) = (directory_of_pages()?, directory_of_demo_pages()?);
+        assert!(Pages::open(live.path(), false)?.is_some());
+        assert!(Pages::open(demo.path(), true)?.is_some());
+        for (directory, is_demo, expected) in [
+            (&demo, false, "show made-up data, and only a demo may give them."),
+            (&live, true, "are not those of the demo."),
+        ] {
+            let error = Pages::open(directory.path(), is_demo).err().ok_or("it opened")?;
+            assert!(error.to_string().ends_with(expected), "{error}");
+        }
         Ok(())
     }
 }

@@ -14,9 +14,12 @@ import { storeTasks } from './work-fixture';
  * A web server and its pages, over a synthetic store in a home made for the run: quotas, a report of 5,000 Sessions, tasks
  * and reviews. The server has the clock of the machine, so everything is dated from the start of the run. Nothing else is
  * in that home, and nothing else is started.
+ *
+ * With `--demo` the server is a demo, which shows nothing of all that.
  */
 
-const PORT = '4185';
+const isDemo = process.argv.includes('--demo');
+const PORT = isDemo ? '4186' : '4185';
 
 const home = await realpath(await mkdtemp(path.join(tmpdir(), 'ai-usage-static-')));
 try {
@@ -54,7 +57,14 @@ try {
   const server = Bun.spawn([...webCommand()], {
     cwd: home,
     // No client of a provider is in the empty directory that stands for the programs of the machine.
-    env: { AI_USAGE_ROOT_DIR: installation, HOME: home, PATH: path.join(home, 'programs'), PORT, TZ: 'Europe/Paris' },
+    env: {
+      AI_USAGE_ROOT_DIR: installation,
+      HOME: home,
+      PATH: path.join(home, 'programs'),
+      PORT,
+      TZ: 'Europe/Paris',
+      ...(isDemo ? { VITE_AI_USAGE_DEMO: '1' } : {}),
+    },
     stderr: 'inherit',
     stdin: 'ignore',
     stdout: 'inherit',
