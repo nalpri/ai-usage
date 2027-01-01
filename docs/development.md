@@ -361,8 +361,9 @@ bun crates/ai-usage-sources/tests/golden/make-codex-limits.js
 cargo test -p ai-usage-sources --test codex_limits -- --include-ignored
 ```
 
-`opencode_sessions` does the same for homes with databases of OpenCode. A home of your own belongs in
-`opencode-fixed-homes.js`, and the engine keeps what it read of a database with its price here too:
+`opencode_sessions` does the same for homes with databases of OpenCode, and for the Skills that were used in them. A home
+of your own belongs in `opencode-fixed-homes.js`. The engine keeps what it read of a database with its price here too, so
+a change of what is read needs another `CACHE_VERSION` in `opencode_sessions.rs`:
 
 ```sh
 bun crates/ai-usage-sources/tests/golden/make-opencode-homes.js
