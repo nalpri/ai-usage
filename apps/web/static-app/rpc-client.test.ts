@@ -388,16 +388,11 @@ describe('the client of the static pages', () => {
     expect(isExpectedPrefetchFailure(failure)).toBe(true);
   });
 
-  test('fails an operation that the server does not have, and names it', async () => {
+  test('asks whether the server measures', async () => {
     const rpc = createBrowserWebRpcClient();
-    // It declares no such error, so its page tells a failure of the server.
-    expect(await refusalOf(rpc.runtime.reportPerfEnabled({}))).toMatchObject({
-      code: 'Unavailable',
-      defined: false,
-      message: 'This server does not answer runtime.reportPerfEnabled yet.',
-      status: 501,
-    });
-    expect(requests).toEqual([]);
+    answer = () => Promise.resolve(Response.json(true));
+    expect(await rpc.runtime.reportPerfEnabled({})).toBe(true);
+    expect(requests).toEqual([{ body: {}, owner: null, path: '/api/v1/runtime/reportPerfEnabled' }]);
   });
 
   test('gives up with the caller', async () => {

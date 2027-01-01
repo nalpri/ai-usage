@@ -33,6 +33,7 @@ mod reader;
 pub mod refusal;
 pub mod report;
 pub mod request;
+pub mod runtime;
 pub mod session;
 pub mod skills;
 pub mod sync;
@@ -65,6 +66,7 @@ macro_rules! for_each_operation {
             report::FocusedSupport,
             report::RevisionBootstrap,
             report::RevisionManifest,
+            runtime::ReportPerfEnabled,
             session::CampaignChildren,
             session::Detail,
             session::Lookup,

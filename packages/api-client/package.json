@@ -9,6 +9,7 @@
     "./projectGroup": "./generated/projectGroup.ts",
     "./quota": "./generated/quota.ts",
     "./report": "./generated/report.ts",
+    "./runtime": "./generated/runtime.ts",
     "./session": "./generated/session.ts",
     "./schemas": "./generated/schemas.ts",
     "./skills": "./generated/skills.ts",

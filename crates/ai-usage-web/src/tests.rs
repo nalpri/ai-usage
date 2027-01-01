@@ -49,6 +49,7 @@ mod pages;
 mod report;
 mod review_commands;
 mod revision;
+mod runtime;
 mod session;
 mod session_detail;
 mod session_vcs;

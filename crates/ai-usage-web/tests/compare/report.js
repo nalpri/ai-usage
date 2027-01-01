@@ -1,10 +1,11 @@
-/** The questions about `report.*`. */
+/** The questions about `report.*` and `runtime.*`. */
 import { asking, refused, separately } from './questions.js';
 import { ALWAYS, filters } from './session.js';
 import { supportsOf, written } from './supports.js';
 
 const manifest = asking('report.revisionManifest');
 const bootstrap = asking('report.revisionBootstrap');
+const measured = asking('runtime.reportPerfEnabled');
 const focused = asking('report.focusedSupport');
 const breakdown = asking('report.focusedBreakdown');
 /** Two operations answer with the support, each in a member of another name. */
@@ -201,7 +202,7 @@ export const reportConversations = (asked) => {
   return separately([
     ...revisions.map((revision) => focused(`of ${revision}`, { revision })),
     ...(asked.store.kind === 'whole' ? refused(focused, { revision: 'revision-current' }) : []),
-    ...[manifest, bootstrap].flatMap((ask) => [
+    ...[manifest, bootstrap, measured].flatMap((ask) => [
       ask('the current one', {}),
       ...requests.map((body) => ask(`the request ${body}`, body)),
     ]),

@@ -853,18 +853,21 @@ fn it_measures_only_for_a_benchmark_that_asks_clearly() {
         let mut server = server(&home, &port.to_string());
         server.env("AI_USAGE_PERF", flag);
         let _running = Running::spawn(server, port);
+        let told = ask(port, "/api/v1/runtime/reportPerfEnabled", "{}");
         let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         let head = "GET /__ai-usage/perf/session-query HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
         connection.write_all(head.as_bytes()).unwrap();
         let mut answer = String::new();
         connection.read_to_string(&mut answer).unwrap();
-        answer
+        (told, answer)
     };
-    let answer = measured("true");
+    let (told, answer) = measured("true");
+    assert!(told.ends_with("\r\n\r\ntrue"), "{told}");
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
     assert!(answer.contains(r#""identityChecks":0"#), "{answer}");
     // Otherwise it is a page that does not exist.
-    let answer = measured("0");
+    let (told, answer) = measured("0");
+    assert!(told.ends_with("\r\n\r\nfalse"), "{told}");
     assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
 
     let output = server(&home, "3000").env("AI_USAGE_PERF", "yes").output().unwrap();
