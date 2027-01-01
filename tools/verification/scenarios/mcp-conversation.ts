@@ -353,6 +353,10 @@ export const mcpConversation: Scenario = {
     files: {
       ...machineFiles,
       ...workHistoryFiles,
+      // The application asks the tool itself for its quotas otherwise, in a conversation that no fake tool has.
+      '.config/ai-usage/config.json': {
+        content: JSON.stringify({ sourcePolicies: { 'claude.usage-limits': { enabled: false } } }),
+      },
     },
     id: 'mcp.conversation',
     tools: {
