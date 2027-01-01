@@ -15,7 +15,6 @@
 //! their dates, and it has the last word on the usage of those.
 
 mod conversation;
-mod dates;
 mod earlier;
 mod exports;
 mod folders;

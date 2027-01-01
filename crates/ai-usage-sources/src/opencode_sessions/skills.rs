@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::fields;
 use crate::claude_sessions::fields as json;
+use crate::dates::date_ms;
 use crate::foreign_database::text;
 
 /// Of one database. A history has tens to hundreds of them, so only a damaged one has more.
@@ -112,7 +113,13 @@ impl Use {
         let of_state = |name| json::object(state?, name);
         let (input, metadata) = (of_state("input"), of_state("metadata"));
         let name_in = |record, name| bounded_name(json::text(record, name)?);
-        let date_in = |record: &Value, name| json::instant(record.get(name), zone);
+        let date_in = |record: &Value, name| {
+            let date = record.get(name)?;
+            match date.as_str() {
+                Some(text) => Instant::from_ms(date_ms(text, zone)?),
+                None => json::instant_of_ms(date.as_f64()?),
+            }
+        };
         Some(Self {
             session: text(session)?.into_owned(),
             key: name_in(&part, "callID")

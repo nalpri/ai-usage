@@ -66,7 +66,10 @@ const MODELS = [
   ...['gpt-5.5', 'gpt-5.5', 'gpt-5.3-codex', 'claude-sonnet-4-5', 'claude-opus-4-6', 'minimax-m3', 'big-pickle'],
   ...['deepseek-chat', 'deepseek-v4-flash', 'openai/gpt-5.5', 'qwen-free', 'b/c', '', ' gpt-5.5', 'x'.repeat(512)],
 ];
-const DATES = ['"2026-08-20T10:00:05.250Z"', '"x"', '1.5', 'null', '8640000000000001', '-5', 'true', '{}', '1e400'];
+const DATES = [
+  ...['"2026-08-20T10:00:05.250Z"', '"7/15/2026 13:00"', '"2026-07"', '"5"', '"x"'],
+  ...['1.5', 'null', '8640000000000001', '-5', 'true', '{}', '1e400'],
+];
 const date = (at, odds) => (chance(odds) ? pick([...DATES, undefined]) : String(at));
 const COSTS = ['0', '0', '0.5', '0.1', '0.0123', '2', '3.7e-5'];
 const cost = (odds) =>
