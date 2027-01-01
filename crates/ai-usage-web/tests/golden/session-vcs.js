@@ -10,6 +10,8 @@ import path from 'node:path';
 const application = path.resolve(import.meta.dir, '../../../..', 'apps/web/src');
 const directory = await mkdtemp(path.join(tmpdir(), 'session-vcs-'));
 const file = (name) => path.join(directory, name);
+// Not every system has them in `/bin`.
+const [cat, sleep] = [Bun.which('cat'), Bun.which('sleep')];
 const revision = 'revision-current';
 const ownerPath = 'fixture/project';
 const webUrl = `https://github.com/${ownerPath}`;
@@ -101,7 +103,7 @@ const main = async () => {
     .query('SELECT row_id, source_row_json FROM served_report_rows')
     .get();
   const question = { revision, rowId };
-  await writeFile(file('gh'), '#!/bin/sh\necho private >&2\n/bin/cat "$HOME/output"\n', { mode: 0o700 });
+  await writeFile(file('gh'), `#!/bin/sh\necho private >&2\n${cat} "$HOME/output"\n`, { mode: 0o700 });
   const exchanges = [];
   const ask = telling(async (input, handle = handleWebRpcRequest) => {
     const request = inOrpc('http://127.0.0.1:3000', '/session/vcs', JSON.stringify(input));
@@ -151,14 +153,14 @@ const main = async () => {
     run: (options) => runBoundedStdoutProcess({ ...options, timeoutMs: 200 }),
   });
   const resolveVcs = () => resolver.resolve({ branch: '--web', repository });
-  await writeFile(file('gh'), '#!/bin/sh\nexec /bin/sleep 15\n');
+  await writeFile(file('gh'), `#!/bin/sh\nexec ${sleep} 15\n`);
   const timedOut = await ask(
     question,
     createWebRpcHttpHandler({
       createDependencies: () => Promise.resolve({ report: {}, session: { resolveVcs }, skills: {}, sync: {} }),
     }),
   );
-  await writeFile(file('gh'), '#!/bin/sh\n/bin/cat "$HOME/output"\n');
+  await writeFile(file('gh'), `#!/bin/sh\n${cat} "$HOME/output"\n`);
   const update = (expression) => `UPDATE served_report_rows SET source_row_json = ${expression}`;
   const used = JSON.parse(original);
   const nothing = { costApprox: 0, costKnown: true, tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 };

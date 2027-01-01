@@ -49,6 +49,11 @@ impl Fixture {
         let home = TempDir::new().unwrap();
         fs::write(home.path().join("behaviour"), script).unwrap();
         install(home.path());
+        // Not every system has them in `/bin`.
+        for name in ["cat", "sleep"] {
+            let tool = Environment::of_this_process().find(name).unwrap();
+            symlink(tool, home.path().join(name)).unwrap();
+        }
         // A file of that name that nobody can start is passed over.
         let first = home.path().join("first");
         fs::create_dir(&first).unwrap();
@@ -150,7 +155,7 @@ async fn the_typescript_answers_and_refusals() {
     let fixture = Fixture::new(
         r#"echo private >&2
         echo called > "$HOME/called"
-        /bin/cat "$HOME/output""#,
+        cat "$HOME/output""#,
     );
     let called = fixture.home.path().join("called");
     let database = rusqlite::Connection::open(fixture.store.path()).unwrap();
@@ -247,7 +252,7 @@ async fn neither_failed_output_nor_diagnostics_reach_the_page_or_log() {
 
 // The intermediate process spawns a grandchild, leaving both pipes open.
 const FAMILY: &str = r#"
-    /bin/sh -c '/bin/sleep 120 & echo "$$ $!" >> "$HOME/pids"; wait' &
+    /bin/sh -c 'sleep 120 & echo "$$ $!" >> "$HOME/pids"; wait' &
     wait"#;
 
 async fn gone(processes: &[Owner]) {
@@ -281,7 +286,7 @@ async fn the_deadline_stops_the_whole_group() {
 
 #[tokio::test]
 async fn a_child_that_ends_with_the_output_still_open_leaves_no_descendants() {
-    let script = r#"/bin/sh -c '/bin/sleep 120 & echo "$!" >> "$HOME/pids"'
+    let script = r#"/bin/sh -c 'sleep 120 & echo "$!" >> "$HOME/pids"'
         echo '[]'"#;
     let fixture = Fixture::new(script);
     fixture.unavailable("resolver-unavailable").await;
@@ -372,9 +377,9 @@ async fn the_same_row_stops_authorizing_a_lookup_when_its_revision_expires() {
 #[tokio::test]
 async fn a_successful_exit_also_ends_a_descendant_that_closed_its_pipes() {
     let fixture = Fixture::new(
-        r#"{ : > "$HOME/closed"; exec /bin/sleep 120; } >/dev/null 2>&1 &
+        r#"{ : > "$HOME/closed"; exec sleep 120; } >/dev/null 2>&1 &
         echo "$!" > "$HOME/pids"
-        while ! [ -e "$HOME/closed" ]; do /bin/sleep 0.01; done
+        while ! [ -e "$HOME/closed" ]; do sleep 0.01; done
         echo '[]'"#,
     );
     fixture.unavailable("not-found").await;
