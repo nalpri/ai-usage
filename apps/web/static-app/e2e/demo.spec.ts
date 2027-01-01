@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test as base, expect, type Page } from '@playwright/test';
@@ -20,11 +21,14 @@ const MADE_UP_TASK = 'Draft the notification preferences';
 /** What a demo is asked for, and all of it is about its own tasks. */
 const ANSWERED = ['/api/v1/workThreads/command', '/api/v1/workThreads/detail', '/api/v1/workThreads/list'];
 
+/** It notes when a file is read, which the disk of a Linux host is often told not to do. Another host has none. */
+const MEMORY_DISK = existsSync('/dev/shm') ? '/dev/shm' : undefined;
+
 const test = base.extend<{ machine: Machine }>({
   // Playwright reads the fixtures a fixture needs from this pattern.
   // biome-ignore lint/correctness/noEmptyPattern: it needs none.
   machine: async ({}, use) => {
-    const machine = await Machine.create();
+    const machine = await Machine.create(MEMORY_DISK);
     try {
       await machine.configure(REVIEW_SETTINGS);
       await machine.publish('revision-one', staticSessions);

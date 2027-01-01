@@ -259,8 +259,8 @@ export class Machine {
     };
   }
 
-  static async create(): Promise<Machine> {
-    const root = await realpath(await mkdtemp(path.join(tmpdir(), 'ai-usage-machine-')));
+  static async create(parent = tmpdir()): Promise<Machine> {
+    const root = await realpath(await mkdtemp(path.join(parent, 'ai-usage-machine-')));
     const machine = new Machine(root, await freePort());
     for (const directory of ['home/.config/ai-usage', 'installation', 'programs', 'temporary']) {
       await mkdir(path.join(root, directory), { mode: 0o700, recursive: true });
@@ -465,8 +465,8 @@ export class Machine {
 
   /**
    * Each file that the operator has, with what is in it and when it was last written and read. The log of events is left
-   * out, which every server writes. Each file then looks as if nobody had read it since it was written, so that a file
-   * system that notes the reads notes the next one.
+   * out, which every server writes. Each file then looks as if nobody had read it since it was written, so that the next
+   * read is noted. Many a disk is mounted without that: this fails there, since it could not tell whether one was read.
    */
   async belongings(): Promise<readonly string[]> {
     const entries = await readdir(this.#root, { recursive: true, withFileTypes: true });
@@ -475,8 +475,12 @@ export class Machine {
       .filter((file) => !file.startsWith(this.environment.AI_USAGE_LOG_DIR ?? ''))
       .sort()
       .map(async (file) => {
-        const { atimeMs, mtimeMs } = await stat(file);
+        const { atimeMs, mtimeMs, size } = await stat(file);
+        await utimes(file, LONG_AGO, LONG_AGO);
         const content = new Bun.CryptoHasher('sha256').update(await readFile(file)).digest('hex');
+        if (size > 0 && (await stat(file)).atimeMs === LONG_AGO.getTime()) {
+          throw new Error(`The file system of ${this.#root} does not note when a file is read.`);
+        }
         await utimes(file, LONG_AGO, LONG_AGO);
         return `${path.relative(this.#root, file)} ${content} written ${mtimeMs} read ${atimeMs}`;
       });
