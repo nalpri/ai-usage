@@ -29,5 +29,9 @@ export const load: LayoutLoad = async ({ route, untrack, url }) => {
     loadOptionalQuotaRail({ createRpc }),
     loadOptionalActivityRange({ createRpc, selection }),
   ]);
+  if (import.meta.env.RUNTIME_MODE === 'e2e' && quotaQueryState.dehydratedState.queries.length === 0) {
+    // The shell asks for the quotas itself only on a server with a history. In a browser test, this is how it is told to.
+    return { activityRangeQueryState, quotaE2eFailure: true, quotaQueryState, runtimeMode };
+  }
   return { activityRangeQueryState, quotaQueryState, runtimeMode };
 };

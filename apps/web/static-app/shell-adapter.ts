@@ -19,6 +19,11 @@ export interface ShellDescription {
   readonly demo: DemoDescription | null;
   /** The paths that are documents, `/sessions/{rowId}` for instance. */
   readonly documentRoutes: readonly string[];
+  /**
+   * Only in the pages of the browser tests. The Rust server takes no description with a member that it does not know, so
+   * it never gives made-up data as if it were the history of the reader.
+   */
+  readonly forTestsOnly?: true;
 }
 
 export interface DemoDescription {
@@ -86,9 +91,11 @@ export const contentSecurityPolicyOf = (html: string): string => {
 
 export const staticShellAdapter = ({
   demo,
+  isForTests,
   out,
 }: {
   readonly demo: DemoDescription | null;
+  readonly isForTests: boolean;
   readonly out: string;
 }): Adapter => ({
   adapt: async (builder) => {
@@ -104,6 +111,7 @@ export const staticShellAdapter = ({
         .filter(({ page }) => page.methods.length > 0)
         .map(({ segments }) => documentRoute(segments))
         .sort(),
+      ...(isForTests ? { forTestsOnly: true } : {}),
     };
     await writeFile(path.join(out, 'shell.json'), `${JSON.stringify(description, null, 2)}\n`);
   },
