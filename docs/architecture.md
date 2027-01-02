@@ -11,11 +11,16 @@ web server's oRPC contract.
 ## Local topology
 
 ```text
+       ┌────────── one Session, when its panel opens ───────────┐
+       │                                                        ▼
 Local histories ──► usage engine ──► usage SQLite store ◄── web server ◄── browser
                           ▲                  ▲
                           │                  └──────────── CLI and MCP
                           └── commands from web server, CLI and MCP
 ```
+
+The web server opens a local history itself for one purpose, the
+[panel of a Session](#history-of-a-session).
 
 ### Why this design
 
@@ -206,6 +211,28 @@ the JSON envelope and the structure of each successful result at the RPC
 boundary. The server and browser also check that the result answers the
 request, including its revision and fingerprint.
 
+### History of a Session
+
+The page names a row of a revision, never a file or a Session of a harness. The
+web server opens a history only when this machine read that row and its harness
+keeps a chronology. The result covers that Session. To find it and to tell its
+parts apart, the read still opens other files:
+
+- **Codex:** every rollout named after the Session, since copies exist. Then its
+  database, for the metadata of the Session, its ancestors and its children. Then
+  the rollouts of its ancestors, 32 at most and 128 MiB of them in all.
+- **Claude Code:** every transcript with the name of the Session, and the metadata
+  files of the subagents beside each. The TypeScript server also reads the Git
+  configuration of the last project folder.
+- **OpenCode:** the databases that all its Sessions share, one after the other until
+  one of them has the Session. The titles of its children come from there too.
+
+This boundary keeps one request to one Session. It does not protect the histories
+from another program of the same user, which can read and change them without the
+web server. It does not contain a defect that ends the whole process either. A read
+that takes all the memory or overflows the stack ends the web server, and with it
+the answers to every other page.
+
 ### Supervision and build outputs
 
 [Development](development.md) describes the supervised engine and web tasks,
@@ -253,10 +280,11 @@ Only the engine writes, so only `ai-usage-engine` depends on the writer, along
 with `ai-usage-seams`, which exists for the [verification harness](verification-harness.md)
 and in no production build. The CLI and the MCP server cannot reach the sources,
 even through another crate. The web server can through `ai-usage-session-detail`
-alone, which has a single read: the chronology of one Session. That crate cannot
-reach the store, so the web server is what holds a Session against the report
-before it asks for one. SQLite itself is open to the store, the writer and the
-sources, which read the database of a harness.
+alone, which has a single read: the chronology of one Session. It refuses a history
+that names another Session than the one asked for, and the check holds a list of all
+that it makes public. That crate cannot reach the store, so the web server is what
+holds a Session against the report before it asks for one. SQLite itself is open to
+the store, the writer and the sources, which read the database of a harness.
 
 The check refuses a list of known database, runtime and network crates below the
 domain. That is no guarantee: another crate can do the same, and the check does
@@ -384,8 +412,8 @@ extensions. Stored readers continue accepting earlier valid facts.
   The query check recognizes direct calls, common destructuring and constructor
   imports. Review indirect calls and new data identities when changing query code.
 - `bun run check:rust` checks the [layers of the crates](../tools/check-rust-boundaries.ts),
-  where the `verification` feature may be, and that versions and lints come from
-  the workspace.
+  what `ai-usage-session-detail` makes public, where the `verification` feature may
+  be, and that versions and lints come from the workspace.
 - After building, `bun run test:web-client-manifest` checks the
   [actual client modules](../tools/check-web-client-manifest.ts) for server,
   storage and runtime dependencies.
