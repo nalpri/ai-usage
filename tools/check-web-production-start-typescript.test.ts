@@ -7,7 +7,7 @@ import {
   parseProcfsListeningAddresses,
   SKILLS_PRODUCTION_SMOKE_PATH,
   withOwnedProcess,
-} from './check-web-production-start';
+} from './check-web-production-start-typescript';
 
 const DELAYED_RUNTIME_CLEANUP_MS = 75;
 const SHORT_GRACEFUL_SHUTDOWN_MS = 100;

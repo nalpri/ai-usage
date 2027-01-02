@@ -809,7 +809,7 @@ const runRootDevelopmentSmoke = async (): Promise<void> => {
     await seedRepresentativeHistory(fixture.homeDirectory);
     processLogs = await withOwnedProcess(
       {
-        command: ['bun', '--no-env-file', 'run', 'dev'],
+        command: ['bun', '--no-env-file', 'run', 'dev:typescript'],
         cwd: rootDir,
         env: {
           ...fixture.childEnvironment,
@@ -867,7 +867,7 @@ const runHealthyProductionSmoke = async (): Promise<void> => {
     try {
       processLogs = await withOwnedProcess(
         {
-          command: ['bun', '--no-env-file', 'run', 'start'],
+          command: ['bun', '--no-env-file', 'run', 'start:typescript'],
           cwd: rootDir,
           env: { ...childEnvironment, ...inheritedWebAdapterEnvironment(homeDirectory) },
           port,
@@ -1016,7 +1016,7 @@ const runProductionPortCollisionSmoke = async (role: CollisionRole): Promise<voi
   try {
     const logs = await withOwnedProcess(
       {
-        command: ['bun', '--no-env-file', 'run', 'start'],
+        command: ['bun', '--no-env-file', 'run', 'start:typescript'],
         cwd: rootDir,
         env: fixture.childEnvironment,
         port: unoccupiedPort,
