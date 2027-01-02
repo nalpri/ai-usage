@@ -1,7 +1,4 @@
 import { Database } from 'bun:sqlite';
-import { mkdir } from 'node:fs/promises';
-import path from 'node:path';
-import { calculateAnalytics } from '@ai-usage/report-core/analytics';
 import { createUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
 import {
@@ -10,8 +7,7 @@ import {
   type SessionVcsContext,
 } from '@ai-usage/report-core/session-vcs';
 import type { UsageRow, UsageRowSource, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { importLocalRows, publishServedReportRevision, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
-import { runPromise } from 'effect/Effect';
+import type { Step, Store } from './store';
 
 const MINUTE_MS = 60 * 1000;
 const HOUR = 60;
@@ -294,9 +290,8 @@ export const sessionsWithHistories = (now: Date): readonly UsageRowWithOptionalS
 };
 
 /** Makes the store when it is not there. */
-export const createStore = async (dbPath: string, now: Date): Promise<void> => {
-  await mkdir(path.dirname(dbPath), { mode: 0o700, recursive: true });
-  await runPromise(updateUsageMachineLabel({ dbPath, machine: LOCAL_MACHINE, updatedAt: now }));
+export const createStore = async (store: Store, now: Date): Promise<void> => {
+  await store([{ step: 'name-machine', machine: LOCAL_MACHINE, updatedAt: now }]);
 };
 
 /** Gives the store a version that no application of today reads. */
@@ -306,15 +301,25 @@ export const upgradeStore = (dbPath: string): void => {
   store.close(true);
 };
 
+const collected = (now: Date, sessions: readonly UsageRowWithOptionalSource[]): Step => ({
+  importedAt: now,
+  machine: LOCAL_MACHINE,
+  rows: sessions.map(serializeUsageRow),
+  step: 'import-rows',
+});
+
 /** Stores Sessions as a collector does. The engine makes its report of them. */
 export const storeSessions = async (
-  dbPath: string,
+  store: Store,
   now: Date,
   sessions: readonly UsageRowWithOptionalSource[],
 ): Promise<void> => {
-  await createStore(dbPath, now);
-  await runPromise(importLocalRows({ dbPath, importedAt: now, machine: LOCAL_MACHINE, rows: [...sessions] }));
+  await createStore(store, now);
+  await store([collected(now, sessions)]);
 };
+
+const bundleOf = (now: Date, rows: readonly UsageRowWithOptionalSource[]) =>
+  createUsageMergeBundle({ generatedAt: now, machine: OTHER_MACHINE, rows: [...rows] });
 
 /** The file that another machine gives of two Sessions. */
 export const fileOfAnotherMachine = (now: Date): Buffer => {
@@ -328,51 +333,35 @@ export const fileOfAnotherMachine = (now: Date): Buffer => {
     sessionOf(now, { ...about, begun: 3 * HOUR, id: 'notes', name: 'Write the release notes', tokens: 30_000 }),
     sessionOf(now, { ...about, begun: 2 * HOUR, id: 'tag', name: 'Tag the release', tokens: 10_000 }),
   ];
-  return Buffer.from(JSON.stringify(createUsageMergeBundle({ generatedAt: now, machine: OTHER_MACHINE, rows })));
+  return Buffer.from(JSON.stringify(bundleOf(now, rows)));
 };
 
-interface Publication {
-  readonly dbPath: string;
-  /** Once another revision is current, this one is read until then. */
-  readonly expiresAt?: Date;
-  readonly now: Date;
-  readonly revision: string;
-  readonly sessions: readonly UsageRowWithOptionalSource[];
-}
+/**
+ * Publishes a report of these Sessions as the engine does, and gives its revision. This machine collected its own, and a
+ * person took in the file of the other one.
+ */
+export const publishReport = async (
+  store: Store,
+  now: Date,
+  sessions: readonly UsageRowWithOptionalSource[],
+): Promise<string> => {
+  const isOfHere = ({ source }: UsageRowWithOptionalSource): boolean => source?.machineId === LOCAL_MACHINE.id;
+  const others = sessions.filter((session) => !isOfHere(session));
+  await storeSessions(store, now, sessions.filter(isOfHere));
+  if (others.length > 0) {
+    await store([
+      { bundle: bundleOf(now, others), confirmedAt: now, localMachine: LOCAL_MACHINE.id, step: 'merge-bundle' },
+    ]);
+  }
+  const [published] = await store([{ publishedAt: now, step: 'publish-report' }]);
+  return String(published?.revision);
+};
 
-/** Publishes a report as the engine does, into the store that is there or a new one. */
-export const publishReport = async ({ dbPath, expiresAt, now, revision, sessions }: Publication): Promise<void> => {
-  await createStore(dbPath, now);
-  const rows = sessions.map(serializeUsageRow);
-  await runPromise(
-    publishServedReportRevision({
-      assemble: () => ({
-        // Another revision has another one, or it would only be the same report again.
-        configFingerprint: new Bun.CryptoHasher('sha256').update(revision).digest('hex'),
-        generatedAt: now.toISOString(),
-        projectAliases: [],
-        projectGroupConfigs: [],
-        rows,
-        sourceAuthorities: rows.map((row) =>
-          row.source?.machineId === LOCAL_MACHINE.id ? 'local-observed' : 'portable-opaque',
-        ),
-        support: {
-          analytics: {
-            ...calculateAnalytics([...sessions], now.getTime()),
-            byHarness: [],
-            byModel: [],
-            byProvider: [],
-          },
-          filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
-          generatedAt: now.toISOString(),
-          omittedRows: 0,
-          timeZone: 'Europe/Paris',
-        },
-      }),
-      dbPath,
-      ...(expiresAt === undefined ? {} : { expiresAt: expiresAt.getTime() }),
-      now: now.getTime(),
-      revision,
-    }),
-  );
+/** Once another report is current, this one is read until then. */
+export const expireReport = (dbPath: string, revision: string, expiresAt: Date): void => {
+  const store = new Database(dbPath);
+  store
+    .query('UPDATE served_report_revisions SET expires_at = ? WHERE revision = ?')
+    .run(expiresAt.getTime(), revision);
+  store.close(true);
 };

@@ -1,16 +1,16 @@
-import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { DelegationReviewResult } from '@ai-usage/report-core/delegation-contracts';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { createStore, LOCAL_MACHINE, publishReport, storeSessions, upgradeStore } from './report-fixture';
+import { environmentIn, freePort, Processes } from './processes';
+import { candidateDirectory, REPOSITORY_DIRECTORY } from './programs';
+import { createStore, expireReport, LOCAL_MACHINE, publishReport, storeSessions, upgradeStore } from './report-fixture';
 import { passProducers } from './skills-fixture';
-import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
+import { type Store, storeAt } from './store';
 import { type CommandRecord, followTasks, recordOf, type TaskOf } from './work-fixture';
 
 /**
@@ -18,32 +18,13 @@ import { type CommandRecord, followTasks, recordOf, type TaskOf } from './work-f
  * them. Its clients and its `gh` are scripts that answer what a test wrote down, so nothing leaves the machine.
  */
 
-export const ENGINES = ['Rust', 'TypeScript'] as const;
-export type EngineKind = (typeof ENGINES)[number];
-
 /** The identity in the settings of the machine. */
 const MACHINE_ID = '10000000-0000-4000-8000-000000000001';
 const LONG_AGO = new Date('2026-01-01T00:00:00.000Z');
-/** Longer than a program should ever need, so that one that hangs fails its test. */
-const LONGEST_MS = 20_000;
-/** The web server then ends itself, and says that it ended well, with whatever is still open. */
-const WEB_DRAIN_MS = 2000;
 /** It notes what it is asked, and does what `behaviour` says in its home. */
 const CLIENT = path.join(REPOSITORY_DIRECTORY, 'crates/ai-usage-sources/tests/clients/client');
 /** It does what the same `behaviour` says, and notes nothing by itself. A machine has none until a test asks for it. */
 const GH = path.join(REPOSITORY_DIRECTORY, 'crates/ai-usage-web/tests/programs/gh');
-
-const freePort = async (): Promise<number> => {
-  const server = createServer().listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  server.close();
-  await once(server, 'close');
-  if (address === null || typeof address === 'string') {
-    throw new Error('The host gave no port.');
-  }
-  return address.port;
-};
 
 /** What the Codex client tells of its allowance: this much of the week is used, and nothing is paid with credits. */
 export const codexLimits = (usedPercent: number): Readonly<Record<string, unknown>> => ({
@@ -193,70 +174,24 @@ const AUTHOR = {
   GIT_COMMITTER_NAME: 'Person',
 };
 
-/** Ends a program as its user does. It fails when the program ended before, or does not end well by itself. */
-const stop = async (name: 'engine' | 'web', program: ChildProcess): Promise<void> => {
-  if (program.exitCode !== null || program.signalCode !== null) {
-    throw new Error(`The ${name} ended by itself: ${program.signalCode ?? program.exitCode}.`);
-  }
-  const ended = once(program, 'exit');
-  const begun = performance.now();
-  program.kill('SIGTERM');
-  const late = setTimeout(() => program.kill('SIGKILL'), LONGEST_MS);
-  await ended;
-  clearTimeout(late);
-  if (program.exitCode !== 0) {
-    throw new Error(`The ${name} did not end well: ${program.signalCode ?? program.exitCode}.`);
-  }
-  if (name === 'web' && performance.now() - begun >= WEB_DRAIN_MS) {
-    throw new Error('The web server ended with something still open.');
-  }
-};
-
-const until = async (isThere: () => boolean | Promise<boolean>, what: string): Promise<void> => {
-  const deadline = Date.now() + LONGEST_MS;
-  while (!(await isThere())) {
-    if (Date.now() > deadline) {
-      throw new Error(`${what} did not start.`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-};
-
 export class Machine {
   /** All that a program of the machine is given. */
   readonly environment: Readonly<Record<string, string>>;
   readonly home: string;
   readonly origin: string;
-  readonly #programs = new Map<'engine' | 'web', ChildProcess>();
+  readonly #processes: Processes;
   readonly #root: string;
+  readonly #store: Store;
   readonly #storePath: string;
 
   private constructor(root: string, port: number) {
-    const at = (name: string): string => path.join(root, name);
     this.#root = root;
-    this.home = at('home');
-    this.#storePath = at('store/usage.sqlite');
+    this.home = path.join(root, 'home');
+    this.#storePath = path.join(root, 'store/usage.sqlite');
     this.origin = `http://127.0.0.1:${port}`;
-    this.environment = {
-      AI_USAGE_DATABASE_PATH: this.#storePath,
-      AI_USAGE_ENGINE_STATE_DIR: at('state'),
-      AI_USAGE_HOME: this.home,
-      AI_USAGE_LOG_DIR: at('logs'),
-      AI_USAGE_ROOT_DIR: at('installation'),
-      AI_USAGE_TEMP_ROOT: at('temporary'),
-      CODEX_HOME: at('home/.codex'),
-      HOME: this.home,
-      // The TypeScript engine tells every step of a run otherwise.
-      LOG_LEVEL: 'error',
-      PATH: at('programs'),
-      PORT: String(port),
-      TMPDIR: at('temporary'),
-      TZ: 'Europe/Paris',
-      XDG_CACHE_HOME: at('home/.cache'),
-      XDG_CONFIG_HOME: at('home/.config'),
-      XDG_DATA_HOME: at('home/.local/share'),
-      XDG_STATE_HOME: at('home/.local/state'),
-    };
+    this.environment = environmentIn(root, port);
+    this.#processes = new Processes(candidateDirectory(), root, this.environment);
+    this.#store = storeAt(this.#storePath, this.environment);
   }
 
   static async create(parent = tmpdir()): Promise<Machine> {
@@ -379,18 +314,18 @@ export class Machine {
   }
 
   /** Puts into the store what a fixture has of now. */
-  async store(fixture: (dbPath: string, now: Date) => Promise<void>): Promise<void> {
-    await fixture(this.#storePath, new Date());
+  async store(fixture: (store: Store, now: Date) => Promise<void>): Promise<void> {
+    await fixture(this.#store, new Date());
   }
 
   /** A store that has no report yet. */
   async createStore(): Promise<void> {
-    await createStore(this.#storePath, new Date());
+    await createStore(this.#store, new Date());
   }
 
   /** Each producer has just read every history, and found no use of a Skill. */
   async passProducers(): Promise<void> {
-    await passProducers(this.#storePath, new Date());
+    await passProducers(this.#store, new Date());
   }
 
   /** The store as a later version of the application leaves it. */
@@ -401,28 +336,22 @@ export class Machine {
   /** Sessions of now that the engine has not published yet. */
   async collect(sessions: (now: Date) => readonly UsageRowWithOptionalSource[]): Promise<void> {
     const now = new Date();
-    await storeSessions(this.#storePath, now, sessions(now));
+    await storeSessions(this.#store, now, sessions(now));
   }
 
-  /** Publishes a report of now. The one before, if there is one, can be read until `expiresAt` of its own publication. */
-  async publish(
-    revision: string,
-    sessions: (now: Date) => readonly UsageRowWithOptionalSource[],
-    expiresAt?: Date,
-  ): Promise<void> {
+  /** Publishes a report of now, and gives its revision. Once there is another one, it can be read until `expiresAt`. */
+  async publish(sessions: (now: Date) => readonly UsageRowWithOptionalSource[], expiresAt?: Date): Promise<string> {
     const now = new Date();
-    await publishReport({
-      dbPath: this.#storePath,
-      ...(expiresAt === undefined ? {} : { expiresAt }),
-      now,
-      revision,
-      sessions: sessions(now),
-    });
+    const revision = await publishReport(this.#store, now, sessions(now));
+    if (expiresAt !== undefined) {
+      expireReport(this.#storePath, revision, expiresAt);
+    }
+    return revision;
   }
 
   /** Tasks that the operator follows. */
   async follow(tasks: readonly TaskOf[]): Promise<void> {
-    await followTasks(this.#storePath, new Date(), tasks, MACHINE_ID);
+    await followTasks(this.#store, new Date(), tasks, MACHINE_ID);
   }
 
   /** What the store has of a command that a page sent. */
@@ -430,28 +359,17 @@ export class Machine {
     return recordOf(this.#storePath, commandId);
   }
 
-  async startEngine(kind: EngineKind): Promise<void> {
-    const command: readonly [string, ...string[]] =
-      kind === 'Rust'
-        ? [path.join(candidateDirectory(), 'bin/ai-usage-engine')]
-        : [process.execPath, '--no-env-file', path.join(REPOSITORY_DIRECTORY, 'apps/usage-engine/src/main.ts')];
-    this.#start('engine', [...command, 'serve']);
-    await until(() => existsSync(path.join(this.#root, 'state/rendezvous.json')), `The ${kind} engine`);
+  async startEngine(): Promise<void> {
+    await this.#processes.startEngine();
   }
 
   async stopEngine(): Promise<void> {
-    await this.#stop('engine');
+    await this.#processes.stop('engine');
   }
 
   /** On the same port each time, as the pages that are open expect it. */
   async startWeb(mode: Readonly<Record<string, string>> = {}): Promise<void> {
-    this.#start('web', webCommand(), mode);
-    const isAnswering = async (): Promise<boolean> =>
-      await fetch(`${this.origin}/quotas`).then(
-        (response) => response.ok,
-        () => false,
-      );
-    await until(isAnswering, 'The web server');
+    await this.#processes.startWeb(mode);
   }
 
   /** The same, as a demo. All that the operator has is beside it, and named to it. */
@@ -460,7 +378,7 @@ export class Machine {
   }
 
   async stopWeb(): Promise<void> {
-    await this.#stop('web');
+    await this.#processes.stop('web');
   }
 
   /**
@@ -485,18 +403,10 @@ export class Machine {
   }
 
   async dispose(): Promise<void> {
-    const ends: PromiseSettledResult<void>[] = [];
-    // An engine that ends while the web server still reads the store does not end well.
-    for (const name of ['web', 'engine'] as const) {
-      const program = this.#programs.get(name);
-      if (program !== undefined) {
-        ends.push(...(await Promise.allSettled([stop(name, program)])));
-      }
-    }
-    await rm(this.#root, { force: true, recursive: true });
-    const failed = ends.find((end) => end.status === 'rejected');
-    if (failed !== undefined) {
-      throw failed.reason;
+    try {
+      await this.#processes.stopAll();
+    } finally {
+      await rm(this.#root, { force: true, recursive: true });
     }
   }
 
@@ -509,32 +419,5 @@ export class Machine {
   async #noted(name: string): Promise<readonly string[]> {
     const notes = path.join(this.home, name);
     return existsSync(notes) ? (await readFile(notes, 'utf8')).trim().split('\n') : [];
-  }
-
-  #start(
-    name: 'engine' | 'web',
-    [program, ...args]: readonly string[],
-    mode: Readonly<Record<string, string>> = {},
-  ): void {
-    if (program === undefined || this.#programs.has(name)) {
-      throw new Error(`The ${name} runs already.`);
-    }
-    this.#programs.set(
-      name,
-      spawn(program, args, {
-        cwd: this.#root,
-        env: { ...this.environment, ...mode },
-        stdio: ['ignore', 'ignore', 'inherit'],
-      }),
-    );
-  }
-
-  async #stop(name: 'engine' | 'web'): Promise<void> {
-    const program = this.#programs.get(name);
-    if (program === undefined) {
-      throw new Error(`The ${name} does not run.`);
-    }
-    this.#programs.delete(name);
-    await stop(name, program);
   }
 }

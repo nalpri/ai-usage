@@ -1,9 +1,8 @@
 import { normalizeCodexAppServerQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { importProviderQuotaBatch, requestReviewAttempt, transitionReviewAttempt } from '@ai-usage/usage-store/testing';
-import { runPromise } from 'effect/Effect';
 import { codexLimits, REVIEWER } from './machine';
 import { LOCAL_MACHINE, staticSessions } from './report-fixture';
+import type { Store } from './store';
 
 /** What an engine needs before it has Codex review a Session, and a review that no engine holds. */
 
@@ -54,7 +53,7 @@ export const sessionIn =
       });
 
 /** Most of the week is left to Codex. With the settings above an engine does not read it by itself. */
-export const storeAllowance = async (dbPath: string, now: Date): Promise<void> => {
+export const storeAllowance = async (store: Store, now: Date): Promise<void> => {
   const observation = normalizeCodexAppServerQuotaObservation({
     accountScope: SIGNED_IN,
     machineId: LOCAL_MACHINE.id,
@@ -65,15 +64,15 @@ export const storeAllowance = async (dbPath: string, now: Date): Promise<void> =
   if (observation === null) {
     throw new Error('Codex told nothing of its allowance.');
   }
-  await runPromise(importProviderQuotaBatch({ checkpointUpdates: [], dbPath, items: [{ observation }] }));
+  await store([{ importedAt: now, items: [{ observation }], step: 'import-quota' }]);
 };
 
 /** A review by Codex of the Session of `sessionIn`. No engine started it, so none can look for what became of it. */
 export const LOST = '60000000-0000-4000-8000-000000000001';
-export const storeLostReview = async (dbPath: string, now: Date): Promise<void> => {
+export const storeLostReview = async (store: Store, now: Date): Promise<void> => {
   const before = (minutes: number): string => new Date(now.getTime() - minutes * MINUTE_MS).toISOString();
-  const asked = await runPromise(
-    requestReviewAttempt({
+  const [asked, lost] = await store([
+    {
       attempt: {
         attemptId: LOST,
         candidateId: 'codex',
@@ -95,18 +94,15 @@ export const storeLostReview = async (dbPath: string, now: Date): Promise<void> 
           sourceSessionId: 'parser',
         },
       },
-      dbPath,
-    }),
-  );
-  const lost = await runPromise(
-    transitionReviewAttempt({
-      at: before(8),
+      step: 'request-review',
+    },
+    {
       attemptId: LOST,
-      dbPath,
-      patch: { endedAt: before(8), startedAt: before(9), state: 'lost' },
-    }),
-  );
-  if (asked.kind !== 'inserted' || !lost.applied) {
-    throw new Error(`The store took in no review: ${JSON.stringify(asked)}`);
+      change: { at: before(8), patch: { endedAt: before(8), startedAt: before(9), state: 'lost' } },
+      step: 'change-review',
+    },
+  ]);
+  if (asked?.kind !== 'inserted' || lost?.applied !== true) {
+    throw new Error(`The store took in no review: ${JSON.stringify({ asked, lost })}`);
   }
 };

@@ -2,9 +2,8 @@ import { Database } from 'bun:sqlite';
 import { type CanonicalInstant, canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import { sessionLinkKey, type WorkThreadCommand, type WorkThreadLinkInput } from '@ai-usage/report-core/work-thread';
-import { applyWorkThreadCommand, importPullRequestObservations } from '@ai-usage/usage-store/testing';
-import { runPromise } from 'effect/Effect';
 import { LOCAL_MACHINE } from './report-fixture';
+import type { Store } from './store';
 
 const MINUTE_MS = 60 * 1000;
 const HOUR = 60;
@@ -90,29 +89,35 @@ const pullRequest = (at: (minutesAgo: number) => CanonicalInstant): PullRequestO
 });
 
 /** One with everything a task has, and many without. */
-export const storeTasks = async (dbPath: string, now: Date): Promise<void> => {
-  await runPromise(importPullRequestObservations({ dbPath, observations: [pullRequest(before(now))] }));
-  await followTasks(dbPath, now, TASKS);
+export const storeTasks = async (store: Store, now: Date): Promise<void> => {
+  await store([{ observations: [pullRequest(before(now))], step: 'import-pull-requests' }]);
+  await followTasks(store, now, TASKS);
 };
 
 /** Stores tasks as the engine does when the operator writes them. */
 export const followTasks = async (
-  dbPath: string,
+  store: Store,
   now: Date,
   tasks: readonly TaskOf[],
   machineId = LOCAL_MACHINE.id,
 ): Promise<void> => {
   const at = before(now);
-  const apply = async (command: WorkThreadCommand, minutesAgo: number): Promise<string> => {
-    const result = await runPromise(applyWorkThreadCommand({ command, dbPath, machineId, now: at(minutesAgo) }));
-    if (!result.ok || result.threadId === null) {
-      throw new Error(`The store took in no task: ${JSON.stringify(result)}`);
-    }
-    return result.threadId;
+  const apply = async (
+    commands: readonly { readonly command: WorkThreadCommand; readonly minutesAgo: number }[],
+  ): Promise<readonly string[]> => {
+    const results = await store(
+      commands.map(({ command, minutesAgo }) => ({ command, machineId, now: at(minutesAgo), step: 'change-task' })),
+    );
+    return results.map((result) => {
+      if (result.ok !== true || typeof result.threadId !== 'string') {
+        throw new Error(`The store took in no task: ${JSON.stringify(result)}`);
+      }
+      return result.threadId;
+    });
   };
-  for (const { created, links = [], project, title, to } of tasks) {
-    const threadId = await apply(
-      {
+  const threadIds = await apply(
+    tasks.map(({ created, links = [], project, title }) => ({
+      command: {
         commandId: crypto.randomUUID(),
         intent: 'change',
         links,
@@ -121,11 +126,17 @@ export const followTasks = async (
         projectLabel: project,
         title,
       },
-      created,
-    );
-    if (to !== undefined) {
-      await apply(
-        {
+      minutesAgo: created,
+    })),
+  );
+  await apply(
+    tasks.flatMap(({ created, to }, index) => {
+      const threadId = threadIds[index];
+      if (to === undefined || threadId === undefined) {
+        return [];
+      }
+      return {
+        command: {
           acknowledgedRemainders: [],
           commandId: crypto.randomUUID(),
           expectedRevision: 1,
@@ -136,10 +147,10 @@ export const followTasks = async (
           waitingFor: to === 'waiting' ? 'The words of the team' : null,
           waitingOn: null,
         },
-        created - 1,
-      );
-    }
-  }
+        minutesAgo: created - 1,
+      };
+    }),
+  );
 };
 
 /** The store is closed again at once: an engine that ends while somebody else reads it does not end well. */

@@ -1,10 +1,11 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test';
 import { answersReader, test } from './quiet-page';
 import { DELEGATED, FINDING, REVIEW, ROUTE, WAITING } from './review-fixture';
-import { IS_CURRENT_APPLICATION } from './web-program';
 
 const ATTENTION = /\/work\/attention\b/u;
 const SETTINGS = /\/delegation\/settings\b/u;
+/** As a report names a project: with its machine, until a person puts it into a group. */
+const CELLAR = 'cellar — Machine one';
 const NO_ENTRY = 'routing.executors[1]: must be an object';
 
 const sessions = (page: Page): Locator =>
@@ -36,12 +37,12 @@ test('a session that waits tells its question, and opens beside the list with th
 });
 
 test('the sessions are those of the project and of the days that the address names', async ({ page }) => {
-  await open(page, '/work/sessions?context-project=cellar&context-days=180');
+  await open(page, `/work/sessions?context-project=${encodeURIComponent(CELLAR)}&context-days=180`);
   await expect(sessions(page)).toHaveCount(1);
   await expect(session(page, 'Move the store')).toBeVisible();
   // It is older than the days that an address without any means.
-  await open(page, '/work/sessions?context-project=cellar');
-  await expect(page.getByRole('main')).toContainText('Context: cellar · 30 days');
+  await open(page, `/work/sessions?context-project=${encodeURIComponent(CELLAR)}`);
+  await expect(page.getByRole('main')).toContainText(`Context: ${CELLAR} · 30 days`);
   await expect(page.getByRole('region', { name: 'Declared outcomes ranking' })).toBeVisible();
   await expect(sessions(page)).toHaveCount(0);
 });
@@ -90,20 +91,18 @@ test('the settings of delegation have the account that reviews, and tell of an e
   await expect(page.getByRole('region', { name: 'Routes and accounts' }).getByRole('alert')).toContainText(NO_ENTRY);
 });
 
-if (!IS_CURRENT_APPLICATION) {
-  base('what cannot be read is told in its place, and Retry reads it', async ({ page }) => {
-    const main = page.getByRole('main');
-    for (const [address, operation, words, read] of [
-      ['/work/sessions', ATTENTION, 'This does not establish that there is nothing to do.', WAITING.question],
-      ['/delegation', SETTINGS, 'Delegation settings could not be read:', ROUTE],
-    ] as const) {
-      await page.route(operation, (route) => route.abort());
-      await open(page, address);
-      await expect(main).toContainText(words);
-      await page.unroute(operation);
-      await main.getByRole('button', { exact: true, name: 'Retry' }).press('Enter');
-      await expect(main).toContainText(read);
-      await expect(main).not.toContainText(words);
-    }
-  });
-}
+base('what cannot be read is told in its place, and Retry reads it', async ({ page }) => {
+  const main = page.getByRole('main');
+  for (const [address, operation, words, read] of [
+    ['/work/sessions', ATTENTION, 'This does not establish that there is nothing to do.', WAITING.question],
+    ['/delegation', SETTINGS, 'Delegation settings could not be read:', ROUTE],
+  ] as const) {
+    await page.route(operation, (route) => route.abort());
+    await open(page, address);
+    await expect(main).toContainText(words);
+    await page.unroute(operation);
+    await main.getByRole('button', { exact: true, name: 'Retry' }).press('Enter');
+    await expect(main).toContainText(read);
+    await expect(main).not.toContainText(words);
+  }
+});

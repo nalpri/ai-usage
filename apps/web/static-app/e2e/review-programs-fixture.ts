@@ -5,13 +5,12 @@ import { createInterface, type Interface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { promisify } from 'node:util';
 import type { DelegationRequest, DelegationReviewResult } from '@ai-usage/report-core/delegation-contracts';
-import { importProviderQuotaBatch } from '@ai-usage/usage-store/testing';
-import { runPromise } from 'effect/Effect';
-import type { EngineKind, Machine } from './machine';
+import type { Machine } from './machine';
 import { quietMachineTest } from './machine-test';
+import { candidateDirectory } from './programs';
 import { staticQuotaReadings } from './quota-fixture';
 import { DECLARED, REVIEW_SETTINGS } from './review-fixture';
-import { candidateDirectory } from './web-program';
+import type { Store } from './store';
 
 /**
  * A person at the command line and their assistant, which uses the MCP server. Both programs are those of the candidate.
@@ -39,17 +38,17 @@ export const REVIEW: DelegationReviewResult = {
   summary: 'One finding.',
 };
 
-const storeAllowance = async (dbPath: string, now: Date): Promise<void> => {
+const storeAllowance = async (store: Store, now: Date): Promise<void> => {
   const reading = staticQuotaReadings(now).findLast(({ providerKey }) => providerKey === 'claude');
   if (reading === undefined) {
     throw new Error('Claude told nothing of its allowance.');
   }
   const observation = { ...reading, accountScope: DECLARED.accountScope };
-  await runPromise(importProviderQuotaBatch({ checkpointUpdates: [], dbPath, items: [{ observation }] }));
+  await store([{ importedAt: now, items: [{ observation }], step: 'import-quota' }]);
 };
 
-/** Lets one account review a checkout, beside an engine of this kind. Gives the request for its last commit. */
-export const prepare = async (machine: Machine, kind: EngineKind): Promise<DelegationRequest> => {
+/** Lets one account review a checkout, beside an engine. Gives the request for its last commit. */
+export const prepare = async (machine: Machine): Promise<DelegationRequest> => {
   const checkoutPath = await machine.checkout();
   await machine.configure({
     delegation: REVIEW_SETTINGS.delegation,
@@ -59,7 +58,7 @@ export const prepare = async (machine: Machine, kind: EngineKind): Promise<Deleg
   });
   await machine.store(storeAllowance);
   await machine.claudeReviews(REVIEW);
-  await machine.startEngine(kind);
+  await machine.startEngine();
   return {
     action: 'read-only-review',
     checkout: { path: checkoutPath },

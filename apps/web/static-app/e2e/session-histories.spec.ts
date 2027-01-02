@@ -37,7 +37,7 @@ test('the rounds of a Codex Session are read one after the other, and with its h
   page,
 }) => {
   await writeHistory(machine.home, CODEX_HISTORY);
-  await machine.publish('revision-one', sessionsWithHistories);
+  await machine.publish(sessionsWithHistories);
   await openSession(page, PARSER);
   await expect(tab(page, 'Rounds · 2')).toHaveAttribute('aria-selected', 'true');
   await expect(round(page, 1)).toContainText('Keep the last token of a line once.');
@@ -70,7 +70,7 @@ test('a round of Claude Code names the agent that it launched, and leads to the 
   for (const history of CLAUDE_HISTORIES) {
     await writeHistory(machine.home, history);
   }
-  await machine.publish('revision-one', sessionsWithHistories);
+  await machine.publish(sessionsWithHistories);
   await openSession(page, RELEASE);
   await expect(tab(page, 'Rounds · 2')).toHaveAttribute('aria-selected', 'true');
   await expect(round(page, 1)).toContainText('Write what is new in the release.');
@@ -88,7 +88,7 @@ test('a round of Claude Code names the agent that it launched, and leads to the 
 test('a history that went away is told with the day on which it was read last', async ({ machine, page }) => {
   await writeHistory(machine.home, CODEX_HISTORY);
   await machine.collect(sessionsWithHistories);
-  await machine.publish('revision-one', sessionsWithHistories);
+  await machine.publish(sessionsWithHistories);
   await openSession(page, PARSER);
   await expect(round(page, 1)).toBeVisible();
 
@@ -105,7 +105,7 @@ test('a history that went away is told with the day on which it was read last', 
 test('a history that cannot be read is told as such, and can be read again', async ({ machine, page }) => {
   await writeHistory(machine.home, CODEX_HISTORY);
   await chmod(placeOf(machine.home, CODEX_HISTORY), 0o000);
-  await machine.publish('revision-one', sessionsWithHistories);
+  await machine.publish(sessionsWithHistories);
   await openSession(page, PARSER);
   await expect(rounds(page)).toContainText('Local history unavailable');
   await expect(rounds(page)).toContainText('The local Codex history could not be read safely.');

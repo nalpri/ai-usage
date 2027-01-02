@@ -2,12 +2,11 @@ import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { importProviderQuotaBatch } from '@ai-usage/usage-store/testing';
-import { runPromise } from 'effect/Effect';
+import { candidateDirectory } from './programs';
 import { staticQuotaReadings } from './quota-fixture';
 import { publishReport, staticSessions } from './report-fixture';
 import { REVIEW_SETTINGS, storeReviews } from './review-fixture';
-import { webCommand } from './web-program';
+import { storeAt } from './store';
 import { storeTasks } from './work-fixture';
 
 /**
@@ -41,30 +40,29 @@ try {
   // Another directory than the home, as it always is: what is read from the wrong one of the two is not there.
   const installation = path.join(home, 'installation');
   await mkdir(installation, { mode: 0o700 });
-  const dbPath = path.join(configuration, 'usage-store.sqlite');
+  // No client of a provider is in the empty directory that stands for the programs of the machine.
+  const environment = {
+    AI_USAGE_ROOT_DIR: installation,
+    HOME: home,
+    PATH: path.join(home, 'programs'),
+    TZ: 'Europe/Paris',
+  };
+  const store = storeAt(path.join(configuration, 'usage-store.sqlite'), environment);
   const now = new Date();
-  await runPromise(
-    importProviderQuotaBatch({
-      checkpointUpdates: [],
-      dbPath,
+  await store([
+    {
+      importedAt: now,
       items: staticQuotaReadings(now).map((observation) => ({ observation })),
-    }),
-  );
-  await publishReport({ dbPath, now, revision: 'revision-one', sessions: staticSessions(now) });
-  await storeTasks(dbPath, now);
-  await storeReviews(dbPath, now);
-
-  const server = Bun.spawn([...webCommand()], {
-    cwd: home,
-    // No client of a provider is in the empty directory that stands for the programs of the machine.
-    env: {
-      AI_USAGE_ROOT_DIR: installation,
-      HOME: home,
-      PATH: path.join(home, 'programs'),
-      PORT,
-      TZ: 'Europe/Paris',
-      ...(isDemo ? { VITE_AI_USAGE_DEMO: '1' } : {}),
+      step: 'import-quota',
     },
+  ]);
+  await publishReport(store, now, staticSessions(now));
+  await storeTasks(store, now);
+  await storeReviews(store, now);
+
+  const server = Bun.spawn([path.join(candidateDirectory(), 'bin/ai-usage-web')], {
+    cwd: home,
+    env: { ...environment, PORT, ...(isDemo ? { VITE_AI_USAGE_DEMO: '1' } : {}) },
     stderr: 'inherit',
     stdin: 'ignore',
     stdout: 'inherit',

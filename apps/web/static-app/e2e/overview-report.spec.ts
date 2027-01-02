@@ -34,7 +34,7 @@ for (const [address, figures] of [
       }
       await page.goto(address);
       await expect(main(page).getByText(message)).toBeVisible();
-      await machine.publish('revision-one', staticSessions);
+      await machine.publish(staticSessions);
       await main(page).getByRole('button', { name: 'Retry', exact: true }).press('Enter');
       await expect(main(page)).toContainText(figures);
       await expect(main(page).getByText(message)).toHaveCount(0);
@@ -43,7 +43,7 @@ for (const [address, figures] of [
 }
 
 quietMachineTest('a report without a Session is told as one that has none', async ({ machine, page }) => {
-  await machine.publish('revision-one', () => []);
+  await machine.publish(() => []);
   await page.goto('/');
   await answersReader(page);
   await expect(main(page)).toContainText('0 / 0 sessions');
@@ -52,23 +52,23 @@ quietMachineTest('a report without a Session is told as one that has none', asyn
 });
 
 quietMachineTest('the Overview takes a newer report', async ({ machine, page }) => {
-  await machine.publish('revision-one', withoutRelease);
+  await machine.publish(withoutRelease);
   await page.clock.install();
   await page.goto('/');
   await answersReader(page);
   await expect(main(page)).toContainText('83,000 processed tokens');
-  await machine.publish('revision-two', staticSessions);
+  await machine.publish(staticSessions);
   await page.clock.fastForward(STALE_MS);
   await lookAgain(page);
   await expect(main(page)).toContainText('173,000 processed tokens');
 });
 
 quietMachineTest('the Observatory takes a newer report', async ({ machine, page }) => {
-  await machine.publish('revision-one', withoutRelease);
+  await machine.publish(withoutRelease);
   await page.clock.install();
   await page.goto('/observatory');
   await expect(flow(page)).toContainText('83,000 observed tokens across 5 sessions.');
-  await machine.publish('revision-two', staticSessions);
+  await machine.publish(staticSessions);
   await page.clock.fastForward(STALE_MS);
   await lookAgain(page);
   await expect(flow(page)).toContainText('173k observed tokens across 7 sessions.');
@@ -77,11 +77,11 @@ quietMachineTest('the Observatory takes a newer report', async ({ machine, page 
 quietMachineTest('a report that expires under an open page gives way to the newest one', async ({ machine, page }) => {
   await page.clock.install();
   const expiresAt = new Date(Date.now() + 5000);
-  await machine.publish('revision-one', withoutRelease, expiresAt);
+  await machine.publish(withoutRelease, expiresAt);
   await page.goto('/');
   await answersReader(page);
   await expect(main(page)).toContainText('83,000 processed tokens');
-  await machine.publish('revision-two', staticSessions);
+  await machine.publish(staticSessions);
   await expect.poll(() => Date.now()).toBeGreaterThan(expiresAt.getTime());
   await page.getByRole('button', { name: 'All time' }).click();
   await expect(main(page)).toContainText('5,000 / 5,000 sessions');
@@ -90,11 +90,11 @@ quietMachineTest('a report that expires under an open page gives way to the newe
 
 quietMachineTest('the report of the engine is shown, and stays when the engine stops', async ({ machine, page }) => {
   await machine.collect(staticSessions);
-  await machine.startEngine('Rust');
+  await machine.startEngine();
   await page.goto('/');
   await answersReader(page);
   await expect(main(page)).toContainText('173,000 processed tokens');
-  // Both engines end with an error when they are stopped while somebody reads the store.
+  // An engine ends with an error when it is stopped while somebody reads the store.
   await page.waitForLoadState('networkidle');
   await machine.stopEngine();
   await page.goto('/observatory');
@@ -103,7 +103,7 @@ quietMachineTest('the report of the engine is shown, and stays when the engine s
 
 /** The browser writes to its console each request that finds no server. */
 test('without its server the Overview keeps what it shows, and goes on when it is back', async ({ machine, page }) => {
-  await machine.publish('revision-one', staticSessions);
+  await machine.publish(staticSessions);
   await page.goto('/');
   await answersReader(page);
   await expect(main(page)).toContainText('173,000 processed tokens');

@@ -3,10 +3,10 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test as base, expect, type Page } from '@playwright/test';
 import { Machine } from './machine';
+import { REPOSITORY_DIRECTORY } from './programs';
 import { answersReader } from './quiet-page';
 import { staticSessions } from './report-fixture';
 import { REVIEW_SETTINGS, storeReviews } from './review-fixture';
-import { REPOSITORY_DIRECTORY } from './web-program';
 import { storeTasks } from './work-fixture';
 
 /** A demo beside all that an operator has. What the two demos have in common is in `e2e/demo-isolation.spec.ts`. */
@@ -31,7 +31,7 @@ const test = base.extend<{ machine: Machine }>({
     const machine = await Machine.create(MEMORY_DISK);
     try {
       await machine.configure(REVIEW_SETTINGS);
-      await machine.publish('revision-one', staticSessions);
+      await machine.publish(staticSessions);
       await machine.store(storeTasks);
       await machine.store(storeReviews);
       await use(machine);

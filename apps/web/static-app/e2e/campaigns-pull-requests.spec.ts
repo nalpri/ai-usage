@@ -35,7 +35,7 @@ const linksTo = async (page: Page, { number, url }: typeof NEWER): Promise<void>
 };
 
 quietMachineTest('a Session at its address finds its pull requests, with the keyboard', async ({ machine, page }) => {
-  await machine.publish('revision-one', sessionsOnBranches);
+  await machine.publish(sessionsOnBranches);
   await machine.ghFinds([OLDER, NEWER]);
   await openSession(page, PARSER, 'Rebuild the parser');
   await page.reload();
@@ -54,7 +54,7 @@ quietMachineTest('a Session at its address finds its pull requests, with the key
 
 quietMachineTest('a lookup that finds nothing says why, and can be tried again', async ({ machine, page }) => {
   // The machine has no `gh` at first.
-  await machine.publish('revision-one', sessionsOnBranches);
+  await machine.publish(sessionsOnBranches);
   await openSession(page, PARSER, 'Write the lexer');
   const answered = page.waitForResponse(LOOKUP);
   await lookup(page).click();
@@ -79,7 +79,7 @@ quietMachineTest('a lookup that finds nothing says why, and can be tried again',
 });
 
 quietMachineTest('a Session of another machine is not looked up on this one', async ({ machine, page }) => {
-  await machine.publish('revision-one', sessionsOnBranches);
+  await machine.publish(sessionsOnBranches);
   await machine.ghFinds([NEWER]);
   await openSession(page, RELEASE, 'Plan the release');
   await lookup(page).click();

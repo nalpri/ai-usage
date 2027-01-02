@@ -1,7 +1,9 @@
-import { defineConfig, devices } from '@playwright/test';
-import { IS_CURRENT_APPLICATION } from './static-app/e2e/web-program';
+import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test';
 
-/** The static pages, served by the Rust web server of the candidate that AI_USAGE_STATIC_E2E_CANDIDATE names. */
+/**
+ * The application, as the programs of the candidate that AI_USAGE_STATIC_E2E_CANDIDATE names. What they read was written by
+ * those of AI_USAGE_STATIC_E2E_VERIFICATION, a candidate of the same sources that was made with `--verification`.
+ */
 
 /** The store is written and a program starts. A longer wait is a hang, not a slow start. */
 const START_TIMEOUT_MS = 20_000;
@@ -19,13 +21,25 @@ const serverAt = (url: string, ...options: readonly string[]) => ({
 const APPLICATION = { baseURL: 'http://127.0.0.1:4185', name: 'application' };
 const DEMO = { baseURL: 'http://127.0.0.1:4186', name: 'demo' };
 
+const COLLECTED_DIRECTORY = './static-app/e2e/collected';
+/** The one suite that asks the Codex of the host, which somebody has to name. It asks it for no review. */
+const NATIVE_CODEX = 'codex-native.spec.ts';
+
 const application = {
   name: APPLICATION.name,
   testDir: './static-app/e2e',
-  // The build of the application in use has no demo to start, here and below.
-  testIgnore: IS_CURRENT_APPLICATION ? ['demo.spec.ts'] : [],
+  testIgnore: 'collected/**',
 };
-/** What the demo of the application in use is held to, as it stands there. */
+/** The programs over histories that the engine collects. The tests of a file share a machine, and go in their order. */
+const collected = {
+  expect: { timeout: 20_000 },
+  fullyParallel: false,
+  name: 'collected',
+  testDir: COLLECTED_DIRECTORY,
+  testIgnore: process.env.AI_USAGE_NATIVE_CODEX_BINARY ? [] : [NATIVE_CODEX],
+  timeout: 180_000,
+};
+/** What the demo of every build is held to. */
 const demo = {
   name: DEMO.name,
   testDir: './e2e',
@@ -33,22 +47,26 @@ const demo = {
   use: { baseURL: DEMO.baseURL },
 };
 
+/** What every browser of these suites is given. */
+export const use = {
+  baseURL: APPLICATION.baseURL,
+  ...devices['Desktop Chrome'],
+  launchOptions: {
+    // The suites of large histories read how much memory a page takes.
+    args: ['--enable-precise-memory-info'],
+    ...(executablePath ? { executablePath } : {}),
+  },
+  screenshot: 'only-on-failure',
+  timezoneId: 'Europe/Paris',
+  trace: 'retain-on-failure',
+} satisfies PlaywrightTestConfig['use'];
+
 export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: process.env.CI ? 'github' : 'line',
   fullyParallel: true,
-  projects: [application, ...(IS_CURRENT_APPLICATION ? [] : [demo])],
+  projects: [application, collected, demo],
   timeout: 60_000,
-  use: {
-    baseURL: APPLICATION.baseURL,
-    ...devices['Desktop Chrome'],
-    launchOptions: executablePath ? { executablePath } : {},
-    screenshot: 'only-on-failure',
-    timezoneId: 'Europe/Paris',
-    trace: 'retain-on-failure',
-  },
-  webServer: [
-    serverAt(`${APPLICATION.baseURL}/quotas`),
-    ...(IS_CURRENT_APPLICATION ? [] : [serverAt(`${DEMO.baseURL}/`, '--demo')]),
-  ],
+  use,
+  webServer: [serverAt(`${APPLICATION.baseURL}/quotas`), serverAt(`${DEMO.baseURL}/`, '--demo')],
 });

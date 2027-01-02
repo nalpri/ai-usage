@@ -1,10 +1,9 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { type APIResponse, expect, type Locator, type Page, type Response } from '@playwright/test';
-import { ENGINES, type Machine } from './machine';
+import type { Machine } from './machine';
 import { test as machineTest, quietMachineTest as test } from './machine-test';
 import { answersReader } from './quiet-page';
 import { staticSessions } from './report-fixture';
-import { IS_CURRENT_APPLICATION } from './web-program';
 import { sessionLink } from './work-fixture';
 
 /** Longer than an engine that has just started needs before it takes a command. */
@@ -30,9 +29,7 @@ const undo = (page: Page): Locator => page.locator('[data-work-toast]').getByRol
 
 const follow = async (machine: Machine): Promise<void> => {
   const sessions = (now: Date) => staticSessions(now).slice(0, 7);
-  // The engine makes its report of what was collected. Until then the page has this one.
-  await machine.collect(sessions);
-  await machine.publish('revision-one', sessions);
+  await machine.publish(sessions);
   await machine.follow([
     {
       created: 4 * HOUR,
@@ -71,10 +68,9 @@ interface Answer {
   readonly status: number;
 }
 
-/** What a page or the server says. The application in use puts it in an envelope. */
+/** What a page or the server says. */
 const bodyOf = (text: string | null): Answer['body'] => {
-  const said: unknown = JSON.parse(text ?? 'null');
-  const body = IS_CURRENT_APPLICATION && isRecord(said) ? said.json : said;
+  const body: unknown = JSON.parse(text ?? 'null');
   if (!isRecord(body)) {
     throw new Error(`Neither a command nor an answer: ${text}`);
   }
@@ -86,69 +82,65 @@ const answerOf = async (response: APIResponse | Response): Promise<Answer> => ({
   status: response.status(),
 });
 
-for (const kind of ENGINES) {
-  test.describe(`beside the ${kind} engine`, () => {
-    test.beforeEach(async ({ machine, page }) => {
-      await follow(machine);
-      await machine.startEngine(kind);
-      await open(page);
-    });
-
-    test('a task waits, is followed again and ends, and what was done last is taken back', async ({ page }) => {
-      await waitFor(page, 'The words of the team');
-      await expect(state(page, 'waiting')).toBeVisible(SOON_ENOUGH);
-      await expect(pane(page)).toContainText('The words of the team');
-
-      await press(page, button(page, 'Resume following'));
-      await expect(state(page, 'following')).toBeVisible();
-      await press(page, undo(page));
-      await expect(state(page, 'waiting')).toBeVisible();
-      await expect(page.getByText('Follow-up restored')).toBeVisible();
-
-      await press(page, button(page, 'End follow-up'));
-      await press(page, button(page, 'End anyway').or(state(page, 'done')));
-      await expect(state(page, 'done')).toBeVisible();
-      await page.reload();
-      await expect(state(page, 'done')).toBeVisible();
-      await press(page, button(page, 'Reopen').first());
-      await expect(state(page, 'following')).toBeVisible();
-    });
-
-    test('a task keeps its note, and gets an earlier Session', async ({ page }) => {
-      await pane(page).getByText('Resume note, if needed').click();
-      await pane(page)
-        .getByRole('textbox', { name: 'Resume note' })
-        .fill('  Begin with the second order.\nThen “ship”. ');
-      await press(page, button(page, 'Save note'));
-      await expect(page.getByText('Resume note saved')).toBeVisible(SOON_ENOUGH);
-
-      await press(page, button(page, 'Link an earlier session'));
-      await press(page, button(page, 'Link Read the logs'));
-      await expect(page.getByText('Session linked to this task')).toBeVisible();
-      await expect(pane(page)).toContainText('Read the logs');
-
-      await page.reload();
-      await expect(pane(page)).toContainText('Read the logs');
-      await pane(page).getByText('Resume note, if needed').click();
-      await expect(pane(page).getByRole('textbox', { name: 'Resume note' })).toHaveValue(
-        'Begin with the second order.\nThen “ship”.',
-      );
-    });
-
-    test('two tasks for one ticket become one, and two again', async ({ page }) => {
-      await page.getByText('Same ticket, several tasks').click();
-      await press(page, page.getByRole('button', { exact: true, name: 'Combine 2 tasks' }));
-      await expect(page.getByRole('status').filter({ hasText: `combined into “${PAYMENTS}”` })).toBeVisible(
-        SOON_ENOUGH,
-      );
-      await expect(task(page, RECEIPTS)).toHaveCount(0);
-      await expect(pane(page)).toContainText(`Combines 2 tasks for one ticket: “${RECEIPTS}”`);
-      await press(page, button(page, 'Separate'));
-      await expect(page.locator('[data-work-toast]').getByText('Tasks separated').first()).toBeVisible();
-      await expect(task(page, RECEIPTS)).toHaveCount(1);
-    });
+test.describe('beside an engine', () => {
+  test.beforeEach(async ({ machine, page }) => {
+    await follow(machine);
+    await machine.startEngine();
+    await open(page);
   });
-}
+
+  test('a task waits, is followed again and ends, and what was done last is taken back', async ({ page }) => {
+    await waitFor(page, 'The words of the team');
+    await expect(state(page, 'waiting')).toBeVisible(SOON_ENOUGH);
+    await expect(pane(page)).toContainText('The words of the team');
+
+    await press(page, button(page, 'Resume following'));
+    await expect(state(page, 'following')).toBeVisible();
+    await press(page, undo(page));
+    await expect(state(page, 'waiting')).toBeVisible();
+    await expect(page.getByText('Follow-up restored')).toBeVisible();
+
+    await press(page, button(page, 'End follow-up'));
+    await press(page, button(page, 'End anyway').or(state(page, 'done')));
+    await expect(state(page, 'done')).toBeVisible();
+    await page.reload();
+    await expect(state(page, 'done')).toBeVisible();
+    await press(page, button(page, 'Reopen').first());
+    await expect(state(page, 'following')).toBeVisible();
+  });
+
+  test('a task keeps its note, and gets an earlier Session', async ({ page }) => {
+    await pane(page).getByText('Resume note, if needed').click();
+    await pane(page)
+      .getByRole('textbox', { name: 'Resume note' })
+      .fill('  Begin with the second order.\nThen “ship”. ');
+    await press(page, button(page, 'Save note'));
+    await expect(page.getByText('Resume note saved')).toBeVisible(SOON_ENOUGH);
+
+    await press(page, button(page, 'Link an earlier session'));
+    await press(page, button(page, 'Link Read the logs'));
+    await expect(page.getByText('Session linked to this task')).toBeVisible();
+    await expect(pane(page)).toContainText('Read the logs');
+
+    await page.reload();
+    await expect(pane(page)).toContainText('Read the logs');
+    await pane(page).getByText('Resume note, if needed').click();
+    await expect(pane(page).getByRole('textbox', { name: 'Resume note' })).toHaveValue(
+      'Begin with the second order.\nThen “ship”.',
+    );
+  });
+
+  test('two tasks for one ticket become one, and two again', async ({ page }) => {
+    await page.getByText('Same ticket, several tasks').click();
+    await press(page, page.getByRole('button', { exact: true, name: 'Combine 2 tasks' }));
+    await expect(page.getByRole('status').filter({ hasText: `combined into “${PAYMENTS}”` })).toBeVisible(SOON_ENOUGH);
+    await expect(task(page, RECEIPTS)).toHaveCount(0);
+    await expect(pane(page)).toContainText(`Combines 2 tasks for one ticket: “${RECEIPTS}”`);
+    await press(page, button(page, 'Separate'));
+    await expect(page.locator('[data-work-toast]').getByText('Tasks separated').first()).toBeVisible();
+    await expect(task(page, RECEIPTS)).toHaveCount(1);
+  });
+});
 
 test('a change waits for an engine that is not there yet', async ({ machine, page }) => {
   await follow(machine);
@@ -156,13 +148,13 @@ test('a change waits for an engine that is not there yet', async ({ machine, pag
   await waitFor(page, 'The words of the team');
   await expect(button(page, 'Wait')).toBeDisabled();
   await expect(state(page, 'following')).toBeVisible();
-  await machine.startEngine('Rust');
+  await machine.startEngine();
   await expect(state(page, 'waiting')).toBeVisible(SOON_ENOUGH);
 });
 
 machineTest('a change whose answer is lost is done once when it is tried again', async ({ machine, page }) => {
   await follow(machine);
-  await machine.startEngine('Rust');
+  await machine.startEngine();
   await open(page);
   const asked: Answer['body'][] = [];
   page.on('request', (request) => {
