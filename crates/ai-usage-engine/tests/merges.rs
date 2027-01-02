@@ -5,7 +5,7 @@ mod handed;
 mod story;
 mod support;
 
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 use std::pin::pin;
 use std::time::{Duration, Instant};
@@ -31,8 +31,12 @@ const CLIENT: &str = "exit 3";
 
 /// The file of the other machine after `pass` readings of its Sessions.
 fn file(sessions: usize, pass: u32) -> String {
+    file_of(MARK, sessions, pass)
+}
+
+fn file_of(machine: &str, sessions: usize, pass: u32) -> String {
     let machine = RowMachine {
-        id: MARK.to_owned(),
+        id: machine.to_owned(),
         label: format!("{MARK} {pass}"),
     };
     let row = |session: usize| {
@@ -165,6 +169,85 @@ async fn a_file_of_another_machine_is_previewed_and_taken_in_once() {
     let of_merges = |line: &&String| line.contains("-merge\"");
     assert_eq!(events.iter().filter(of_merges).count(), 8);
     assert!(events.iter().all(|line| !line.contains(MARK)));
+}
+
+/// Takes a file in, and gives what the log says of it.
+async fn told_of(machine: &Machine, text: &str) -> Value {
+    let previewed = preview(machine, hand(machine, "one", text)).await.unwrap();
+    let (token, digest) = (&previewed.confirmation_token, &previewed.document_digest);
+    let taken_in = confirm(machine, hand(machine, "one", text), token, digest).await;
+    assert_eq!(taken_in, Ok(Output::None));
+    let events = story::events(machine);
+    let merge = events
+        .iter()
+        .rfind(|event| event["annotations"]["command"] == "confirm-merge");
+    merge.unwrap()["annotations"].clone()
+}
+
+/// The identity of a machine is a number that says nothing of its owner. Another file can have any text there.
+#[tokio::test]
+async fn the_log_has_the_identity_of_another_machine_only_when_it_is_one() {
+    let machine = Machine::new(CLIENT);
+    let engine = machine.serve().await;
+    let one = "20000000-0000-4000-8000-00000000000a";
+    let told = told_of(&machine, &file_of(one, 1, 1)).await;
+    assert_eq!(told["originMachineId"], one);
+    assert_eq!(told.get("originMachineIdHash"), None);
+    for other in [
+        "desk-of-person",
+        "20000000-0000-4000-8000-00000000000a-person",
+        "20000000-0000-4000-8000-00000000000g",
+        "200000000000400080000000000000000000",
+    ] {
+        let told = told_of(&machine, &file_of(other, 1, 1)).await;
+        assert_eq!(told.get("originMachineId"), None, "{other}");
+        assert_eq!(
+            told["originMachineIdHash"],
+            sha256_hex(other).get(..16).unwrap(),
+            "{other}"
+        );
+        assert!(
+            story::lines(&machine).iter().all(|line| !line.contains(other)),
+            "{other}"
+        );
+    }
+    let (code, said) = engine.stop().await;
+    assert_eq!(code, Some(0));
+    assert!(!said.contains("person"), "{said}");
+}
+
+/// What was stored is stored. That its file is still there is for the log, and no reason to keep the report as it was.
+#[tokio::test]
+async fn a_file_that_cannot_be_taken_away_is_taken_in_all_the_same() {
+    let machine = Machine::new(CLIENT);
+    let engine = machine.serve().await;
+    let text = file(3, 1);
+    let previewed = preview(&machine, hand(&machine, "one", &text)).await.unwrap();
+    let input = hand(&machine, "one", &text);
+    let directory = machine.path("state/inbox");
+    let set_mode = |mode| std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+    // Its files can be read and not removed.
+    set_mode(0o500);
+    let (token, digest) = (&previewed.confirmation_token, &previewed.document_digest);
+    let taken_in = confirm(&machine, input, token, digest).await;
+    set_mode(0o700);
+    assert_eq!(taken_in, Ok(Output::None));
+    assert!(inbox(&machine, "one").exists());
+    assert_eq!((pass_of(&machine.path(STORE), 3), served(&machine)), (1, 3));
+    let (code, said) = engine.stop().await;
+    assert_eq!(code, Some(0));
+    let events = story::events(&machine);
+    let cleanups: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["boundary"] == "handoff.cleanup")
+        .collect();
+    let [cleanup] = cleanups.as_slice() else {
+        panic!("{cleanups:?}");
+    };
+    assert_eq!(cleanup["annotations"], json!({ "operation": "confirm-merge" }));
+    assert_eq!(cleanup["outcome"], "failure");
+    let inbox = directory.to_str().unwrap();
+    assert!(!said.contains(inbox) && !cleanup.to_string().contains(inbox));
 }
 
 /// The engine goes on with the store that it opened. Whoever confirms means the one that the path leads to.

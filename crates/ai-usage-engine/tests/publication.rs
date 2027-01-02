@@ -3,6 +3,7 @@
 
 #[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
 mod older_stores;
+mod story;
 mod support;
 
 use std::path::PathBuf;
@@ -304,4 +305,108 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0));
     assert_eq!(said, FAILURE);
+}
+
+/// The size that a file of the store has, or zero when it is not there.
+fn size_of(machine: &Machine, name: &str) -> u64 {
+    std::fs::metadata(machine.path(name)).map_or(0, |found| found.len())
+}
+
+/// A disk can be full in the middle of a write, and whoever starts an engine can limit the size of its files.
+#[tokio::test]
+async fn a_store_that_cannot_grow_stays_whole_and_goes_on_when_it_can() {
+    let machine = Machine::new("exit 3");
+    let collect = json!({ "command": { "command": "run-all-enabled" }, "commandId": "command-1",
+                          "protocolVersion": PROTOCOL_VERSION })
+    .to_string();
+    codex_worked(&machine, "first", 5);
+    let collected = machine.run(&["once", &collect]).await;
+    assert_eq!(collected.status.code(), Some(0), "{collected:?}");
+    let (first, sessions) = served(&machine).unwrap();
+    assert_eq!(sessions, 1);
+
+    for number in 0..300 {
+        codex_worked(&machine, &format!("later-{number:03}"), 5);
+    }
+    // Room for some of them. The unit of the shell is 512 bytes.
+    let largest = size_of(&machine, STORE).max(size_of(&machine, &format!("{STORE}-wal")));
+    let limit = (largest + 128 * 1024).div_ceil(512);
+    let mut limited = machine.program("/bin/sh");
+    limited.args([
+        "-c",
+        &format!("trap '' XFSZ; ulimit -f {limit}; exec \"$0\" once \"$1\""),
+        env!("CARGO_BIN_EXE_ai-usage-engine"),
+        &collect,
+    ]);
+    let limited = tokio::process::Command::from(limited).kill_on_drop(true).output();
+    let limited = tokio::time::timeout(support::LONGEST, limited).await.unwrap().unwrap();
+    assert_eq!(limited.status.code(), Some(1), "{limited:?}");
+    let answer: Value = serde_json::from_slice(&limited.stdout).unwrap();
+    assert_eq!(answer["completion"]["state"], "failed");
+    assert_eq!(answer["completion"]["error"]["code"], "command-failed");
+    let said = support::own_words(std::str::from_utf8(&limited.stderr).unwrap());
+    let failures: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("store=write-failed"))
+        .collect();
+    let [failure] = failures.as_slice() else {
+        panic!("{said}");
+    };
+    assert!(
+        failure.starts_with("usage-engine store=write-failed reason=storage-failure "),
+        "{failure}"
+    );
+
+    let store = Connection::open(machine.path(STORE)).unwrap();
+    let whole: String = store.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+    assert_eq!(whole, "ok");
+    drop(store);
+    assert!(served(&machine).is_some_and(|(_, sessions)| sessions >= 1));
+
+    let collected = machine.run(&["once", &collect]).await;
+    assert_eq!(collected.status.code(), Some(0), "{collected:?}");
+    let (last, sessions) = served(&machine).unwrap();
+    assert_eq!((last == first, sessions, active_rows(&machine)), (false, 301, 301));
+}
+
+/// Old reports only take room. That one could not be deleted takes nothing back, and the log says it.
+#[tokio::test]
+async fn a_report_is_served_although_an_old_one_could_not_be_deleted() {
+    let machine = Machine::new("exit 3");
+    let collect = json!({ "command": { "command": "run-all-enabled" }, "commandId": "command-1",
+                          "protocolVersion": PROTOCOL_VERSION })
+    .to_string();
+    codex_worked(&machine, "first", 5);
+    assert_eq!(machine.run(&["once", &collect]).await.status.code(), Some(0));
+    let (first, _) = served(&machine).unwrap();
+    let store = Connection::open(machine.path(STORE)).unwrap();
+    // One that nobody finished, in 1970.
+    let columns = "SELECT group_concat(name) FROM pragma_table_info('served_report_revisions')
+                   WHERE name NOT IN ('revision', 'complete', 'published_at', 'expires_at')";
+    let columns: String = store.query_row(columns, [], |row| row.get(0)).unwrap();
+    store
+        .execute_batch(&format!(
+            "INSERT INTO served_report_revisions ({columns}, revision, complete, published_at, expires_at)
+               SELECT {columns}, 'old', 0, 0, 1 FROM served_report_revisions LIMIT 1;
+             CREATE TRIGGER kept BEFORE DELETE ON served_report_revisions
+               BEGIN SELECT RAISE(ABORT, 'no deletion'); END"
+        ))
+        .unwrap();
+    drop(store);
+
+    codex_worked(&machine, "second", 5);
+    let collected = machine.run(&["once", &collect]).await;
+    assert_eq!(collected.status.code(), Some(0), "{collected:?}");
+    let (second, sessions) = served(&machine).unwrap();
+    assert_eq!((second == first, sessions), (false, 2));
+    let events = story::events(&machine);
+    let of = |boundary: &str, phase: &str| {
+        let is_it = |event: &&Value| event["boundary"] == boundary && event["annotations"]["phase"] == phase;
+        events.iter().rfind(is_it).unwrap().clone()
+    };
+    let kept = of("retention", "publication");
+    assert_eq!(
+        (&kept["outcome"], &kept["error"]["code"]),
+        (&json!("failure"), &json!("storage-failure"))
+    );
 }

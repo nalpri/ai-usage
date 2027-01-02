@@ -7,7 +7,9 @@
 
 mod support;
 
-use std::fs::File;
+use std::fs::{File, Permissions};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use ai_usage_config::catalogue::SourceId;
@@ -65,6 +67,21 @@ async fn a_quota_and_the_clients_are_read_and_stored_and_lead_to_no_report() {
         .collect();
     assert_eq!(left, ["usage.sqlite"]);
     assert!(!machine.path("state/rendezvous.json").exists());
+}
+
+/// The clients of the providers are started in the last one, which is made again private when it is not.
+#[tokio::test]
+async fn the_directories_of_an_engine_are_closed_to_others() {
+    let machine = Machine::new(&answering());
+    let helpers = machine.path("state/quota-helpers");
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(machine.serve().await.stop().await.0, Some(0));
+    for directory in ["state", "state/inbox", "state/quota-helpers"] {
+        assert_eq!(mode(&machine.path(directory)), 0o700, "{directory}");
+    }
+    std::fs::set_permissions(&helpers, Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(machine.serve().await.stop().await.0, Some(0));
+    assert_eq!(mode(&helpers), 0o700);
 }
 
 #[tokio::test]
