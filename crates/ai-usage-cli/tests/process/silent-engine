@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stands for an engine that takes a command and never answers. It writes down what it is told, and goes on.
+
+trap 'echo INT >> "$AI_USAGE_TEMP_ROOT/told"' INT
+trap 'echo TERM >> "$AI_USAGE_TEMP_ROOT/told"' TERM
+: > "$AI_USAGE_TEMP_ROOT/listens"
+while :; do sleep 0.01; done
