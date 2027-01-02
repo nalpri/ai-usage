@@ -281,6 +281,8 @@ jobs:
         run: bun run build:rust --out "$RUNNER_TEMP/candidate"
       - name: Keep the server out of the browser
         run: bun tools/check-web-client-manifest.ts apps/web/.svelte-kit/static/private/client-modules.json
+      - name: Start the candidate from another place with nothing beside it
+        run: bun run test:production-start "$RUNNER_TEMP/candidate"
       - run: bun x playwright install --with-deps chromium
       - name: Open the pages of the candidate
         env:
@@ -356,7 +358,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
       - run: bun run test
-      - run: bun run build
+      - run: bun run build:typescript
       - run: bun run test:web-client-manifest
       - run: bun run test:web-bundle
 
@@ -376,7 +378,7 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
-      - run: bun run build
+      - run: bun run build:typescript
       - name: Choose the comparison base
         id: base
         env:
@@ -425,7 +427,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
-      - run: bun run build
+      - run: bun run build:typescript
       - run: bun run test:web-production
       - run: bun run test:web-dev-build-isolation
 
@@ -503,7 +505,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
-      - run: bun run build
+      - run: bun run build:typescript
       - run: bun x playwright install --with-deps chromium
       - run: bun run test:e2e-production
       - run: bun run --cwd apps/web benchmark:session-scroll
