@@ -10,6 +10,9 @@ test('compact workspace geometry', async ({ page }) => {
   for (const path of ['/', '/?tab=sessions', '/skills', '/sources']) {
     await page.goto(path);
     await page.evaluate(() => document.fonts.ready);
+    if (path === '/' || path === '/?tab=sessions') {
+      await waitForFocusedReportSettled(page);
+    }
     if (path === '/sources') {
       await expect(page.locator('[data-route-shell="sources"]')).toHaveAttribute('data-hydrated', 'true');
       await expect(page.locator('[data-publication-status]')).toBeVisible();
@@ -19,11 +22,13 @@ test('compact workspace geometry', async ({ page }) => {
     await expect(header.locator('svg')).toHaveAttribute('viewBox', '0 -140 720 560');
     await expect(header.locator('svg')).toHaveAttribute('preserveAspectRatio', 'none');
     const height = await header.evaluate((el) => el.getBoundingClientRect().height);
-    // At 1440px the Manrope headings measure 113.4px on reports, 140.4px on Skills and
+    // At 1440px the Manrope headings measure 80.4px on reports, 140.4px on Skills and
     // 171.7px on Sources. Keep the same four-pixel window for each header.
+    // A report is measured once it is there. Until then, a line under its heading says that it is not, which makes the
+    // header 33px higher for that moment. The height that stays is the one that the page is laid out with.
     const bounds: Record<string, { max: number; min: number }> = {
-      '/': { min: 111, max: 115 },
-      '/?tab=sessions': { min: 111, max: 115 },
+      '/': { min: 78, max: 82 },
+      '/?tab=sessions': { min: 78, max: 82 },
       '/skills': { min: 138, max: 142 },
       '/sources': { min: 170, max: 174 },
     };

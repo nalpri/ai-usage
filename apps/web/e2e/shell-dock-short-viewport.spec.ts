@@ -1,8 +1,8 @@
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
-import type { BrowserContext, Locator, Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { createE2EProviderQuotaHistoryFixture } from '../src/lib/features/report/composition/provider-quota-e2e-fixture';
 import { expect, test, waitForHydratedReport } from './browser-test';
-import { encodeRpcResponseBody } from './rpc-test-transport';
+import { answered, apiRoute, refused } from './web-api';
 
 /**
  * The desktop dock has three tiers by viewport height (`app-navigation.svelte`):
@@ -37,6 +37,7 @@ const measuredProvider = (key: string, label: string, usedPercents: readonly num
   generatedAt: QUOTA_GENERATED_AT,
   key,
   label,
+  machineId: 'fixture-machine',
   plan: 'Plus',
   source: 'live-api',
   state: 'ok',
@@ -54,22 +55,21 @@ const measuredProvider = (key: string, label: string, usedPercents: readonly num
 });
 
 /**
- * The quota rail reads only in live mode; under e2e its query runs only behind the one-shot failure
- * header, whose Retry then asks the network. Answering that request with two measured providers
- * draws the rail exactly as live data does: four rings, one per known provider.
+ * The quota rail asks for its readings in the pages of the tests only when the request that they open with failed.
+ * Its Retry is then answered with two measured providers, which draws the rail exactly as live data does: four rings,
+ * one per known provider.
  */
-const openWithQuotaRail = async (context: BrowserContext, page: Page): Promise<void> => {
-  await context.setExtraHTTPHeaders({ 'x-ai-usage-sveltekit-quota-error': 'once' });
-  await page.route('**/rpc/quota/history**', async (route) => {
-    await route.fulfill({
-      body: encodeRpcResponseBody({
-        ...createE2EProviderQuotaHistoryFixture(),
-        latest: [measuredProvider('codex', 'Codex', [71, 40]), measuredProvider('claude', 'Claude', [12, 55])],
-      }),
-      contentType: 'application/json',
-      status: 200,
-    });
+const openWithQuotaRail = async (page: Page): Promise<void> => {
+  const measured = answered({
+    ...createE2EProviderQuotaHistoryFixture(),
+    latest: [measuredProvider('codex', 'Codex', [71, 40]), measuredProvider('claude', 'Claude', [12, 55])],
   });
+  await page.route(apiRoute('quota/history'), (route) => route.fulfill(measured));
+  await page.route(
+    apiRoute('quota/history'),
+    (route) => route.fulfill(refused('quota/history', { code: 'Unavailable', message: 'Not now.' })),
+    { times: 1 },
+  );
   await page.goto('/?range=7d');
   await waitForHydratedReport(page);
   const quotaLink = page.getByRole('link', { name: 'Quotas', exact: true });
@@ -240,11 +240,10 @@ test('the plain dock is full, then compact, then in the document, and stays usab
 });
 
 test('the quota dock is full, then compact, then in the document, with the same accessible quota at each tier', async ({
-  context,
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: QUOTA_FULL_MIN_HEIGHT_PX });
-  await openWithQuotaRail(context, page);
+  await openWithQuotaRail(page);
   const dock = dockOf(page);
   const percentages = dock.locator('[data-provider-quota-compact-value]');
   await expectTier(page, dock, 'full');
@@ -272,18 +271,14 @@ test('the quota dock is full, then compact, then in the document, with the same 
 test('Quota page stays on a chosen account or window even when only another one has readings', async ({ page }) => {
   const history = createE2EProviderQuotaHistoryFixture();
   const head = measuredProvider('codex:fixture-account', 'Codex', [40, 58]);
-  head.machineId = 'fixture-machine';
   head.windows = head.windows.map((w) => ({ ...w, id: `codex:${w.id}` }));
   const extra = {
     ...head,
     key: 'codex:extra',
     windows: head.windows.map((w) => ({ ...w, usedPercent: 87, remainingPercent: 13 })),
   };
-  await page.route('**/rpc/quota/history**', async (route) => {
-    await route.fulfill({
-      body: encodeRpcResponseBody({ ...history, latest: [head, extra] }),
-      contentType: 'application/json',
-    });
+  await page.route(apiRoute('quota/history'), async (route) => {
+    await route.fulfill(answered({ ...history, latest: [head, extra] }));
   });
   await page.goto('/quotas?range=2026-07-13..2026-07-14');
   const meters = page
@@ -334,11 +329,8 @@ test('Quota page projects matching weekly limits together and keeps the focused 
       { ...reading, usedPercent: used, firstObservedAt: history.generatedAt, lastObservedAt: history.generatedAt },
     );
   }
-  await page.route('**/rpc/quota/history**', async (route) => {
-    await route.fulfill({
-      body: encodeRpcResponseBody({ ...history, points, latest }),
-      contentType: 'application/json',
-    });
+  await page.route(apiRoute('quota/history'), async (route) => {
+    await route.fulfill(answered({ ...history, points, latest }));
   });
   await page.goto('/quotas?range=7d&provider=codex');
   const chart = page.locator('[data-quota-chart]');
@@ -367,8 +359,8 @@ test('Quota page includes other windows that dropped at the same instant', async
   const points = history.points.map((p) =>
     p.windowId === 'codex:weekly' && p.usedPercent === 63 ? { ...p, usedPercent: 1 } : p,
   );
-  await page.route('**/rpc/quota/history**', async (route) => {
-    await route.fulfill({ body: encodeRpcResponseBody({ ...history, points }), contentType: 'application/json' });
+  await page.route(apiRoute('quota/history'), async (route) => {
+    await route.fulfill(answered({ ...history, points }));
   });
   await page.goto('/quotas?range=today');
   const events = page.getByRole('region', { name: 'Reset history' });
@@ -376,9 +368,9 @@ test('Quota page includes other windows that dropped at the same instant', async
   await expect(events).toContainText('Weekly · 61% → 1.0%');
 });
 
-test('the active quota ring and number remain centered without an edge stripe', async ({ context, page }) => {
+test('the active quota ring and number remain centered without an edge stripe', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
-  await openWithQuotaRail(context, page);
+  await openWithQuotaRail(page);
   const ring = page.locator('[data-provider-quota="codex"]');
   await ring.click();
   await expect(ring).toHaveAttribute('aria-current', 'page');
@@ -395,11 +387,10 @@ test('the active quota ring and number remain centered without an edge stripe', 
 });
 
 test('a viewport shorter than the dock keeps every destination, the quota block and the theme toggle reachable', async ({
-  context,
   page,
 }) => {
   await page.setViewportSize({ width: 1024, height: 600 });
-  await openWithQuotaRail(context, page);
+  await openWithQuotaRail(page);
   const dock = dockOf(page);
   await expectDocumentDock(page, dock);
   const dockHeight = (await dock.boundingBox())?.height ?? 0;
