@@ -176,6 +176,7 @@ describe('the application from its sources', () => {
     child.kill('SIGTERM');
     expect(await child.exited).toBe(143);
     expect(started.filter(isAlive)).toEqual([]);
+    expect(await readFile(path.join(root, 'told'), 'utf8')).toBe('');
   }, 20_000);
 
   test('starts only the program again whose file changed, where the pages ask for it', async () => {

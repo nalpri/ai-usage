@@ -251,6 +251,7 @@ export const runDevelopment = async (
   const crates = watchCrates(root);
   let pages: ProductionSupervisorChild | undefined;
 
+  /** Answers how Vite ended. Without it there is no end. */
   const work = async (): Promise<number> => {
     let known = crates.count();
     const prepared = isServed ? preparePages(root, environment) : undefined;
@@ -259,19 +260,23 @@ export const runDevelopment = async (
       const address = { ...environment, AI_USAGE_DEVELOPMENT_API: `http://${LOOPBACK_HOST}:${api}` };
       pages = startPages(root, address, port);
     }
-    const ended = pages?.exited.then((exitCode) => ({ exitCode })) ?? new Promise<never>(() => undefined);
+    const ended = pages?.exited ?? new Promise<never>(() => undefined);
     while (true) {
-      const event = await Promise.race([ended, crates.after(known)]);
-      if (event !== undefined) {
-        tell(`Vite ended with code ${event.exitCode}.`);
-        return event.exitCode === 0 ? 1 : event.exitCode;
+      const exitCode = await Promise.race([ended, crates.after(known)]);
+      if (exitCode !== undefined) {
+        return exitCode;
       }
       known = crates.count();
       await programs.build();
     }
   };
   try {
-    return await Promise.race([work(), termination.first.then(signalExitCode)]);
+    const end = await Promise.race([work(), termination.first]);
+    if (typeof end === 'string') {
+      return signalExitCode(end);
+    }
+    tell(`Vite ended with code ${end}.`);
+    return end === 0 ? 1 : end;
   } finally {
     crates.close();
     await stopAll([...programs.end(), ...(pages === undefined ? [] : [pages])], termination);
