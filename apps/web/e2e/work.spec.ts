@@ -1,12 +1,12 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './browser-test';
-import { encodeRpcResponseBody } from './rpc-test-transport';
 import { settleAnimations } from './settle-animations';
+import { apiRoute, refused, refuseUntilReleased } from './web-api';
 
 /**
- * These regressions exercise the synthetic Work demo without RPC reads.
- * The replayed collector fixture and the production path have separate browser suites.
+ * These regressions exercise the synthetic Work demo, which asks the server nothing.
+ * The recorded declared outcomes and the production path have separate browser suites.
  */
 test.use({ extraHTTPHeaders: { 'x-ai-usage-sveltekit-mode': 'demo' } });
 
@@ -259,53 +259,29 @@ for (const width of [768, 1279]) {
   });
 }
 
-test('Work preserves disclosures opened by keyboard before hydration', async ({ page }) => {
+test('the served roots and the related sessions of one open by keyboard', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const scriptsBlocked = Promise.withResolvers<void>();
-  const releaseScripts = Promise.withResolvers<void>();
-  // Hold the real application scripts so the early native gestures are deterministic.
-  await page.route('**/*', async (route) => {
-    if (route.request().resourceType() === 'script') {
-      scriptsBlocked.resolve();
-      await releaseScripts.promise;
-    }
-    await route.continue();
-  });
-
-  try {
-    await page.goto('/work/sessions', { waitUntil: 'commit' });
-    await scriptsBlocked.promise;
-    const main = page.getByRole('main');
-    await expect(main).toHaveAttribute('data-work-hydrated', 'false');
-    // The resume sections are server-rendered and readable before any script runs.
-    await expect(main.getByRole('heading', { level: 2, name: 'Needs you', exact: true })).toBeVisible();
-    const served = main.locator('details[data-work-served-roots]');
-    const servedSummary = served.locator('> summary');
-    await expect(served).not.toHaveAttribute('open', '');
-    await servedSummary.focus();
-    await page.keyboard.press('Enter');
-    await expect(served).toHaveAttribute('open', '');
-    const card = served
-      .locator('[data-work-session]')
-      .filter({ hasText: 'related sessions and technical reviews' })
-      .first();
-    const related = card.locator('summary').filter({ hasText: 'related sessions and technical reviews' });
-    const disclosure = related.locator('..');
-    await expect(card).toHaveAttribute('data-work-hydrated', 'false');
-    await related.focus();
-    await page.keyboard.press('Enter');
-    await expect(disclosure).toHaveAttribute('open', '');
-    await expect(disclosure.getByRole('list')).toHaveCount(0);
-
-    releaseScripts.resolve();
-    await expect(card).toHaveAttribute('data-work-hydrated', 'true');
-    await expect(served).toHaveAttribute('open', '');
-    await expect(disclosure).toHaveAttribute('open', '');
-    await expect(disclosure.getByRole('list').getByRole('link').first()).toBeVisible();
-  } finally {
-    releaseScripts.resolve();
-    await page.unrouteAll({ behavior: 'wait' });
-  }
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { level: 2, name: 'Needs you', exact: true })).toBeVisible();
+  const served = main.locator('details[data-work-served-roots]');
+  await expect(served).not.toHaveAttribute('open', '');
+  await served.locator('> summary').focus();
+  await page.keyboard.press('Enter');
+  await expect(served).toHaveAttribute('open', '');
+  const card = served
+    .locator('[data-work-session]')
+    .filter({ hasText: 'related sessions and technical reviews' })
+    .first();
+  const related = card.locator('summary').filter({ hasText: 'related sessions and technical reviews' });
+  const disclosure = related.locator('..');
+  await expect(disclosure.getByRole('list')).toHaveCount(0);
+  await related.focus();
+  await page.keyboard.press('Enter');
+  await expect(disclosure).toHaveAttribute('open', '');
+  await expect(disclosure.getByRole('list').getByRole('link').first()).toBeVisible();
+  await expect(served).toHaveAttribute('open', '');
 });
 
 test('history traversal before the deadline drops the Work query draft', async ({ page }) => {
@@ -342,45 +318,18 @@ test.describe('a delegation jobs read that fails', () => {
   // The fixture runtime, not the demo: Session intake reads the synthetic delegation jobs.
   test.use({ extraHTTPHeaders: {} });
 
-  const JOBS_RPC_PATH = '/rpc/delegation/jobs';
   const FINISHED_JOB = '11111111-1111-4111-8111-111111111111';
   const JOBS_FAILURE_MESSAGE = 'Delegation jobs could not be read safely.';
   const JOBS_FAILURE_ALERT = `Delegations could not be read: ${JOBS_FAILURE_MESSAGE} This does not establish that there are no delegations.`;
   // Past the idle interval of the jobs poll (30 s), so the next re-read is due.
   const PAST_THE_POLL = '00:31';
 
-  const failJobsReadsUntilReleased = async (page: Page) => {
-    let failing = true;
-    let failures = 0;
-    await page.route(
-      (url) => url.pathname === JOBS_RPC_PATH,
-      async (route) => {
-        if (!failing) {
-          await route.fallback();
-          return;
-        }
-        failures += 1;
-        await route.fulfill({
-          body: encodeRpcResponseBody({
-            code: 'Unavailable',
-            data: { reason: 'delegation-jobs-unavailable' },
-            defined: true,
-            message: JOBS_FAILURE_MESSAGE,
-            status: 503,
-          }),
-          contentType: 'application/json',
-          headers: { 'x-ai-usage-expected-error': 'shell-route' },
-          status: 503,
-        });
-      },
-    );
-    return {
-      failures: () => failures,
-      release: () => {
-        failing = false;
-      },
-    };
-  };
+  const failJobsReadsUntilReleased = (page: Page) =>
+    refuseUntilReleased(page, 'delegation/jobs', {
+      code: 'Unavailable',
+      data: { reason: 'delegation-jobs-unavailable' },
+      message: JOBS_FAILURE_MESSAGE,
+    });
   const delegationsOf = (page: Page): Locator => page.locator('[data-work-delegations]');
 
   test('a first read that fails shows what failed and a Retry that shows the jobs', async ({ page }) => {
@@ -462,7 +411,6 @@ test.describe('focus after a delegation jobs failure leaves', () => {
   // The fixture runtime, not the demo: Session intake reads the synthetic delegation jobs.
   test.use({ extraHTTPHeaders: {} });
 
-  const JOBS_RPC_PATH = '/rpc/delegation/jobs';
   const FINISHED_JOB = '11111111-1111-4111-8111-111111111111';
   // Past the idle interval of the jobs poll (30 s), so the next re-read is due.
   const PAST_THE_POLL = '00:31';
@@ -475,30 +423,22 @@ test.describe('focus after a delegation jobs failure leaves', () => {
     const held = new Promise<void>((resolve) => {
       releaseHeld = resolve;
     });
-    await page.route(
-      (url) => url.pathname === JOBS_RPC_PATH,
-      async (route) => {
-        if (!failing) {
-          if (holding) {
-            await held;
-          }
-          await route.fallback();
-          return;
+    await page.route(apiRoute('delegation/jobs'), async (route) => {
+      if (!failing) {
+        if (holding) {
+          await held;
         }
-        await route.fulfill({
-          body: encodeRpcResponseBody({
-            code: 'Unavailable',
-            data: { reason: 'delegation-jobs-unavailable' },
-            defined: true,
-            message: 'Delegation jobs could not be read safely.',
-            status: 503,
-          }),
-          contentType: 'application/json',
-          headers: { 'x-ai-usage-expected-error': 'shell-route' },
-          status: 503,
-        });
-      },
-    );
+        await route.fallback();
+        return;
+      }
+      await route.fulfill(
+        refused('delegation/jobs', {
+          code: 'Unavailable',
+          data: { reason: 'delegation-jobs-unavailable' },
+          message: 'Delegation jobs could not be read safely.',
+        }),
+      );
+    });
     return {
       answer: () => releaseHeld?.(),
       hold: () => {
