@@ -831,6 +831,24 @@ the recovered usage. Earlier revisions keep their original totals.
 This change leaves the store at schema 5 and triggers no migration or
 automatic snapshot. No manual cache deletion is needed.
 
+## Compactions outside a recorded context (2026-12-23)
+
+The first collection rebuilds the Codex session cache (34) and the OpenCode
+database cache (23): each source is read once more. Allow time for a cold pass.
+
+- Codex sessions can gain tokens and estimated API value from a compaction
+  recorded before its turn's context. A manual compaction that records no
+  context also adds a turn, with its open time.
+- OpenCode sessions lose the partial marker when a compaction without a
+  completion time was its only cause. Their totals do not change.
+- An OpenCode session whose identified calls all belong to Claude Agent SDK no
+  longer appears because of a failed compaction without a model. Its row is
+  retired, as for the other sessions the Claude collector counts.
+
+Totals change in the next published report. Earlier revisions keep theirs. The
+store stays at schema 5, with no migration or automatic snapshot. No manual
+cache deletion is needed.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the

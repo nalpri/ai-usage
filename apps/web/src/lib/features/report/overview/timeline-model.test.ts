@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { FocusedTimelineData } from '@ai-usage/report-core/focused-report-query';
 import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import {
+  missingCounterMention,
   presentTimelineSeries,
   presentTimelineValue,
   resolveTimelineMetric,
@@ -48,6 +49,18 @@ const timeline = (grandTotal: number): FocusedTimelineData => ({
     { key: 'beta', label: 'Beta', priceMeasurement: measured, sessions: 9, tokens: 100, total: 1 },
   ],
   unclassified: null,
+});
+
+describe('timeline totals without any token counter (ADR 0118)', () => {
+  test.each([
+    { minTokens: 1, sessions: 3, tokens: 0, mention: '3 of 3 sessions without token counters' },
+    { minTokens: 1, sessions: 3, tokens: 1, mention: null },
+    { minTokens: 1, sessions: 0, tokens: 0, mention: null },
+    // This report keeps measured sessions without any token: nothing tells them from the others.
+    { minTokens: 0, sessions: 3, tokens: 0, mention: null },
+  ])('names them only when the report keeps no measured session without tokens (%j)', ({ mention, ...totals }) => {
+    expect(missingCounterMention(totals, totals.minTokens)).toBe(mention);
+  });
 });
 
 describe('P2 timeline presentation model', () => {

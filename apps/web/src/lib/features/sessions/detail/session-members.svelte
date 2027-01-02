@@ -29,9 +29,9 @@
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import { onMount } from 'svelte';
   import { sessionDisplayTitle } from '../../../foundation/presentation/display-title';
-  import { fmtCompact, fmtNum } from '../../../foundation/presentation/format';
+  import { fmtNum } from '../../../foundation/presentation/format';
   import CampaignVirtualList from '../../campaigns/campaign-virtual-list.svelte';
-  import { drawerApiValue } from './drawer-api-value';
+  import { drawerUsage } from './drawer-api-value';
 
   let {
     campaign,
@@ -61,14 +61,8 @@
   const virtualRows = $derived(rows.map((row) => ({ key: row.rowId, row })));
   // The total is the served campaign row, independent of which members the virtual list has acquired.
   const usageSummary = (row: SessionPresentationRow, freshLabel: 'fresh' | 'fresh tokens'): string => {
-    const value = drawerApiValue(row);
-    return [
-      `${value.label} API`,
-      `${row.usageUnavailable ? '—' : fmtCompact(row.freshTokens)} ${freshLabel}`,
-      `${fmtNum(row.turns)} turns`,
-      `${fmtNum(row.tools)} tools`,
-      ...(value.mention ? [value.mention] : []),
-    ].join(' · ');
+    const { api, counters, mention } = drawerUsage(row, freshLabel);
+    return [api, counters, ...(mention ? [mention] : [])].join(' · ');
   };
 
   onMount(() => {

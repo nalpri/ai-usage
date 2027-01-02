@@ -305,7 +305,14 @@ export interface FocusedSessionShape {
 }
 
 export interface FocusedOverviewRecords {
-  busiest: { cost: number; date: string; sessions: number; unmeasuredSessions?: number } | null;
+  /** `priceMeasurement` and `unmeasuredSessions` are present only on an answer that counts token coverage. */
+  busiest: {
+    cost: number;
+    date: string;
+    priceMeasurement?: ApiPriceMeasurement;
+    sessions: number;
+    unmeasuredSessions?: number;
+  } | null;
   longest: FocusedOverviewSessionItem | null;
   streak: number;
   streakEnd: string | null;
@@ -329,7 +336,16 @@ export interface FocusedExecutiveOverview {
 }
 
 export interface FocusedPunchcard {
-  cells: { cost: number; sessions: number; unmeasuredSessions?: number }[][];
+  /**
+   * With token coverage, a used cell carries both optional fields and `cost` is the known part of its
+   * price. Without it, `cost` leaves out every session that is not wholly priced.
+   */
+  cells: {
+    cost: number;
+    priceMeasurement?: ApiPriceMeasurement;
+    sessions: number;
+    unmeasuredSessions?: number;
+  }[][];
   maxSessions: number;
 }
 

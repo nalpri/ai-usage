@@ -95,7 +95,7 @@
 
 <div class={overviewGrid} data-report-overview data-report-revision={result.revision}>
   <ExecutiveOverview
-    {...activity === undefined ? {} : { activity }}
+    {...activity === undefined ? {} : { activity: { ...activity, minTokens: result.metadata.filters.minTokens } }}
     {draggedWindowPreview}
     model={executiveModel}
     {modelsHref}

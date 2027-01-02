@@ -1,4 +1,5 @@
 import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
+import { fmtCompact, fmtNum } from '../../../foundation/presentation/format';
 import { apiValuePresentation, sessionsWithoutTokenCountersLabel } from '../../../foundation/presentation/report-value';
 
 /**
@@ -15,4 +16,18 @@ export const drawerApiValue = (row: SessionPresentationRow) => {
     };
   }
   return { ...apiValuePresentation(row), mention: null };
+};
+
+/** What a listed session used, in the words Members and Rounds share: missing counters read "—", never a zero. */
+export const drawerUsage = (row: SessionPresentationRow, freshLabel: 'fresh' | 'fresh tokens') => {
+  const { label, mention } = drawerApiValue(row);
+  return {
+    api: `${label} API`,
+    counters: [
+      `${row.usageUnavailable ? '—' : fmtCompact(row.freshTokens)} ${freshLabel}`,
+      `${fmtNum(row.turns)} turns`,
+      `${fmtNum(row.tools)} tools`,
+    ].join(' · '),
+    mention,
+  };
 };

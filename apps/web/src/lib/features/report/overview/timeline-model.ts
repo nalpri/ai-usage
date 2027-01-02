@@ -11,6 +11,7 @@ import { fmtNum, fmtPct } from '../../../foundation/presentation/format';
 import {
   aggregateApiPriceProvenance,
   aggregateApiValuePresentation,
+  sessionsWithoutTokenCountersLabel,
 } from '../../../foundation/presentation/report-value';
 
 export interface MachineTimelinePresentation {
@@ -95,6 +96,16 @@ export const presentTimelineValue = (
     title: presentation.title,
   };
 };
+
+/**
+ * The mention of a timeline total none of whose sessions has token counters: its API value reads "—" (ADR 0118).
+ * The timeline does not count such sessions. But a report keeps a session below its token minimum only when the
+ * counters of that session are missing: once the minimum is one token, sessions without any token all are.
+ */
+export const missingCounterMention = (
+  { sessions, tokens }: { readonly sessions: number; readonly tokens: number },
+  minTokens: number,
+): string | null => (minTokens > 0 && tokens === 0 ? sessionsWithoutTokenCountersLabel(sessions, sessions) : null);
 
 // Internal to the readout: bars read their own segment values from
 // `timeline-window`, which already filtered the empty entries out.

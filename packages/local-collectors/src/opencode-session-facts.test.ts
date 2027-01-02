@@ -353,6 +353,103 @@ describe('OpenCode session facts', () => {
     });
   });
 
+  describe('a v2 compaction without the facts OpenCode leaves out', () => {
+    const at = Date.parse('2026-11-01T09:00:00Z');
+    const usage = { input: 11, output: 3 };
+    const openai = { id: 'gpt-5', providerID: 'openai' };
+    const claudeAgent = { id: 'opus', providerID: 'claude-agent' };
+    const finished = { completed: at + 5000, created: at + 1000 };
+    /** A failed call can keep its tokens while recording neither a model nor a provider. */
+    const failedCompaction = {
+      data: { status: 'error', time: { created: at + 6000 }, tokens: usage },
+      type: 'compaction' as const,
+    };
+
+    const readSession = async (messages: readonly { data: object; type: 'assistant' | 'compaction' }[]) => {
+      const home = await mkdtemp(join(tmpdir(), 'opencode-compaction-facts-'));
+      temporaryHomes.push(home);
+      const database = await createOpenCodeV2Database(home, { legacy: false });
+      try {
+        insertV2Session(database, { directory: '/work/fixture', id: 'session', title: null }, at);
+        for (const [index, { data, type }] of messages.entries()) {
+          insertV2Message(
+            database,
+            { data: JSON.stringify(data), id: `message-${index}`, seq: index + 1, sessionId: 'session', type },
+            at + 1000 + index,
+          );
+        }
+      } finally {
+        database.close();
+      }
+      const storage = createLocalHistoryStorage(home);
+      const run = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>): Promise<A> =>
+        Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+      const { retiredSourceSessionIds, rows } = await run(collectOpenCodeResult);
+      const analysis = await run(readOpenCodeSessionAnalysis('session'));
+      const [row] = rows;
+      if (!row) {
+        return { analysis, reportProjection: undefined, retiredSourceSessionIds, row: null };
+      }
+      const { projectPath: _projectPath, source: _source, ...rowWithoutSource } = row;
+      const serialized = serializeUsageRow(rowWithoutSource);
+      const reportProjection = sessionProjectionFactsForSerializedRow(serialized);
+      return { analysis, reportProjection, retiredSourceSessionIds, row: serialized };
+    };
+
+    test.each([
+      { name: 'complete counters', assistant: finished, compaction: { created: at + 6000 }, partial: false },
+      { name: 'an unfinished answer', assistant: { created: at }, compaction: { created: at + 6000 }, partial: true },
+      {
+        name: 'a compaction that ends before it starts',
+        assistant: finished,
+        compaction: { completed: at + 5500, created: at + 6000 },
+        partial: true,
+      },
+    ])('its missing completion time alone leaves the counters complete: $name', async (scenario) => {
+      const { analysis, reportProjection } = await readSession([
+        { data: { model: openai, time: scenario.assistant, tokens: usage }, type: 'assistant' },
+        { data: { model: openai, time: scenario.compaction, tokens: usage }, type: 'compaction' },
+      ]);
+      expect(analysis?.projection).toMatchObject({ calls: 2, partial: scenario.partial, tokens: { total: 28 } });
+      expect(analysis?.projection).toEqual(reportProjection);
+      // How long the summary took stays unknown, and the duration keeps saying so.
+      expect(analysis?.detail.durationStatus).toBe('partial');
+    });
+
+    test('its missing model leaves it with the claude-agent provider that owns the rest of the session', async () => {
+      const { analysis, retiredSourceSessionIds, row } = await readSession([
+        { data: { model: claudeAgent, time: finished, tokens: usage }, type: 'assistant' },
+        failedCompaction,
+      ]);
+      expect(row).toBeNull();
+      expect(analysis).toBeNull();
+      expect(retiredSourceSessionIds).toEqual(['session']);
+    });
+
+    test.each([
+      { name: 'OpenAI session', providers: [openai], total: 28 },
+      { name: 'session shared by two providers', providers: [claudeAgent, openai], total: 28 },
+      { name: 'session with no other call', providers: [], total: 14 },
+    ])('its missing model stays an unpriced call anywhere else: $name', async ({ providers, total }) => {
+      const { analysis, reportProjection, row } = await readSession([
+        ...providers.map((model) => ({ data: { model, time: finished, tokens: usage }, type: 'assistant' as const })),
+        failedCompaction,
+      ]);
+      expect(row).toMatchObject({ costKnown: false });
+      expect(row?.models).toContain('?/?');
+      expect(analysis?.projection.tokens?.total).toBe(total);
+      expect(analysis?.projection).toEqual(reportProjection);
+    });
+
+    test('an answer whose provider is not recorded is never given to claude-agent', async () => {
+      const { row } = await readSession([
+        { data: { model: claudeAgent, time: finished, tokens: usage }, type: 'assistant' },
+        { data: { time: finished, tokens: usage }, type: 'assistant' },
+      ]);
+      expect(row?.models).toEqual(['?/?']);
+    });
+  });
+
   test('invalid compaction objects do not consume the message budget and explicit zero counts as a call', async () => {
     const home = await mkdtemp(join(tmpdir(), 'opencode-zero-'));
     temporaryHomes.push(home);

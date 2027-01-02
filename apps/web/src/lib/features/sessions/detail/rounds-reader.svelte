@@ -216,8 +216,8 @@
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import { tick } from 'svelte';
   import { fmtCompact, fmtDate, fmtMeasuredDuration, fmtMoney, fmtNum } from '../../../foundation/presentation/format';
-  import { apiValuePresentation } from '../../../foundation/presentation/report-value';
   import type { SessionAnalysisError } from '../session-analysis-error';
+  import { drawerUsage } from './drawer-api-value';
   import {
     type ChildView,
     type InteractionView,
@@ -331,17 +331,8 @@
     round.recordedActiveMs === null
       ? `${fmtMeasuredDuration(round.observedSpanMs)} observed`
       : `${fmtMeasuredDuration(round.recordedActiveMs)} recorded`;
-  const rowValue = (row: SessionPresentationRow | null): { primary: string; secondary: string } | null => {
-    if (!row) {
-      return null;
-    }
-    return {
-      primary: `${apiValuePresentation(row).label} API`,
-      secondary: `${fmtCompact(row.freshTokens)} fresh · ${fmtNum(row.turns)} turns · ${fmtNum(row.tools)} tools`,
-    };
-  };
-  const childValue = (interaction: InteractionView): { primary: string; secondary: string } | null =>
-    rowValue(interaction.child?.row ?? null);
+  const rowUsage = (row: SessionPresentationRow | null | undefined): ReturnType<typeof drawerUsage> | null =>
+    row ? drawerUsage(row, 'fresh') : null;
   const childTitle = (child: ChildView): string => child.label ?? child.agentType ?? child.sourceSessionId;
   const noInteractionText = $derived(
     view?.interactionEvidence === 'unavailable'
@@ -419,7 +410,7 @@
           </summary>
           <ul class={interactionList} style="margin: 6px 0 8px">
             {#each view.unroundedChildren as child (child.sourceSessionId)}
-              {@const value = rowValue(child.row)}
+              {@const usage = rowUsage(child.row)}
               <li class={interactionRow}>
                 <div>
                   <div class={interactionTitleClass}>{childTitle(child)}</div>
@@ -437,9 +428,12 @@
                   </div>
                 </div>
                 <div class={interactionValue}>
-                  {#if value}
-                    {value.primary}
-                    <span class={interactionValueSub}>{value.secondary}</span>
+                  {#if usage}
+                    {usage.api}
+                    <span class={interactionValueSub}>{usage.counters}</span>
+                    {#if usage.mention}
+                      <span class={interactionValueSub}>{usage.mention}</span>
+                    {/if}
                   {:else}
                     —
                   {/if}
@@ -578,7 +572,7 @@
             {:else}
               <ul class={interactionList} data-session-round-interactions>
                 {#each selectedRound.interactions as interaction (interaction.toolUseId)}
-                  {@const value = childValue(interaction)}
+                  {@const usage = rowUsage(interaction.child?.row)}
                   <li class={interactionRow}>
                     <div>
                       <div class={interactionTitleClass}>{interactionTitle(interaction)}</div>
@@ -604,9 +598,12 @@
                       </div>
                     </div>
                     <div class={interactionValue}>
-                      {#if value}
-                        {value.primary}
-                        <span class={interactionValueSub}>{value.secondary}</span>
+                      {#if usage}
+                        {usage.api}
+                        <span class={interactionValueSub}>{usage.counters}</span>
+                        {#if usage.mention}
+                          <span class={interactionValueSub}>{usage.mention}</span>
+                        {/if}
                       {:else}
                         —
                       {/if}

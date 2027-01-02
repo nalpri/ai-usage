@@ -25,6 +25,11 @@ test('a session known only from prompt history stays unmeasured in its activity 
   await expect(day).toContainText(mention);
   await expect(day).not.toContainText('$0.00');
   await expect(page.locator('[data-heatmap-day]')).toHaveAttribute('title', missingMention);
+  await page.getByRole('button', { name: 'Inspect activity timeline' }).focus();
+  const readout = page.locator('[data-timeline-readout]');
+  await expect(readout).toContainText(`API value: — · ${mention}`);
+  await expect(readout).not.toContainText('$0.00');
+  await expect(page.getByRole('region', { name: 'Activity' })).toContainText(`— API value · ${mention}`);
   const hour = page.locator('button[data-weekday="0"][data-hour="9"]');
   await hour.scrollIntoViewIfNeeded();
   await hour.hover();
@@ -43,6 +48,24 @@ test('a session known only from prompt history stays unmeasured in its activity 
   await expect(labels).toHaveCount(4);
   const tops = await labels.evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().top)));
   expect(new Set(tops).size).toBe(1);
+});
+
+test('a week keeps its measured value beside the sessions without an origin or counters', async ({ page }) => {
+  const filters = encodeURIComponent(JSON.stringify({ model: ['usage unavailable', 'gpt-5.3-codex'] }));
+  await openHydratedReport(page, `/?origin=[]&group=${encodeURIComponent('["origin"]')}&filters=${filters}`);
+  await waitForFocusedReportSettled(page);
+  const activity = page.getByRole('region', { name: 'Activity' });
+  await activity.locator('details[aria-label="Explore activity"] > summary').click();
+  await activity.getByRole('radio', { exact: true, name: 'Week' }).click();
+  await waitForFocusedReportSettled(page);
+  await activity.getByRole('button', { name: 'Inspect activity timeline' }).focus();
+  await page.keyboard.press('End');
+  const readout = activity.locator('[data-timeline-readout]');
+  await expect(readout).toContainText('API value: $3.20');
+  await expect(readout.getByText('Not classified').locator('..')).toContainText(
+    '— · 1 of 1 sessions without token counters',
+  );
+  await expect(readout).not.toContainText('$0.00');
 });
 
 test('Members retains the measured campaign value while marking a child without counters', async ({ page }) => {

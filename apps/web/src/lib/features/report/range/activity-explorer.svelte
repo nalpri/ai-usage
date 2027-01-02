@@ -92,7 +92,12 @@
     transitionTimeRangeControl,
   } from '../../../foundation/time-range-control-state';
   import ActivityTimeline from '../overview/activity-timeline.svelte';
-  import { type MachineSeriesPresenter, presentTimelineValue, resolveTimelineMetric } from '../overview/timeline-model';
+  import {
+    type MachineSeriesPresenter,
+    missingCounterMention,
+    presentTimelineValue,
+    resolveTimelineMetric,
+  } from '../overview/timeline-model';
   import {
     legendWindowSummary,
     lowerBoundWindowLabel,
@@ -125,6 +130,8 @@
     granularity: MigrationGranularity;
     granularityPreference?: TimelineGranularityPreference;
     machineFreshnessStatus?: string | null;
+    /** The token minimum of the report on screen, which tells sessions without counters from measured ones. */
+    minTokens?: number;
     navigate?: SearchNavigationIntent<DashboardSearch>;
     onDimensionFilter?: (dimension: TimelineDimension, key: string) => void;
     onOptionsChange?: (options: {
@@ -151,6 +158,7 @@
     granularity,
     granularityPreference = granularity,
     machineFreshnessStatus = null,
+    minTokens = 0,
     navigate,
     onDimensionFilter = () => undefined,
     onOptionsChange = () => undefined,
@@ -354,6 +362,18 @@
     }
     return legend;
   });
+  // A lower bound leaves out part of the selected days, which may hold measured sessions.
+  const windowMissingCounters = $derived(
+    timeline && selection && windowSummary && !windowSummary.lowerBound
+      ? missingCounterMention(
+          {
+            sessions: selectedWindowSummary(timeline, selection, 'sessions', windowMode).total,
+            tokens: selectedWindowSummary(timeline, selection, 'tokens', windowMode).total,
+          },
+          minTokens,
+        )
+      : null,
+  );
   const selectedMetricSummary = $derived.by(() => {
     const total = windowSummary?.total ?? 0;
     const lowerBound = windowSummary?.lowerBound ?? false;
@@ -361,6 +381,9 @@
       return { label: `${fmtPct(total > 0 ? 100 : 0)} of selected activity`, title: null };
     }
     if (resolvedMetric === 'cost') {
+      if (windowMissingCounters) {
+        return { label: `— API value · ${windowMissingCounters}`, title: windowMissingCounters };
+      }
       const presentation = presentTimelineValue(
         total,
         total,
@@ -546,6 +569,7 @@
   <ActivityTimeline
     {activeSeriesKeys}
     {machineFreshnessStatus}
+    {minTokens}
     {onDimensionFilter}
     {...presentCampaignSeries ? { presentCampaignSeries } : {}}
     {...presentMachineSeries ? { presentMachineSeries } : {}}

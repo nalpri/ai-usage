@@ -628,7 +628,7 @@ const readOpenCodeDetailRows = (
         if (isCurrent && row.role === 'compaction') {
           // The collector warns about invalid counters and excludes that call. Keep the
           // same projection without losing the rest of the session or extending its span.
-          const call = { ...row, role: 'assistant', schema: kind };
+          const call = { ...row, compaction: 1, role: 'assistant', schema: kind };
           if (decodeOpenCodeMessageColumns(call).kind === 'fact') {
             mergedRows.push(call);
           }

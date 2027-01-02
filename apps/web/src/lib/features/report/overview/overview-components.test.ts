@@ -37,6 +37,8 @@ const SINGLE_SESSION_FIRST_PATTERN = / — 1 session · /;
 const SESSION_FIRST_PATTERN = / — [\d,]+ sessions? · /;
 const PARTIALLY_MEASURED_MARKER_PATTERN = /<button[^>]*aria-label="Partially measured"/;
 const HERO_VALUE_TITLE_PATTERN = /<strong[^>]*title=/;
+const TIMELINE_BUCKET_LABEL_PATTERN = /<span aria-label="([^"]* · API value: [^"]*)"[^>]*role="img"/;
+const TIMELINE_BUCKET_LABELS_PATTERN = new RegExp(TIMELINE_BUCKET_LABEL_PATTERN, 'g');
 
 const componentFrom = (loaded: unknown): Component => {
   if (typeof loaded !== 'object' || loaded === null || !('default' in loaded) || typeof loaded.default !== 'function') {
@@ -782,39 +784,40 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
     return body.slice(start, body.indexOf('</section>', start));
   };
 
+  const { rows: demoRows, tableRows: _tableRows, ...support } = demoReportPayload;
+  const first = demoRows[0]!;
+  const withoutTokens = {
+    costActual: null,
+    costApprox: 0,
+    freshTokens: 0,
+    tokCr: 0,
+    tokCw: 0,
+    tokenTotal: 0,
+    tokIn: 0,
+    tokOut: 0,
+  };
+  const overviewOf = (
+    rows: typeof demoRows,
+    timeline: Parameters<typeof projectFocusedOverview>[2]['timeline'] = { dimension: 'harness', granularity: 'day' },
+  ) =>
+    projectFocusedOverview(rows, support, {
+      includeAdvanced: true,
+      includeCounterCoverage: true,
+      query: {
+        filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
+        range: { from: null, to: null },
+        revision: 'missing-counters',
+      },
+      timeline,
+    });
+
   test('distinguishes an unmeasured day and hour from a measured free session on the same surfaces', () => {
-    const { rows, tableRows: _tableRows, ...support } = demoReportPayload;
-    const first = rows[0]!;
-    const renderAmount = (usageUnavailable: boolean) => {
-      const result = projectFocusedOverview(
-        [
-          {
-            ...first,
-            costApprox: 0,
-            costActual: null,
-            costKnown: !usageUnavailable,
-            freshTokens: 0,
-            tokIn: 0,
-            tokOut: 0,
-            tokCr: 0,
-            tokCw: 0,
-            tokenTotal: 0,
-            usageUnavailable,
-          },
-        ],
-        support,
-        {
-          includeAdvanced: true,
-          includeCounterCoverage: true,
-          query: {
-            filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
-            range: { from: null, to: null },
-            revision: 'missing-counters',
-          },
-          timeline: { dimension: 'harness', granularity: 'day' },
-        },
-      );
+    const renderAmount = (usageUnavailable: boolean, priced: Partial<typeof first> = {}) => {
+      const result = overviewOf([
+        { ...first, ...withoutTokens, costKnown: !usageUnavailable, usageUnavailable, ...priced },
+      ]);
       const body = render(fixture, { props: { result } }).body;
+      const windowStart = body.indexOf('Harness · Day · Estimated API-equivalent value');
       return {
         busiest: textOf(
           body.slice(body.indexOf('Busiest day'), body.indexOf('</button>', body.indexOf('Busiest day'))),
@@ -824,6 +827,8 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
         ),
         heatmap: body.split('data-heatmap-day=')[1]?.split('</button>')[0],
         punchcard: textOf(body.split('aria-label="Punchcard"')[1]?.split('</table>')[0] ?? ''),
+        timeline: TIMELINE_BUCKET_LABEL_PATTERN.exec(body)?.[1],
+        window: textOf(body.slice(windowStart, body.indexOf('</div>', windowStart))),
       };
     };
     const missing = renderAmount(true);
@@ -838,6 +843,83 @@ describe('sessions without token counters beside the Overview totals (ADR 0118)'
       expect(surface).not.toContain(MENTION);
     }
     expect(free.coverage).toContain('1 / 1');
+
+    // A measured session on a model without a price: the day and the hour say so, as the calendar does.
+    const segment = {
+      costApprox: 0,
+      costKnown: false,
+      model: 'unpriced-model',
+      tokCr: 0,
+      tokCw: 0,
+      tokIn: 5,
+      tokOut: 0,
+    };
+    const tokens = { freshTokens: 5, tokIn: 5, tokenTotal: 5 };
+    // A published report keeps a session without tokens only when its counters are missing: a free one has some.
+    const freeModel = renderAmount(false, { ...tokens, modelSegments: [{ ...segment, costKnown: true }] });
+    expect(freeModel.timeline).toContain('API value: $0.00');
+    expect(freeModel.window).toContain('$0.00 API value');
+    expect([freeModel.timeline, freeModel.window].join(' ')).not.toContain(MENTION);
+    const unpriced = renderAmount(false, { ...tokens, costKnown: false, modelSegments: [segment] });
+    for (const surface of [
+      unpriced.busiest,
+      unpriced.heatmap,
+      unpriced.punchcard,
+      unpriced.timeline,
+      unpriced.window,
+    ]) {
+      expect(surface).toContain('—');
+      expect(surface).not.toContain('$0.00');
+      expect(surface).not.toContain(MENTION);
+    }
+    const partly = renderAmount(false, {
+      ...tokens,
+      costApprox: 2.5,
+      costKnown: false,
+      freshTokens: 10,
+      modelSegments: [{ ...segment, costApprox: 2.5, costKnown: true, model: 'gpt-5.4' }, segment],
+      tokenTotal: 10,
+      tokIn: 10,
+    });
+    for (const surface of [partly.busiest, partly.heatmap, partly.punchcard, partly.timeline, partly.window]) {
+      expect(surface).toContain('≥ $2.50');
+    }
+  });
+
+  const missingOn = (day: string, overrides: Partial<typeof first> = {}) => ({
+    ...first,
+    ...withoutTokens,
+    activeDate: `${day}T12:00:00.000Z`,
+    costKnown: false,
+    date: `${day}T12:00:00.000Z`,
+    endDate: `${day}T12:00:00.000Z`,
+    source: { ...first.source!, rootSourceSessionId: `missing-${day}`, sourceSessionId: `missing-${day}` },
+    usageUnavailable: true,
+    ...overrides,
+  });
+  const barLabels = (result: ReturnType<typeof overviewOf>): string[] =>
+    [
+      ...render(fixture, { props: { range: { mode: 'all' }, result } }).body.matchAll(TIMELINE_BUCKET_LABELS_PATTERN),
+    ].map(([, label]) => label ?? '');
+
+  test('reads an unmeasured month as missing even before the first day of the calendar', () => {
+    const result = overviewOf([first, missingOn('2023-02-14')], { dimension: 'harness', granularity: 'month' });
+    const labels = barLabels(result);
+    expect(labels[0]).toBe('Feb 01, 2023 · API value: — · 1 of 1 sessions without token counters');
+    // A month without any session is a true zero, and the measured one keeps its value.
+    expect(labels[1]).toBe('Mar 01, 2023 · API value: $0.00');
+    expect(labels.at(-1)).toBe('Jun 01, 2026 · API value: $3.20');
+  });
+
+  test('reads the classified part of a day as missing when only the unclassified part was measured', () => {
+    const { origin: _origin, ...unclassified } = first;
+    const missing = missingOn('2026-06-11', { origin: 'human' });
+    const origin = { dimension: 'origin', granularity: 'day' } as const;
+    expect(barLabels(overviewOf([unclassified, missing], origin))).toEqual([
+      'Jun 11, 2026 · API value: — · 1 of 1 sessions without token counters',
+    ]);
+    const { origin: _missingOrigin, ...missingUnclassified } = missing;
+    expect(barLabels(overviewOf([first, missingUnclassified], origin))).toEqual(['Jun 11, 2026 · API value: $3.20']);
   });
 
   test('names them in the headline section, and nowhere without them', () => {

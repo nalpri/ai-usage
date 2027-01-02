@@ -270,10 +270,12 @@ const withMissingTokenCounters = (rows: typeof demoReportPayload.rows): typeof d
       sourceSessionId: id,
     },
   });
+  // As the collector writes it, this session records no origin.
+  const { origin: _origin, ...withoutOrigin } = withoutUsage;
   return [
     ...rows,
     {
-      ...withoutUsage,
+      ...withoutOrigin,
       activeDate: '2026-06-08T09:00:00.000Z',
       costActual: null,
       costKnown: false,
@@ -282,6 +284,7 @@ const withMissingTokenCounters = (rows: typeof demoReportPayload.rows): typeof d
       harness: 'Claude',
       model: 'usage unavailable',
       name: 'Prompt history fixture',
+      originProvenance: 'origin-degraded',
       provider: 'Claude sub',
       sessionLabel: 'Prompt history fixture',
       source: {

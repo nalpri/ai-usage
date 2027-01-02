@@ -145,16 +145,20 @@ export const selectionBreakdown = (
 ): FocusedBreakdownResult => prepareBreakdownRequest(request).selectionResult(partitions);
 
 // Only nonempty buckets carry a count. An absent count never means zero for a client that requested coverage.
+// The calendar prices each day whatever was asked; the busiest day and the hours do so along with their count.
 const answersCounterCoverage = (result: typeof FocusedOverviewResultSchema.Type, requested: boolean): boolean => {
   const { summary, view } = result;
   const matches = (bucket: { readonly sessions: number; readonly unmeasuredSessions?: number } | null) =>
     bucket === null || Object.hasOwn(bucket, 'unmeasuredSessions') === (requested && bucket.sessions > 0);
+  const matchesPriced = (bucket: Parameters<typeof matches>[0]) =>
+    matches(bucket) &&
+    (bucket === null || Object.hasOwn(bucket, 'priceMeasurement') === Object.hasOwn(bucket, 'unmeasuredSessions'));
   return (
     Object.hasOwn(summary, 'pricedMeasuredSessions') === requested &&
     !Object.hasOwn(view.previousSummary ?? {}, 'pricedMeasuredSessions') &&
-    matches(view.records?.busiest ?? null) &&
+    matchesPriced(view.records?.busiest ?? null) &&
     (view.heatmap?.weeks.every(({ days }) => days.every(matches)) ?? true) &&
-    (view.punchcard?.cells.every((day) => day.every(matches)) ?? true)
+    (view.punchcard?.cells.every((day) => day.every(matchesPriced)) ?? true)
   );
 };
 

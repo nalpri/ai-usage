@@ -386,6 +386,8 @@ const buildPunchcard = (
   if (membership && result) {
     for (const [index, group] of byHour) {
       const cell = result.cells[Math.floor(index / 24)]![index % 24]!;
+      cell.priceMeasurement = combineApiPriceMeasurements(group.map(usageRowApiPriceMeasurement));
+      cell.cost = cell.priceMeasurement.knownCost;
       cell.unmeasuredSessions = unmeasuredSessionsIn(group, membership);
     }
   }
@@ -422,9 +424,9 @@ export const buildFocusedRecordsFromAggregates = (
 ): FocusedOverviewRecords | null => {
   const topCost = focusedOverviewRecordItem(topCostCandidate);
   const longest = focusedOverviewRecordItem(longestCandidate);
-  const days = visibleDays.map(({ cost, sessions, time, unmeasuredSessions }) => ({
+  const days = visibleDays.map(({ cost, priceMeasurement, sessions, time, unmeasuredSessions }) => ({
     cost,
-    ...(unmeasuredSessions === undefined ? {} : { unmeasuredSessions }),
+    ...(unmeasuredSessions === undefined ? {} : { priceMeasurement, unmeasuredSessions }),
     date: startOfDay(new Date(time)).toISOString(),
     sessions,
   }));

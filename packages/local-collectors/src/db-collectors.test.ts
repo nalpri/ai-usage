@@ -2240,7 +2240,7 @@ describe('one collection cache entry contract: a warm pass returns what the cold
   });
 
   test.each([
-    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 22 },
+    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 23 },
     { collect: collectCursorResult(), fileName: 'cursor-db-cache.json', input: CURSOR_DB, version: 12 },
   ])(
     'ignores a $fileName written at the version before $version and replaces it',

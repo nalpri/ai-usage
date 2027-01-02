@@ -1,6 +1,6 @@
 # Plan 162 · Report maintenance
 
-**In review · 14 December 2026 · [Baseline 326e2b7f](https://github.com/nalpri/ai-usage/commit/326e2b7f94efe39b63a487052f342655912dc372)**
+**Merged · 15 December 2026 · [Baseline 326e2b7f](https://github.com/nalpri/ai-usage/commit/326e2b7f94efe39b63a487052f342655912dc372)**
 
 Keep valid searches intact from the dashboard to the selected report revision.
 Make the reference tests reproducible across time zones. Give each rule for
@@ -12,18 +12,18 @@ checks at each public entry point.
 | Packet | Scope | PR base | Status |
 | --- | --- | --- | --- |
 | B | Baseline and overlapping changes | — | Verified at `326e2b7f` |
-| R | Focused report rules from plan 161 D | `main` | In review [#254](https://github.com/nalpri/ai-usage/pull/254) |
-| U | Search requests and identity | #254 | In review [#264](https://github.com/nalpri/ai-usage/pull/264) |
-| C | Served query catalog | #264 | In review [#267](https://github.com/nalpri/ai-usage/pull/267) |
-| S | Session projections and paging | #267 | In review [#269](https://github.com/nalpri/ai-usage/pull/269) |
-| T | UTC reference and local calendar assertions | `main` for both | In review [#259](https://github.com/nalpri/ai-usage/pull/259) and [#268](https://github.com/nalpri/ai-usage/pull/268) |
-| F | Focused report expectations | #259 | In review [#270](https://github.com/nalpri/ai-usage/pull/270) |
-| M | Portable snapshot winners | `main` | In review [#258](https://github.com/nalpri/ai-usage/pull/258) |
-| L | Local merge inputs | `main` | In review [#261](https://github.com/nalpri/ai-usage/pull/261) |
-| E | Typed CLI reads | #261 | In review [#266](https://github.com/nalpri/ai-usage/pull/266) |
-| Q | Quota history dispatch | `main` | In review [#262](https://github.com/nalpri/ai-usage/pull/262) |
-| H | Report assembly exports | `main` | In review [#263](https://github.com/nalpri/ai-usage/pull/263) |
-| W | Work lifecycle and accessible labels | `main` | In review [#265](https://github.com/nalpri/ai-usage/pull/265) |
+| R | Focused report rules from plan 161 D | `main` | Merged [#254](https://github.com/nalpri/ai-usage/pull/254) |
+| U | Search requests and identity | #254 | Merged [#264](https://github.com/nalpri/ai-usage/pull/264) |
+| C | Served query catalog | #264 | Merged [#267](https://github.com/nalpri/ai-usage/pull/267) |
+| S | Session projections and paging | #267 | Merged [#269](https://github.com/nalpri/ai-usage/pull/269) |
+| T | UTC reference and local calendar assertions | `main` for both | Merged [#259](https://github.com/nalpri/ai-usage/pull/259) and [#268](https://github.com/nalpri/ai-usage/pull/268) |
+| F | Focused report expectations | #259 | Merged [#270](https://github.com/nalpri/ai-usage/pull/270) |
+| M | Portable snapshot winners | `main` | Merged [#258](https://github.com/nalpri/ai-usage/pull/258) |
+| L | Local merge inputs | `main` | Merged [#261](https://github.com/nalpri/ai-usage/pull/261) |
+| E | Typed CLI reads | #261 | Merged [#266](https://github.com/nalpri/ai-usage/pull/266) |
+| Q | Quota history dispatch | `main` | Merged [#262](https://github.com/nalpri/ai-usage/pull/262) |
+| H | Report assembly exports | `main` | Merged [#263](https://github.com/nalpri/ai-usage/pull/263) |
+| W | Work lifecycle and accessible labels | `main` | Merged [#265](https://github.com/nalpri/ai-usage/pull/265) |
 | V | Product scope | — | Scope verified, all capabilities retained |
 
 **B · Establish the baseline.** The baseline includes the

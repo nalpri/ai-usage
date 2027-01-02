@@ -225,6 +225,53 @@ describe('P4 Svelte detail rendering', () => {
     expect(current).not.toContain('data-session-rounds-refreshing');
   });
 
+  test('a child without token counters never reads as a zero in Rounds, unlike a child measured at zero', () => {
+    if (availableResponse.status !== 'available') {
+      throw new Error('Expected available local history');
+    }
+    const child = (index: number, usageUnavailable: boolean) => ({
+      ...syntheticSessionRow(index),
+      costActual: null,
+      costApprox: 0,
+      costKnown: true,
+      freshTokens: 0,
+      tools: 3,
+      turns: 2,
+      ...(usageUnavailable ? { usageUnavailable: true } : {}),
+      source: { harnessKey: 'claude', machineId: 'fixture-machine', sourceSessionId: `child-${index}` },
+    });
+    const view = buildRoundsView(
+      {
+        ...availableResponse.detail,
+        children: [1, 2, 3, 4].map((index) => ({
+          agentType: null,
+          evidence: 'claude-agent-meta' as const,
+          label: null,
+          sourceSessionId: `child-${index}`,
+          spawnTurnIndex: index > 2 ? null : 0,
+        })),
+        interactions: [0, 1].flatMap((turnIndex) =>
+          [1, 2].map((index) => ({
+            at: '2026-08-01T10:00:30.000Z',
+            childSourceSessionId: `child-${index}`,
+            kind: 'spawn' as const,
+            label: null,
+            toolUseId: `launch-${turnIndex}-${index}`,
+            turnIndex,
+          })),
+        ),
+      },
+      [child(1, true), child(2, false), child(3, true), child(4, false)],
+    );
+    const text = render(RoundsReader, { props: { loading: false, view } })
+      .body.replaceAll(/<[^>]*>/g, ' ')
+      .replaceAll(/\s+/g, ' ');
+    // One of each in the list without a known round, and one of each under the selected round.
+    expect(text.split('— API — fresh · 2 turns · 3 tools 1 of 1 sessions without token counters')).toHaveLength(3);
+    expect(text.split('$0.00 API 0 fresh · 2 turns · 3 tools')).toHaveLength(3);
+    expect(text.split('sessions without token counters')).toHaveLength(3);
+  });
+
   test('keeps the detail item Popover accessible', () => {
     const detail = render(DrawerDetailItem, {
       props: { hint: 'Covered by subscription quota', label: 'Sub value', value: '$12.00' },
