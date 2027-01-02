@@ -144,7 +144,10 @@ impl ServedRevision<'_> {
     /// The statement that [`query`](Self::query) runs, for a read of the whole report. It answers with as many rows as were
     /// published, so whoever runs it counts them and keeps little of each. The revision is its first parameter.
     pub(crate) fn prepare(&self, sql: &str) -> Result<Statement<'_>, StoreFailure> {
-        Ok(self.connection.prepare(&with_tables(sql))?)
+        let sql = with_tables(sql);
+        #[cfg(test)]
+        plans::note(self.connection, &sql)?;
+        Ok(self.connection.prepare(&sql)?)
     }
 
     /// Counts rows for the budget, also those that only the TypeScript application reads for the same answer. So a request
@@ -411,4 +414,99 @@ fn number_of(value: ValueRef<'_>) -> Option<f64> {
 
 fn no_value(column: impl Display) -> StoreFailure {
     StoreFailure::corrupt(format!("Served report revision holds no usable {column}"))
+}
+
+#[cfg(test)]
+mod plans {
+    use std::cell::RefCell;
+
+    use ai_usage_domain::instant::Instant;
+    use ai_usage_domain::served_row::SortField;
+    use ai_usage_domain::usage_row::SessionOrigin;
+    use ai_usage_platform::clock::Clock;
+    use ai_usage_store_writer::StoreWriter;
+
+    use super::*;
+    use crate::session_anchor::SessionAnchor;
+    use crate::session_filter::{LocalTimeCell, SessionFilter, SessionSort};
+    use crate::session_read::{self, SessionSource};
+    use crate::text_order::TextOrder;
+    use crate::{report_activity, report_breakdown};
+
+    thread_local! {
+        /// How SQLite finds the rows of each statement that this thread prepared.
+        static PLANS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn note(connection: &Connection, sql: &str) -> Result<(), StoreFailure> {
+        let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let steps = statement.raw_query().mapped(|row| row.get::<_, String>(3));
+        let steps = steps.collect::<Result<Vec<_>, _>>()?;
+        PLANS.with_borrow_mut(|plans| plans.push(steps.join("\n")));
+        Ok(())
+    }
+
+    /// A store holds many reports, and a page waits for these.
+    #[test]
+    fn no_read_goes_through_the_rows_of_other_reports() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("store.sqlite");
+        drop(StoreWriter::open(&path, &Clock::from_environment().unwrap()).unwrap());
+        let connection = Connection::open(&path).unwrap();
+        tell_time_in(&connection, &TimeZone::UTC).unwrap();
+        let revision = ServedRevision {
+            connection: &connection,
+            manifest: ServedManifest {
+                revision: "one".to_owned(),
+                capture_fingerprint: String::new(),
+                expires_at: 0,
+                generated_at: String::new(),
+                published_at: 0,
+                rows_bytes: 0,
+                support_bytes: 0,
+            },
+            rows_left: Cell::new(MAX_ROWS_READ),
+        };
+        let some = || vec!["some".to_owned()];
+        let all = SessionFilter {
+            campaign_keys: some(),
+            harnesses: some(),
+            local_time: Some(LocalTimeCell { hour: 1, weekday: 1 }),
+            machine_ids: some(),
+            model_keys: some(),
+            origins: vec![SessionOrigin::Human],
+            project_keys: some(),
+            providers: some(),
+            text: "some".to_owned(),
+            from: Instant::from_ms(0),
+            to: Instant::from_ms(1),
+        };
+        let sort = [SessionSort {
+            field: SortField::Cost,
+            is_descending: true,
+        }];
+        let source = SessionSource {
+            harness: "some",
+            machine_id: "some",
+            source_session_id: "some",
+        };
+        let order = TextOrder::new().unwrap();
+        for filter in [&SessionFilter::default(), &all] {
+            session_read::session_totals(&revision, filter).unwrap();
+            session_read::campaign_items(&revision, filter, &sort).unwrap();
+            session_read::campaign_children(&revision, "some", filter, &sort, (10, 0), &order).unwrap();
+            session_read::session_neighbors(&revision, "some", filter, &sort, &order).unwrap();
+            report_breakdown::group_lists(&revision, filter).unwrap();
+            report_breakdown::project_figures(&revision, filter).unwrap();
+            report_breakdown::flow_parts(&revision, filter).unwrap();
+            report_activity::active_hours(&revision, filter).unwrap();
+        }
+        session_read::session_by_id(&revision, "some", &order).unwrap();
+        session_read::session_of_source(&revision, source, &order).unwrap();
+        SessionAnchor::read(&revision, "some").unwrap();
+        let plans = PLANS.take();
+        for plan in &plans {
+            assert!(plan.contains(" served_") && !plan.contains("SCAN served_"), "{plan}");
+        }
+    }
 }
