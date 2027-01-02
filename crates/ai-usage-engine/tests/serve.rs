@@ -340,7 +340,10 @@ async fn an_engine_whose_store_is_open_elsewhere_ends_with_an_error_and_is_repla
     .unwrap();
     let count = "SELECT count(*) FROM usage_rows";
     assert_eq!(store.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
-    let unfinished = format!("usage-engine cleanupFailure=runtime\n{FAILED}startup-failure\n");
+    let unfinished = format!(
+        "usage-engine store=close-failed reason=storage-failure operation=quiesceUsageStoreForShutdown \
+         sqlite=SQLITE_BUSY\nusage-engine cleanupFailure=runtime\n{FAILED}startup-failure\n"
+    );
     assert_eq!(engine.stop().await, (Some(1), unfinished));
     drop(store);
     let next = machine.serve().await;
@@ -494,6 +497,12 @@ async fn an_engine_that_cannot_start_says_where_and_leaves_nothing() {
     );
     let (code, said) = refused().await;
     assert_eq!(code, Some(1));
+    // What SQLite answered comes before the two lines that whoever starts an engine looks for.
+    let (why, said) = said.split_once('\n').unwrap();
+    assert!(
+        why.starts_with("usage-engine store=open-failed reason=") && why.ends_with(" sqlite=SQLITE_NOTADB"),
+        "{why}"
+    );
     let phase = format!("{FAILED}startup-failure startupPhase=store-initialization startupReason=");
     assert!(said.starts_with(&phase), "{said}");
     assert!(std::fs::remove_file(machine.path("store/usage.sqlite")).is_ok());

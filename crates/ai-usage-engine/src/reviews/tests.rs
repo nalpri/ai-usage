@@ -1418,8 +1418,17 @@ async fn a_review_whose_end_could_not_be_written_is_lost_with_the_engine() {
         "CREATE TRIGGER refuse BEFORE UPDATE OF ended_at ON review_attempts WHEN NEW.ended_at IS NOT NULL
          BEGIN SELECT RAISE(ABORT, 'a fixture refuses'); END",
     );
+    fixture.said();
     fixture.lets("go");
     assert_eq!(ended(&fixture, &reviews, &id).await["state"], "running");
+    // Nothing of what the store says, which may hold what is stored.
+    assert_eq!(
+        fixture.said(),
+        [format!(
+            "usage-engine review-attempt=write-failed attempt={id} reason=storage-failure \
+             operation=transitionReviewAttempt sqlite=SQLITE_CONSTRAINT"
+        )]
+    );
     fixture.change_rows("DROP TRIGGER refuse");
     // The store still has it as one that runs, and nothing is started beside it.
     let (attempt, refusal) = start(&reviews).await;

@@ -213,7 +213,7 @@ impl Delegations {
         } else {
             // The engine lost sight of the client by a defect of its own. The row stays as it is.
             ending.may_be_told().await;
-            self.is_not_written(id, "panicked");
+            self.is_not_written(id, "reason=panicked");
         }
         self.remove_directory(id).await;
         drop(followed);
@@ -261,15 +261,14 @@ impl Delegations {
                     kind.as_str()
                 ));
             }
-            Err(error) => self.is_not_written(id, error.reason()),
+            Err(error) => self.is_not_written(id, &error.told()),
         }
     }
 
-    /// `reason` is a closed word.
-    fn is_not_written(&self, id: &str, reason: &str) {
-        self.host.tell(format_args!(
-            "usage-engine delegation=write-failed job={id} reason={reason}"
-        ));
+    /// `why` is made of closed words.
+    fn is_not_written(&self, id: &str, why: &str) {
+        self.host
+            .tell(format_args!("usage-engine delegation=write-failed job={id} {why}"));
     }
 
     async fn make_directory(&self, id: &str) -> Result<PathBuf, Refusal> {

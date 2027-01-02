@@ -597,8 +597,8 @@ impl Reviews {
                  late={is_late}"
             )),
             Err(error) => self.host.tell(format_args!(
-                "usage-engine review-attempt=write-failed attempt={id} reason={}",
-                error.reason()
+                "usage-engine review-attempt=write-failed attempt={id} {}",
+                error.told()
             )),
         }
     }
