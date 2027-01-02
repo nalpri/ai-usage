@@ -4,7 +4,7 @@ import {
   type SourcePublicationView,
 } from '@ai-usage/report-core/source-control';
 import { expect, test } from '@playwright/test';
-import { type SourceControlPort, settleCollectionSourcePolicies } from './collection-sources';
+import { hasPublishedItsStart, type SourceControlPort, settleCollectionSourcePolicies } from './collection-sources';
 
 type CollectionSourceId = (typeof collectionSourceDefinitions)[number]['id'];
 type EngineStep = (view: SourceControlView) => SourceControlView;
@@ -155,4 +155,35 @@ test('sends nothing when every policy already holds', async () => {
 
   expect(commands).toBe(0);
   expect(settled.publication.acknowledgedRequestGeneration).toBe(4);
+});
+
+test('tells the first collection from the report that the engine publishes before it', () => {
+  const beforeTheFirstSource = restingView(new Set(['claude.sessions', 'codex.sessions']));
+  const lookedAt = (ids: readonly CollectionSourceId[]): SourceControlView => ({
+    ...beforeTheFirstSource,
+    sources: beforeTheFirstSource.sources.map((source) =>
+      ids.includes(source.id) ? { ...source, lastFinishedAt: '2026-12-06T12:00:00.000Z' } : source,
+    ),
+  });
+  const complete = lookedAt(['claude.sessions', 'codex.sessions']);
+
+  expect(hasPublishedItsStart(beforeTheFirstSource)).toBe(false);
+  expect(hasPublishedItsStart(lookedAt(['claude.sessions']))).toBe(false);
+  expect(hasPublishedItsStart(withPublication(complete, { dirty: true, dirtyGeneration: 1 }))).toBe(false);
+  expect(hasPublishedItsStart(complete)).toBe(true);
+});
+
+test('does not wait for a source that is not on the machine, nor for an engine that found none yet', () => {
+  const view = restingView(new Set(['claude.sessions', 'cursor.sessions']));
+  const without = (absent: readonly CollectionSourceId[]): SourceControlView => ({
+    ...view,
+    sources: view.sources.map((source) =>
+      absent.includes(source.id)
+        ? { ...source, availability: 'not-detected' }
+        : { ...source, lastFinishedAt: '2026-12-06T12:00:00.000Z' },
+    ),
+  });
+
+  expect(hasPublishedItsStart(without(['cursor.sessions']))).toBe(true);
+  expect(hasPublishedItsStart(without(['claude.sessions', 'cursor.sessions']))).toBe(false);
 });

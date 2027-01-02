@@ -5,6 +5,7 @@ import { environmentIn, freePort, Processes } from '../processes';
 import { verificationCandidateDirectory } from '../programs';
 import { storeAt } from '../store';
 import { CODEX_LOG, CODEX_MODE, GH_LOG, PULL_REQUESTS } from './clients/said';
+import { waitForFirstCollection } from './collection-sources';
 import { writeClaudeHistory, writeCodexHistories, writeDesktopSessions, writeRepository } from './histories';
 import { seedCampaignContinuity } from './long-campaign';
 import {
@@ -89,7 +90,7 @@ export class CollectedMachine {
     this.#processes = new Processes(verificationCandidateDirectory(), root, this.#environment);
   }
 
-  /** A machine whose programs run already. */
+  /** A machine whose programs run already, and whose report is the one of its home. */
   static async start(profile: Profile): Promise<CollectedMachine> {
     const root = await realpath(await mkdtemp(path.join(tmpdir(), 'ai-usage-collected-')));
     const now = profile === 'native-codex' ? new Date() : NOW;
@@ -103,8 +104,7 @@ export class CollectedMachine {
         await mkdir(path.join(root, directory), { mode: 0o700, recursive: true });
       }
       await machine.#furnish(profile);
-      await machine.#processes.startEngine();
-      await machine.#processes.startWeb();
+      await machine.#startPrograms();
       return machine;
     } catch (failure) {
       await machine.dispose();
@@ -141,8 +141,7 @@ export class CollectedMachine {
     await this.#processes.stopAll();
     await this.#configure(nativeReviewSettings(this.repository, this.#now, nativeCodex(), account), true);
     await this.#store([codexAllowance(MACHINE, this.#now, account)]);
-    await this.#processes.startEngine();
-    await this.#processes.startWeb();
+    await this.#startPrograms();
   }
 
   /** What the app server of Codex was asked. */
@@ -155,6 +154,12 @@ export class CollectedMachine {
   async #noted<Note>(name: string): Promise<readonly Note[]> {
     const notes = (await readFile(path.join(this.home, name), 'utf8')).trim().split('\n');
     return notes.map((line) => JSON.parse(line));
+  }
+
+  async #startPrograms(): Promise<void> {
+    await this.#processes.startEngine();
+    await this.#processes.startWeb();
+    await waitForFirstCollection(this.origin);
   }
 
   async #furnish(profile: Profile): Promise<void> {

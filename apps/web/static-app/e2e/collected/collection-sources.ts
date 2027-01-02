@@ -90,17 +90,30 @@ const policyFor = (snapshot: SourceControlView, sourceId: CollectionSourceId): s
 
 const expectedPolicy = (enabled: boolean): string => (enabled ? 'enabled' : 'disabled');
 
-const isSettled = (snapshot: SourceControlView, enabledFor: DesiredPolicy, dormant: boolean): boolean => {
-  const { publication } = snapshot;
+/** Nothing is looked at, and all that was found is published. */
+const isResting = ({ publication, queueDepth, runningCount }: SourceControlView): boolean =>
+  !(publication.dirty || publication.pendingDemand || publication.queued || publication.running) &&
+  publication.publishedGeneration >= publication.dirtyGeneration &&
+  publication.acknowledgedRequestGeneration >= publication.requestedGeneration &&
+  queueDepth === 0 &&
+  runningCount === 0;
+
+const isSettled = (snapshot: SourceControlView, enabledFor: DesiredPolicy, dormant: boolean): boolean =>
+  snapshot.sources.length === collectionSourceDefinitions.length &&
+  collectionSourceDefinitions.every(({ id }) => policyFor(snapshot, id) === expectedPolicy(enabledFor(id))) &&
+  (!dormant || snapshot.sources.every(({ lifecycle }) => lifecycle === 'dormant')) &&
+  isResting(snapshot);
+
+/**
+ * The engine rests, and has looked at every source that is on and there. Right after its start it publishes what the
+ * store holds already, and rests for a moment before it looks at the first source.
+ */
+export const hasPublishedItsStart = (snapshot: SourceControlView): boolean => {
+  const toLookAt = snapshot.sources.filter(
+    ({ availability, policy }) => policy === 'enabled' && availability === 'detected',
+  );
   return (
-    snapshot.sources.length === collectionSourceDefinitions.length &&
-    collectionSourceDefinitions.every(({ id }) => policyFor(snapshot, id) === expectedPolicy(enabledFor(id))) &&
-    (!dormant || snapshot.sources.every(({ lifecycle }) => lifecycle === 'dormant')) &&
-    !(publication.dirty || publication.pendingDemand || publication.queued || publication.running) &&
-    publication.publishedGeneration >= publication.dirtyGeneration &&
-    publication.acknowledgedRequestGeneration >= publication.requestedGeneration &&
-    snapshot.queueDepth === 0 &&
-    snapshot.runningCount === 0
+    toLookAt.length > 0 && toLookAt.every(({ lastFinishedAt }) => lastFinishedAt !== undefined) && isResting(snapshot)
   );
 };
 
@@ -109,7 +122,7 @@ const commandPublicationRequests = ({ publication }: SourceControlView): number 
   publication.requestedGeneration - publication.dirtyGeneration;
 
 const pollSnapshot = async (
-  engine: SourceControlPort,
+  engine: Pick<SourceControlPort, 'read'>,
   settled: (snapshot: SourceControlView) => boolean,
   message: string,
 ): Promise<SourceControlView> => {
@@ -181,6 +194,15 @@ export const settleCollectionSourcePolicies = async (
     (current) =>
       isSettled(current, enabledFor, dormant) && commandPublicationRequests(current) >= publicationFence + commandsSent,
     'Every policy command must have published',
+  );
+};
+
+/** Returns once the report is the one of what the clients left. A report that came later would be read once more. */
+export const waitForFirstCollection = async (requestOrigin: string): Promise<void> => {
+  await pollSnapshot(
+    { read: () => readSourceControlSnapshot(requestOrigin) },
+    hasPublishedItsStart,
+    'The engine must publish what it found at its start',
   );
 };
 
