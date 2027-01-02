@@ -210,7 +210,12 @@ mod tests {
             (&[("referer", OWN)], true),
             (&[("referer", "http://127.0.0.1:3000/quotas")], true),
             (&[("referer", "http://127.0.0.1:3000?a")], true),
+            (&[("referer", "http://127.0.0.1:3000#a")], true),
             (&[("referer", "http://127.0.0.1:30001/")], false),
+            (&[("referer", "http://127.0.0.1:3000.evil.example/")], false),
+            (&[("referer", "http://127.0.0.1:3000@evil.example/")], false),
+            (&[("referer", "http://localhost:3000/sync")], false),
+            (&[("referer", "https://127.0.0.1:3000/")], false),
             (&[("referer", "http://evil.example/")], false),
         ] {
             assert_eq!(is_from_own_page(&headers(values), OWN), expected, "{values:?}");

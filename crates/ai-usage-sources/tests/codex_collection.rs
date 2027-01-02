@@ -234,6 +234,38 @@ fn a_session_keeps_its_row_when_codex_compresses_and_archives_its_file() {
 }
 
 /// The cache names Skills, so it says nothing of a file that is gone or that nobody can read.
+/// Its first lines are read before the damage is found. Half of a Session would have the numbers of a whole one.
+#[test]
+fn a_history_whose_archive_is_damaged_at_its_end_gives_no_session() {
+    let home = Home::new();
+    let whole = home.write("whole", "gpt-5.5");
+    let padding = format!("{{\"text\":\"{}\"}}\n", "p".repeat(1000)).repeat(96);
+    let text = history("damaged", "gpt-5.5") + &padding;
+    let length = u32::try_from(text.len()).unwrap();
+    let damaged = home.places.sessions.join("rollout-damaged.jsonl.zst");
+    let archive = [
+        // A single segment with the size of its content in four bytes, a block as it is, and one that is no zstd.
+        &[0x28, 0xb5, 0x2f, 0xfd, 0xa0][..],
+        &(length + 16).to_le_bytes(),
+        &(length << 3).to_le_bytes()[..3],
+        text.as_bytes(),
+        &[8 << 3 | 2 << 1 | 1, 0, 0],
+        &[0xff; 8],
+    ];
+    fs::write(&damaged, archive.concat()).unwrap();
+    for _ in 0..2 {
+        let collection = home.collect();
+        assert_eq!(operations(&collection), ["unreadableHistoryFile"]);
+        let [told] = <[_; 1]>::try_from(collection.warnings.clone()).unwrap();
+        assert_eq!(told.rejected_records, Some(1));
+        assert!(told.detail.contains("rollout-damaged.jsonl.zst"), "{}", told.detail);
+        assert!(collection.retired_session_ids.is_empty());
+        let ids = collection.flatten().filter_map(|row| row.source.source_session_id);
+        assert_eq!(ids.collect::<Vec<_>>(), ["whole"]);
+        assert_eq!(home.cached(), BTreeSet::from([whole.clone()]));
+    }
+}
+
 #[test]
 fn the_cache_keeps_nothing_of_the_last_file() {
     let home = Home::new();

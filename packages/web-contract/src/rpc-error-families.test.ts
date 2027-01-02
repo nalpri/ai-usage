@@ -13,3 +13,10 @@ test('the generated table of error families is exactly what the contract declare
   );
   expect(source).toBe(renderRpcErrorFamiliesModule(expected));
 });
+
+test('the pages know each operation by the errors that the server declares for it', async () => {
+  // The test `error_families` of `ai-usage-contract` holds this file to the operations of the server.
+  const declared = new URL('../../../crates/ai-usage-contract/tests/golden/error-families.json', import.meta.url);
+
+  expect(rpcErrorFamilies).toEqual(await Bun.file(declared).json());
+});

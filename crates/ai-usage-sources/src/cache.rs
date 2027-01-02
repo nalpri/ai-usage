@@ -793,6 +793,26 @@ mod tests {
         }
     }
 
+    /// What is written to it would land in the file of somebody else too, and so would its mode.
+    #[test]
+    fn a_cache_with_another_name_is_not_used() {
+        let kept = Kept::new();
+        let at = |name: &str| kept.place.path().join(name);
+        std::fs::hard_link(at("cache.sqlite"), at("other")).unwrap();
+        std::fs::set_permissions(at("other"), Permissions::from_mode(0o644)).unwrap();
+        let before = std::fs::read(at("other")).unwrap();
+        let mut cache = kept.open(1, LIMITS, "Europe/Paris");
+        assert_eq!(cache.trouble(), Some(CacheTrouble::Unreadable));
+        assert_eq!(cache.get(Path::new("/one"), STAMP), None);
+        cache.keep(Path::new("/two"), STAMP, &"what was read".to_owned());
+        cache.finish(|_| true);
+        assert_eq!(std::fs::read(at("other")).unwrap(), before);
+        assert_eq!(mode_of(&at("other")), 0o644);
+
+        std::fs::remove_file(at("other")).unwrap();
+        assert!(kept.has(1, LIMITS, "Europe/Paris"));
+    }
+
     #[test]
     fn a_table_of_another_layout_is_made_again() {
         for layout in [LAYOUT - 1, LAYOUT + 1] {

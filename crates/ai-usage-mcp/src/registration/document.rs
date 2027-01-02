@@ -4,7 +4,7 @@ use std::fs::{OpenOptions, Permissions};
 use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::pretty;
@@ -59,6 +59,15 @@ impl Document {
 
     /// Writes beside the target and gives it the name at the end, after checking every file that was read.
     pub(super) fn replace(&self, directory: &Directory, beside: Option<&Self>) -> Result<(), Failure> {
+        self.replace_by(|temporary, path| std::fs::rename(temporary, path), directory, beside)
+    }
+
+    fn replace_by(
+        &self,
+        rename: impl Fn(&Path, &Path) -> io::Result<()>,
+        directory: &Directory,
+        beside: Option<&Self>,
+    ) -> Result<(), Failure> {
         let of_system = |error: io::Error| Failure::of_system(&error, OF_A_WRITE);
         let mode = match self.seen {
             Seen::File(file) => file.mode,
@@ -81,7 +90,7 @@ impl Document {
             if let Some(beside) = beside {
                 require_same(&beside.path, beside.seen)?;
             }
-            std::fs::rename(&temporary, &self.path)
+            rename(&temporary, &self.path)
         };
         let Err(failure) = replace() else {
             return Ok(());
@@ -90,5 +99,42 @@ impl Document {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(Failure::TemporaryFileLeft),
             _ => Err(of_system(failure)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use rustix::io::Errno;
+
+    use super::*;
+
+    /// Nobody would know of a file with their configuration in it otherwise, which may hold secrets.
+    #[test]
+    fn a_file_that_a_failed_write_left_is_told() {
+        let place = tempfile::tempdir().unwrap();
+        let root = place.path().canonicalize().unwrap();
+        let path = root.join("opencode.json");
+        fs::write(&path, "{}").unwrap();
+        let directory = Directory::look(&root).unwrap();
+        let document = Document::read(path.clone(), Syntax::Json).unwrap();
+        let names = || fs::read_dir(&root).unwrap().count();
+        let full = || Err(Errno::NOSPC.into());
+
+        let refused = document.replace_by(|_, _| full(), &directory, None);
+        assert!(matches!(refused, Err(Failure::Refused { .. } | Failure::Other)));
+        assert_eq!(names(), 1);
+
+        let set_mode = |mode| fs::set_permissions(&root, Permissions::from_mode(mode)).unwrap();
+        let close = |_: &Path, _: &Path| {
+            set_mode(0o500);
+            full()
+        };
+        let refused = document.replace_by(close, &directory, None);
+        set_mode(0o700);
+        assert!(matches!(refused, Err(Failure::TemporaryFileLeft)));
+        assert_eq!(names(), 2);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
     }
 }

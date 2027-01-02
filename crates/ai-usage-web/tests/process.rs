@@ -9,7 +9,7 @@ mod support;
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
-use std::net::{Ipv4Addr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
@@ -182,6 +182,19 @@ fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
     // The last request had its answer before the log had its event.
     assert!(events.contains(r#""procedure":"/campaign/labelOverrides""#), "{events}");
     assert_eq!((events.lines().count(), files.count()), (1, 0), "{events}");
+}
+
+/// A client of the network writes any `Host` that it likes, so what keeps it out is that nobody listens there. Linux has
+/// more addresses on its loopback than the one of the server, and no other program listens on a port of these tests.
+#[test]
+fn it_listens_on_no_other_address() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let _running = Running::start(&home, port);
+    let reached = |address: IpAddr| TcpStream::connect_timeout(&(address, port).into(), Duration::from_secs(5)).is_ok();
+    assert!(reached(Ipv4Addr::LOCALHOST.into()));
+    assert!(!reached(Ipv4Addr::new(127, 0, 0, 2).into()));
+    assert!(!reached(Ipv6Addr::LOCALHOST.into()));
 }
 
 #[test]

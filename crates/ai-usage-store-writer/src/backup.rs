@@ -590,7 +590,84 @@ fn failed(message: impl Into<String>) -> StoreFailure {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::Connection;
+    use tempfile::TempDir;
+
     use super::*;
+    use crate::StoreWriter;
+    use crate::private_store::watched::synced_by;
+
+    fn store_in(directory: &TempDir) -> (PathBuf, PathBuf, Clock) {
+        let root = directory.path().canonicalize().unwrap();
+        set_mode(&root, PRIVATE_DIRECTORY_MODE).unwrap();
+        let database = root.join("store/usage.sqlite");
+        let clock = Clock::from_environment().unwrap();
+        StoreWriter::open(&database, &clock).unwrap().quiesce().unwrap();
+        (root, database, clock)
+    }
+
+    fn is_partial(path: &Path) -> bool {
+        path.extension().is_some_and(|extension| extension == "partial")
+    }
+
+    /// The copy first, while it has no name that anybody would take for a copy, then the directory with its name, and
+    /// then the one with the manifest.
+    #[test]
+    fn a_copy_is_told_as_done_once_a_power_loss_cannot_take_it() {
+        let directory = TempDir::new().unwrap();
+        let (root, database, clock) = store_in(&directory);
+        let destination = root.join("one/two");
+        let (copied, synced) = synced_by(|_| false, || back_up(&database, &destination, &clock));
+        copied.unwrap();
+        let [first, second, copy, named, described] = <[PathBuf; 5]>::try_from(synced).unwrap();
+        assert_eq!([first, second], [root.clone(), root.join("one")]);
+        assert!(is_partial(&copy) && copy.starts_with(&destination), "{copy:?}");
+        assert_eq!([named, described], [destination.clone(), destination]);
+    }
+
+    #[test]
+    fn a_copy_that_could_not_be_synced_is_no_copy() {
+        let is_directory = |path: &Path| path.ends_with("copies");
+        for fails in [is_partial, is_directory] {
+            let directory = TempDir::new().unwrap();
+            let (root, database, clock) = store_in(&directory);
+            let destination = root.join("copies");
+            let (copied, _) = synced_by(fails, || back_up(&database, &destination, &clock));
+            let refused = copied.unwrap_err().to_string();
+            assert!(refused.contains("the disk is gone"), "{refused}");
+            assert_eq!(names_in(&destination).unwrap(), [""; 0]);
+        }
+    }
+
+    /// There is no way back from a migration but this copy.
+    #[test]
+    fn a_store_is_migrated_once_its_copy_outlives_a_power_loss() {
+        let version = |database: &Path| -> i64 {
+            let store = Connection::open(database).unwrap();
+            store.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap()
+        };
+        let directory = TempDir::new().unwrap();
+        let (_, database, clock) = store_in(&directory);
+        let store = database.parent().unwrap().to_path_buf();
+        let older = Connection::open(&database).unwrap();
+        older.pragma_update(None, "user_version", 4).unwrap();
+        drop(older);
+        let copies = store.join("backups/pre-migration");
+
+        let (opened, _) = synced_by(is_partial, || StoreWriter::open(&database, &clock));
+        assert_eq!(opened.unwrap_err().reason(), StoreErrorReason::MigrationFailure);
+        assert_eq!(version(&database), 4);
+        assert_eq!(names_in(&copies).unwrap(), [""; 0]);
+
+        fs::remove_dir_all(store.join("backups")).unwrap();
+        let (opened, synced) = synced_by(|_| false, || StoreWriter::open(&database, &clock));
+        opened.unwrap();
+        let [above, backups, copy, named, described] = <[PathBuf; 5]>::try_from(synced).unwrap();
+        assert_eq!([above, backups], [store.clone(), store.join("backups")]);
+        assert!(is_partial(&copy) && copy.starts_with(&copies), "{copy:?}");
+        assert_eq!([named, described], [copies.clone(), copies]);
+        assert_eq!(version(&database), USAGE_STORE_SCHEMA_VERSION);
+    }
 
     /// The directory can be replaced meanwhile, by one that holds a finished copy of the same name.
     #[test]

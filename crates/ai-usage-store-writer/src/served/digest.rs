@@ -222,6 +222,33 @@ mod tests {
         assert_eq!(digest(&support, &context, &[]), empty);
     }
 
+    /// As above, for a report that is digested in many pieces, and for values that JSON writes in another way.
+    #[test]
+    fn a_large_report_and_odd_values_have_the_fingerprints_of_the_typescript_application() {
+        let rows: Vec<String> = (0..4000)
+            .map(|index| format!(r#"{{"name":"Session {index} {}","tokIn":{index}}}"#, "x".repeat(200)))
+            .collect();
+        let authorities = ["local-observed", "portable-opaque"].into_iter().cycle();
+        let rows: Vec<_> = rows.iter().map(String::as_str).zip(authorities).collect();
+        let expected = (
+            "21e251a93c5efed1cb06752d9999fe69cd078eb4c564b4580bd2c91f783c51cd".to_owned(),
+            "ebd611f70da952f37db4f813ebede096871ee33e0298d22d12add5b77292b1d1".to_owned(),
+        );
+        assert_eq!(digest(&json!({"timeZone": "UTC"}), &json!({}), &rows), expected);
+
+        let row = concat!(
+            r#"{"2":2,"10":10,"zero":0,"large":1e+21,"small":1e-7,"sum":0.30000000000000004,"list":[null,null],"#,
+            r#""cut":"a\ud83d","É":1,"e":2,"nested":{"b":[],"a":{}}}"#,
+        );
+        let support = json!({"timeZone": "UTC", "large": 1e21, "zero": 0});
+        let context = json!({"line": "\u{2028}\u{1}\""});
+        let expected = (
+            "1cc93d736e1b2d306e00624b68e596a02d99e23b87e6597006a7c849c5f4635a".to_owned(),
+            "f9bdb176173b0d14ec91fe79d9e2495128bb0eb13bc2ad0bf2c98ea95462b2fa".to_owned(),
+        );
+        assert_eq!(digest(&support, &context, &[(row, "local-observed")]), expected);
+    }
+
     #[test]
     fn when_a_report_was_made_does_not_count() {
         let report = |at: &str| json!({"generatedAt": at, "machineFreshness": {"observedAt": at, "omittedMachines": 0}, "omittedRows": 0});
