@@ -571,7 +571,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 456,
+      "covered": 467,
       "pending": 0
     },
     "cli.command": {
