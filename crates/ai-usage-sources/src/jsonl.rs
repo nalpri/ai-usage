@@ -286,6 +286,58 @@ mod tests {
         assert!(matches!(read_file(&path, LIMITS), Err(HistoryFault::Archive(_))));
     }
 
+    /// The header of a block: its size, its kind and whether another one follows.
+    fn block(size: usize, kind: usize, is_last: bool) -> [u8; 3] {
+        let [low, middle, high, ..] = (size << 3 | kind << 1 | usize::from(is_last)).to_le_bytes();
+        [low, middle, high]
+    }
+
+    /// Lines are given before the end of the archive was looked at. They are nothing when the end is damaged.
+    #[test]
+    fn an_archive_that_is_damaged_late_fails_after_its_first_lines() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("history.jsonl.zst");
+        let text = b"1234567\n".repeat(12_800);
+        let declared = u32::try_from(2 * text.len() + 16).unwrap();
+        let archive = [
+            // A single segment with the size of its content in four bytes.
+            &[0x28, 0xb5, 0x2f, 0xfd, 0xa0][..],
+            &declared.to_le_bytes(),
+            &block(text.len(), 0, false),
+            &text,
+            &block(text.len(), 0, false),
+            &text,
+            &block(8, 2, true),
+            &[0xff; 8],
+        ];
+        fs::write(&path, archive.concat()).unwrap();
+        let mut lines = 0;
+        let read = read_records(&path, LIMITS, &CancellationToken::new(), |_| lines += 1);
+        assert!(matches!(read.unwrap_err().fault, HistoryFault::Archive(_)));
+        assert!((1..=25_600).contains(&lines), "{lines}");
+    }
+
+    /// Eight kilobytes that would become 256 megabytes. What it says it holds is believed, so no more than that is read.
+    #[test]
+    fn an_archive_that_holds_more_than_it_says_is_refused_at_once() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("history.jsonl.zst");
+        // One byte, 131,072 times.
+        let blocks = (0..2000).flat_map(|index| {
+            let [low, middle, high] = block(128 * 1024, 1, index == 1999);
+            [low, middle, high, b'A']
+        });
+        let blocks: Vec<u8> = blocks.collect();
+        // One that says seven bytes, and one that says 256 in a window where each block has room.
+        for header in [&[0x20, 7][..], &[0x40, 0x38, 0, 0]] {
+            let archive = [&[0x28, 0xb5, 0x2f, 0xfd], header, &blocks].concat();
+            fs::write(&path, &archive).unwrap();
+            // Whoever went on would come to the limit and say that it is too large.
+            let refused = read_file(&path, LIMITS).unwrap_err();
+            assert!(matches!(refused, HistoryFault::Archive(_)), "{refused}");
+        }
+    }
+
     #[test]
     fn a_history_that_is_too_large_is_not_read() {
         let directory = TempDir::new().unwrap();
