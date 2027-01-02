@@ -364,3 +364,160 @@ fn classify(url: &str) -> Remote<'_> {
         Remote::Unknown
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use super::*;
+
+    /// The owner and the name of a repository of GitHub, or whether it is known to be of somebody else.
+    fn read(url: &str) -> Result<String, bool> {
+        match classify(url) {
+            Remote::Github(owner, name) => Ok(format!("{owner}/{name}")),
+            Remote::Other => Err(true),
+            Remote::Unknown => Err(false),
+        }
+    }
+
+    #[test]
+    fn a_repository_of_github_is_known_by_each_of_its_addresses() {
+        for url in [
+            "git@github.com:acme/widgets.git",
+            "git@github.com:/acme/widgets.git",
+            "org-123@github.com:acme/widgets.git",
+            "github.com:acme/widgets.git",
+            "git@github.com.:acme/widgets.git",
+            "ssh://git@github.com/acme/widgets.git",
+            "ssh://git@github.com:22/acme/widgets.git",
+            "ssh://git@ssh.github.com:443/acme/widgets.git",
+            "git+ssh://git@github.com/acme/widgets.git",
+            "ssh+git://git@github.com/acme/widgets.git",
+            "https://github.com/acme/widgets",
+            "https://github.com:443/acme/widgets.git",
+            "HTTPS://GITHUB.COM/acme/widgets.git/",
+            "http://github.com/acme/widgets.git",
+            "https://www.github.com/acme/widgets/",
+            "https://github.com./acme/widgets.git",
+            "https://user:token@github.com/acme/widgets.git",
+            "git://www.github.com/acme/widgets",
+            "git://github.com/acme/widgets.git",
+        ] {
+            assert_eq!(read(url).as_deref(), Ok("acme/widgets"), "{url}");
+        }
+        assert_eq!(read("GIT@GitHub.COM:Acme/Widgets").as_deref(), Ok("Acme/Widgets"));
+    }
+
+    #[test]
+    fn an_address_that_only_looks_like_github_is_of_somebody_else() {
+        for url in [
+            "https://gitlab.example.com/acme/widgets.git",
+            "https://github.com.evil.example/acme/widgets",
+            "https://evilgithub.com/acme/widgets",
+            "https://gist.github.com/acme/widgets",
+            "https://github.company.com/acme/widgets",
+            "http://github.com.example.com/acme/widgets",
+            "git://git.example.com/acme/widgets.git",
+            "file:///srv/git/widgets.git",
+            "/srv/git/widgets.git",
+            "../widgets",
+            "./weird:name",
+            "~/widgets",
+        ] {
+            assert_eq!(read(url), Err(true), "{url}");
+        }
+    }
+
+    /// The configuration of SSH can send any of its names to GitHub, so a name that is not GitHub's says nothing. Neither
+    /// does an address that is not one.
+    #[test]
+    fn an_address_that_may_lead_to_github_is_not_known() {
+        for url in [
+            "git@github-pro:acme/widgets.git",
+            "git@github.com-work:acme/widgets.git",
+            "github:acme/widgets.git",
+            "ssh://git@git.example.com/acme/widgets.git",
+            "ssh://git@github.com.evil.example/acme/widgets.git",
+            "ssh://git@gist.github.com/acme/widgets.git",
+            "ssh://git@github.com:2x2/acme/widgets.git",
+            "ssh://git@github.com:0/acme/widgets.git",
+            "ssh://git@github.com:65536/acme/widgets.git",
+            "ssh://git@github.com:/acme/widgets.git",
+            "https://github.com/acme/widgets/extra",
+            "https://github.com/acme",
+            "https://github.com/-bad/name",
+            "https://github.com/acme/widgets?ref=main",
+            "https://github.com/",
+            "https://github.com",
+            "ftp://github.com/acme/widgets.git",
+            "https://a@b@github.com/acme/widgets.git",
+            "https://github.com/acme/wid gets",
+            "C:\\work\\widgets",
+            "foo bar:acme/widgets.git",
+            ":acme/widgets.git",
+            "",
+        ] {
+            assert_eq!(read(url), Err(false), "{url}");
+        }
+    }
+
+    fn listing(urls: impl Iterator<Item = String>) -> String {
+        urls.enumerate()
+            .map(|(index, url)| format!("r{index}\t{url} (fetch)\n"))
+            .collect()
+    }
+
+    fn widgets(count: usize) -> impl Iterator<Item = String> {
+        (0..count).map(|index| format!("https://github.com/acme/w{index:02}.git"))
+    }
+
+    /// Whoever would read such a list as a whole one would send a review in the name of the wrong account.
+    #[test]
+    fn a_list_that_lacks_something_says_what() {
+        let text = concat!(
+            "origin\tgit@github.com:Acme/Widgets.git (fetch)\n",
+            "origin\tgit@github.com:Acme/Widgets.git (push)\n",
+            "mirror\thttps://user@github.com:443/acme/widgets (fetch)\n",
+            "mirror\tssh://git@github.com:22/acme/deep.git/ (push)\n",
+            "lab\thttps://gitlab.example.com/acme/widgets (fetch)\n",
+            "evil\thttps://github.com.example.com/acme/widgets (fetch)\n",
+            "alias\tgit@github-pro:acme/widgets.git (fetch)\n",
+            "bad\thttps://github.com/-bad/name (fetch)\n",
+            "nested\thttps://github.com/acme/widgets/extra (fetch)\n",
+            "not a remote line\n",
+        );
+        let (owners, names) = remote_facts(text);
+        let source = "git remote -v (4 of 10 remote URLs not identified)";
+        assert_eq!((owners.provenance, owners.source.as_str()), ("partial", source));
+        assert_eq!((names.provenance, names.source.as_str()), ("partial", source));
+        assert_eq!(owners.value.unwrap(), ["Acme"]);
+        assert_eq!(names.value.unwrap(), ["acme/deep", "Acme/Widgets"]);
+
+        let (owners, names) = remote_facts("");
+        assert_eq!((owners.provenance, owners.value), ("observed", Some(Vec::new())));
+        assert_eq!((names.provenance, names.value), ("observed", Some(Vec::new())));
+    }
+
+    #[test]
+    fn twelve_values_of_sixty_four_lines_are_kept() {
+        let first: Vec<String> = (0..12).map(|index| format!("acme/w{index:02}")).collect();
+        for (count, of_owners, of_names) in [
+            (12, "", ""),
+            (13, "", " (1 identified values beyond the 12 kept)"),
+            (64, "", " (52 identified values beyond the 12 kept)"),
+            (
+                70,
+                " (6 remote URLs not read)",
+                " (6 remote URLs not read, 52 identified values beyond the 12 kept)",
+            ),
+        ] {
+            let (owners, names) = remote_facts(&listing(widgets(count)));
+            for (fact, gap) in [(&owners, of_owners), (&names, of_names)] {
+                let provenance = if gap.is_empty() { "observed" } else { "partial" };
+                let source = format!("git remote -v{gap}");
+                assert_eq!((fact.provenance, &fact.source), (provenance, &source), "{count}");
+            }
+            assert_eq!(owners.value.unwrap(), ["acme"]);
+            assert_eq!(names.value.unwrap(), first, "{count}");
+        }
+    }
+}

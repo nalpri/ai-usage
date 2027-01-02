@@ -172,6 +172,7 @@ struct Fixture {
     observer: Observer,
     stop: CancellationToken,
     clock: Clock,
+    managed_settings: Vec<PathBuf>,
 }
 
 impl Fixture {
@@ -228,6 +229,7 @@ impl Fixture {
             observer: Observer::default(),
             stop: CancellationToken::new(),
             clock: Clock::frozen(jiff::Timestamp::UNIX_EPOCH),
+            managed_settings: Vec::new(),
         }
     }
     async fn start(&self, codex: bool) -> Result<Launch, LaunchError> {
@@ -241,7 +243,7 @@ impl Fixture {
             }
         } else {
             Harness::Claude {
-                managed_settings_paths: Some(&[]),
+                managed_settings_paths: Some(&self.managed_settings),
             }
         };
         within(launch(&self.spec, harness, &self.env, events, &self.stop)).await
@@ -353,6 +355,27 @@ async fn codex_matches_the_typescript_launch_and_refuses_every_request() {
 }
 
 /// Each one is tried with a client that says something else than it should before the review starts.
+/// No option of Claude Code leaves them out, so a review does not promise that there are none.
+#[tokio::test]
+async fn a_review_says_whether_somebody_manages_the_settings_of_claude_code() {
+    let mut f = Fixture::new("success");
+    f.managed_settings = ["managed-settings.json", "managed-settings.d"]
+        .map(|name| f.home.join(name))
+        .into();
+    let guarantee = async |f: &Fixture| {
+        let launch = f.start(false).await.unwrap();
+        let told = launch.guarantee["managedSettings"].clone();
+        finish(launch).await;
+        told
+    };
+    assert_eq!(guarantee(&f).await, "absent");
+    fs::write(&f.managed_settings[0], "{}\n").unwrap();
+    assert_eq!(guarantee(&f).await, "present");
+    fs::remove_file(&f.managed_settings[0]).unwrap();
+    fs::create_dir(&f.managed_settings[1]).unwrap();
+    assert_eq!(guarantee(&f).await, "present");
+}
+
 async fn compare_refusals(codex: bool) {
     let refusals = GOLDEN["failures"][client(codex)].as_object().unwrap();
     assert_eq!(refusals.len(), if codex { 24 } else { 3 });
