@@ -1,5 +1,6 @@
 //! The history of a Session over synthetic homes, and what becomes of a read whose page or server is gone.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -133,6 +134,58 @@ async fn the_typescript_answers_and_refusals() {
         }
         told.assert(DETAIL, exchange, name);
     }
+}
+
+/// Why no history is opened, or `None` for an answer that is only given after a read.
+fn refusal_of(answer: &Value) -> Option<&str> {
+    let reason = answer["reason"].as_str()?;
+    let is_of_a_history = answer["message"].as_str().unwrap().contains(" history ");
+    match reason {
+        "not-found" => None,
+        "history-unavailable" if is_of_a_history => None,
+        _ => Some(reason),
+    }
+}
+
+/// What the report and the identity of this machine do not allow is refused before anything is read.
+#[tokio::test]
+async fn a_row_that_is_refused_opens_no_history() {
+    let golden = golden();
+    let home = TempDir::new().unwrap();
+    let mut reasons = BTreeSet::new();
+    for exchange in golden["exchanges"].as_array().unwrap() {
+        let Some(reason) = refusal_of(&exchange["answer"]) else {
+            continue;
+        };
+        reasons.insert(reason);
+        let name = &exchange["name"];
+        let store = Store::new(&golden, "local");
+        if let Some(change) = exchange["change"].as_str() {
+            store.alter(change);
+        }
+        let (histories, mut begun) = held(|_, _, _| Ok(None));
+        let told = Told::default();
+        let services = services_of(&golden, home.path(), &store, &CancellationToken::new(), &told);
+        let router = router_of(services.with_histories(histories));
+        let answer = tokio::select! {
+            answer = ask(&router, DETAIL, &exchange["input"]) => answer,
+            read = next(&mut begun) => panic!("{name}: the history of {} is read", read.source_session_id),
+        };
+        assert_eq!(answer, (200, exchange["answer"].clone()), "{name}");
+        // Nobody can begin a read any more once this ends.
+        drop(router);
+        let read = timeout(PATIENCE, begun.recv()).await.unwrap();
+        assert!(read.is_none(), "{name}: a history is read after the answer");
+    }
+    let every_reason = [
+        "history-unavailable",
+        "not-local",
+        "report-provenance-unavailable",
+        "report-row-not-found",
+        "revision-expired",
+        "unsupported",
+    ];
+    assert!(reasons.into_iter().eq(every_reason));
 }
 
 /// The histories of the golden home. Each read of them waits until the test lets it go on.
