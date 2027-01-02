@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type ServerOptions } from 'vite';
 import { shellManagementDestinations } from './src/lib/features/shell/navigation.ts';
 import { staticShellAdapter } from './static-app/shell-adapter.ts';
 import { resolveSvelteKitVersionName } from './sveltekit-output-paths.ts';
@@ -13,6 +13,9 @@ import { webClientModuleManifest } from './vite-client-module-manifest.ts';
  *
  * `--mode demo` builds the demo, whose report is made up in the browser. It is a build of its own, so that the files of the
  * application have nothing that makes one up, and no address or setting turns one into the other.
+ *
+ * `bun run dev` serves the same pages from their sources. Their questions go to the web server that it runs beside them, at
+ * the address in `AI_USAGE_DEVELOPMENT_API`.
  */
 
 const inThisDirectory = (file: string): string => path.join(import.meta.dirname, file);
@@ -115,9 +118,25 @@ const replacedModules = (replacements: ReadonlyMap<string, string>): Plugin => (
   },
 });
 
-export default defineConfig(({ mode }) => {
+/**
+ * The server of `bun run dev`. The web server judges the questions of the pages by the host and the origin that the browser
+ * named, so the proxy leaves both as they are. What a build writes meanwhile is no change of a page.
+ */
+export const developmentServer = (target: string | undefined): ServerOptions => {
+  if (target === undefined) {
+    throw new Error('The pages have no web server to ask. Start both with: bun run dev');
+  }
+  return {
+    proxy: { '/api/': { changeOrigin: false, target } },
+    watch: { ignored: ['**/.output-build/**', '**/.svelte-kit/**', '**/dist/**', '**/styled-system/**'] },
+  };
+};
+
+export default defineConfig(({ command, mode }) => {
   const isDemo = mode === 'demo';
-  const name = isDemo ? 'static-demo' : 'static';
+  const isServed = command === 'serve';
+  const buildName = isDemo ? 'static-demo' : 'static';
+  const name = isServed ? 'static-dev' : buildName;
   const intermediateDirectory = `.svelte-kit/${name}`;
   const demo = isDemo ? { managementPaths: shellManagementDestinations.map(({ href }) => href) } : null;
   return {
@@ -138,5 +157,6 @@ export default defineConfig(({ mode }) => {
       }),
       webClientModuleManifest({ manifestFile: `${intermediateDirectory}/private/client-modules.json` }),
     ],
+    ...(isServed ? { server: developmentServer(process.env.AI_USAGE_DEVELOPMENT_API) } : {}),
   };
 });

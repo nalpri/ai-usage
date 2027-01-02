@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import settingsModule from '../ai-usage.config';
+import settings from '../ai-usage.config.json';
 import schema from '../crates/ai-usage-config/ai-usage.config.schema.json';
 import { exportConfig, publish } from './export-config';
 import { createProductionEnvironment } from './start-production';
@@ -33,6 +35,14 @@ const refusal = async (directory: string, longestMs?: number): Promise<string> =
     () => 'exported',
     (error: Error) => error.message,
   );
+
+test('the two files of this checkout say the same', () => {
+  const { $schema, ...said } = settings;
+  expect<unknown>(said).toEqual(settingsModule);
+  expect(path.resolve(import.meta.dir, '..', $schema)).toBe(
+    path.resolve(import.meta.dir, '../crates/ai-usage-config/ai-usage.config.schema.json'),
+  );
+});
 
 describe('export of ai-usage.config.ts', () => {
   test('writes every setting the schema describes, and leaves the module alone', async () => {

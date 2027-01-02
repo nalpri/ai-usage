@@ -1,17 +1,20 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { get, type IncomingMessage } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createUsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
-import {
-  assertUsageEngineRendezvousTarget,
-  loadUsageEngineRendezvous,
-  usageEngineTargetIdFor,
-} from '@ai-usage/usage-engine-control/node';
-import { usageStorePath } from '@ai-usage/usage-store/reader';
+import { text } from 'node:stream/consumers';
+import { applicationDirectory } from './build-candidate';
+
+/**
+ * `bun run start`: the engine and the web server of the last `bun run build`, as one. The engine comes first, and the web
+ * server once the engine is ready. Either one that ends takes the other with it.
+ */
 
 const DEFAULT_READINESS_DEADLINE_MS = 30_000;
-const DEFAULT_SHUTDOWN_GRACE_MS = 5000;
-const DEFAULT_FORCE_SHUTDOWN_MS = 3000;
+export const DEFAULT_SHUTDOWN_GRACE_MS = 5000;
+export const DEFAULT_FORCE_SHUTDOWN_MS = 3000;
 const READINESS_POLL_MS = 50;
 const CONTROL_REQUEST_TIMEOUT_MS = 1000;
 const PROCESS_POLL_MS = 25;
@@ -63,7 +66,6 @@ interface ProductionRuntimePaths {
   readonly databasePath: string;
   readonly homeDirectory: string;
   readonly logDirectory: string;
-  readonly rendezvousPath: string;
   readonly stateDirectory: string;
   readonly temporaryRoot: string;
 }
@@ -82,9 +84,8 @@ const absolutePath = (value: string, label: string): string => {
   return path.resolve(value);
 };
 
-// Inherited variables pass through unchanged. The web adapter reads its configuration only under
-// its own prefix, which `apps/web/start.mjs` owns (it purges inherited prefixed variables and sets
-// host, port, body limit, idle and shutdown timeouts), so nothing here filters or sets it.
+// Inherited variables pass through unchanged. The web server takes its address and its limits from no variable but `PORT`,
+// so nothing here filters or sets them.
 const definedEnvironment = (environment: NodeJS.ProcessEnv): Record<string, string> =>
   Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] => entry[1] !== undefined));
 
@@ -104,13 +105,12 @@ const resolveProductionRuntimePaths = (
   return {
     configCwd: absolutePath(environment.AI_USAGE_ROOT_DIR ?? rootDirectory, 'Production config root'),
     databasePath: absolutePath(
-      environment.AI_USAGE_DATABASE_PATH ?? usageStorePath(homeDirectory),
+      environment.AI_USAGE_DATABASE_PATH ?? path.join(homeDirectory, '.config', 'ai-usage', 'usage-store.sqlite'),
       'Production database path',
     ),
     homeDirectory,
     // Not judged here: the engine and web readers own the one refusal of a value that is not absolute.
     logDirectory: environment.AI_USAGE_LOG_DIR ?? path.join(rootDirectory, 'logs'),
-    rendezvousPath: path.join(stateDirectory, 'rendezvous.json'),
     stateDirectory,
     temporaryRoot: absolutePath(
       environment.AI_USAGE_TEMP_ROOT ?? environment.TMPDIR ?? os.tmpdir(),
@@ -143,70 +143,98 @@ export const createProductionEnvironment = (
   };
 };
 
-const parseEnginePort = (value: string | undefined): number | undefined => {
+/** The port of the environment as the option that the engine takes. */
+export const enginePortOptions = (environment: Readonly<Record<string, string>>): readonly string[] => {
+  const value = environment.AI_USAGE_ENGINE_PORT;
   if (value === undefined) {
-    return;
+    return [];
   }
   if (!canonicalPortPattern.test(value)) {
     throw new Error('AI_USAGE_ENGINE_PORT must be a canonical decimal port.');
   }
-  const port = Number(value);
-  if (!(Number.isSafeInteger(port) && port >= 0 && port <= 65_535)) {
+  if (Number(value) > 65_535) {
     throw new Error('AI_USAGE_ENGINE_PORT must be between 0 and 65535.');
   }
-  return port;
+  return ['--port', value];
 };
+
+/** The command of one program that ends with this process, however this one ends. */
+export const ownedCommand = (program: string, ...options: readonly string[]): readonly string[] => [
+  process.execPath,
+  '--no-orphans',
+  '--no-env-file',
+  path.join(import.meta.dirname, 'start-production-child.ts'),
+  program,
+  ...options,
+];
 
 export const createProductionSupervisorCommands = (
   rootDirectoryValue: string,
   environment: Readonly<Record<string, string>>,
 ): ProductionSupervisorOptions['commands'] => {
-  const rootDirectory = absolutePath(rootDirectoryValue, 'Production root directory');
-  const enginePort = parseEnginePort(environment.AI_USAGE_ENGINE_PORT);
-  // `--no-orphans`: each child runs in its own process group, so a supervisor
-  // killed without its graceful stop reaches neither; each exits with it
-  // instead of keeping the writer lock or the port.
+  const programs = path.join(
+    applicationDirectory(absolutePath(rootDirectoryValue, 'Production root directory')),
+    'bin',
+  );
   return {
-    engine: [
-      process.execPath,
-      '--no-orphans',
-      '--no-env-file',
-      path.join(rootDirectory, 'apps', 'usage-engine', 'src', 'main.ts'),
-      'serve',
-      ...(enginePort === undefined ? [] : ['--port', String(enginePort)]),
-    ],
-    web: [process.execPath, '--no-orphans', '--no-env-file', path.join(rootDirectory, 'apps', 'web', 'start.mjs')],
+    engine: ownedCommand(path.join(programs, 'ai-usage-engine'), 'serve', ...enginePortOptions(environment)),
+    web: ownedCommand(path.join(programs, 'ai-usage-web')),
   };
 };
 
-const waitForEngineReady = async ({
+/** What to do about an installation whose settings the programs cannot read. They say no more than that they cannot. */
+export const unreadSettings = (
+  rootDirectory: string,
+  environment: Readonly<Record<string, string | undefined>>,
+): string | undefined => {
+  const installation = environment.AI_USAGE_ROOT_DIR ?? rootDirectory;
+  const settings = path.join(installation, 'ai-usage.config.ts');
+  if (!existsSync(settings) || existsSync(path.join(installation, 'ai-usage.config.json'))) {
+    return;
+  }
+  const named = installation === rootDirectory ? '' : `AI_USAGE_ROOT_DIR='${installation.replaceAll("'", "'\\''")}' `;
+  return `${settings} is not read. Write it as ai-usage.config.json with: ${named}bun --no-env-file tools/export-config.ts`;
+};
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null;
+
+/** What the engine tells at the address that its rendezvous file names. Not with `fetch`, which would ask a proxy. */
+const engineStatus = async (stateDirectory: string, signal: AbortSignal): Promise<unknown> => {
+  const rendezvous: unknown = JSON.parse(await readFile(path.join(stateDirectory, 'rendezvous.json'), 'utf8'));
+  if (!isRecord(rendezvous)) {
+    throw new Error('The rendezvous file names no engine.');
+  }
+  const { port, protocolVersion, token } = rendezvous;
+  const answer = Promise.withResolvers<IncomingMessage>();
+  get(
+    {
+      headers: { authorization: `Bearer ${token}`, 'x-ai-usage-protocol-version': String(protocolVersion) },
+      host: '127.0.0.1',
+      path: '/v1/status',
+      port: Number(port),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(CONTROL_REQUEST_TIMEOUT_MS)]),
+    },
+    answer.resolve,
+  ).on('error', answer.reject);
+  return JSON.parse(await text(await answer.promise));
+};
+
+export const waitForEngineReady: ProductionSupervisorDependencies['waitForEngineReady'] = async ({
   environment,
   signal,
-}: {
-  readonly environment: Readonly<Record<string, string>>;
-  readonly signal: AbortSignal;
-}): Promise<void> => {
-  const stateDirectory = environment.AI_USAGE_ENGINE_STATE_DIR;
-  const databasePath = environment.AI_USAGE_DATABASE_PATH;
-  const configCwd = environment.AI_USAGE_ROOT_DIR;
-  const expectedInstanceId = environment.AI_USAGE_ENGINE_INSTANCE_ID;
-  if (!(stateDirectory && databasePath && configCwd && expectedInstanceId)) {
-    throw new Error('Production engine readiness requires explicit target paths.');
+}) => {
+  const { AI_USAGE_ENGINE_INSTANCE_ID: instanceId, AI_USAGE_ENGINE_STATE_DIR: stateDirectory } = environment;
+  if (!(instanceId && stateDirectory)) {
+    throw new Error('Production engine readiness requires an explicit engine.');
   }
-  const rendezvousPath = path.join(stateDirectory, 'rendezvous.json');
-  const targetId = usageEngineTargetIdFor({ configCwd, databasePath });
   const deadline = Date.now() + DEFAULT_READINESS_DEADLINE_MS;
   while (Date.now() < deadline) {
     signal.throwIfAborted();
     try {
-      const rendezvous = await loadUsageEngineRendezvous(rendezvousPath);
-      assertUsageEngineRendezvousTarget(rendezvous, targetId);
-      const client = createUsageEngineControlClient({
-        requestTimeoutMs: CONTROL_REQUEST_TIMEOUT_MS,
-        resolveRendezvous: () => Promise.resolve(rendezvous),
-      });
-      const status = await client.getStatus({ signal });
-      if (status.instanceId === expectedInstanceId && status.readiness === 'ready') {
+      const status = await engineStatus(stateDirectory, signal);
+      // Another engine of the same place is not the one that was started here.
+      if (isRecord(status) && status.instanceId === instanceId && status.readiness === 'ready') {
         return;
       }
     } catch {
@@ -305,7 +333,7 @@ const signalAliveChildren = (children: readonly ProductionSupervisorChild[], sig
   }
 };
 
-const reapChildren = async (
+export const reapChildren = async (
   children: readonly ProductionSupervisorChild[],
   signal: NodeJS.Signals,
   options: Pick<ProductionSupervisorOptions, 'forceShutdownMs' | 'shutdownGraceMs' | 'termination'>,
@@ -330,7 +358,7 @@ const reapChildren = async (
   }
 };
 
-const signalExitCode = (signal: NodeJS.Signals): number => (signal === 'SIGINT' ? 130 : 143);
+export const signalExitCode = (signal: NodeJS.Signals): number => (signal === 'SIGINT' ? 130 : 143);
 
 const engineExitEvent = (
   child: ProductionSupervisorChild,
@@ -454,7 +482,7 @@ interface ProductionSignalController extends ProductionSupervisorTermination {
   readonly dispose: () => void;
 }
 
-const createProductionSignalController = (): ProductionSignalController => {
+export const createProductionSignalController = (): ProductionSignalController => {
   let firstSignal: NodeJS.Signals | undefined;
   let resolveFirst: ((signal: NodeJS.Signals) => void) | undefined;
   let resolveForced: ((signal: NodeJS.Signals) => void) | undefined;
@@ -486,15 +514,16 @@ const createProductionSignalController = (): ProductionSignalController => {
   };
 };
 
-export const runProductionMain = async (
-  rootDirectory = path.resolve(import.meta.dirname, '..'),
-  inheritedEnvironment: NodeJS.ProcessEnv = process.env,
+/** Starts both programs, and waits for the end of them or for a signal to this process. */
+export const runProduction = async (
+  rootDirectory: string,
+  environment: Readonly<Record<string, string>>,
+  commands: ProductionSupervisorOptions['commands'],
 ): Promise<number> => {
-  const environment = createProductionEnvironment(rootDirectory, inheritedEnvironment);
   const signalController = createProductionSignalController();
   try {
     return await superviseProduction({
-      commands: createProductionSupervisorCommands(rootDirectory, environment),
+      commands,
       environment,
       forceShutdownMs: DEFAULT_FORCE_SHUTDOWN_MS,
       rootDirectory,
@@ -504,6 +533,25 @@ export const runProductionMain = async (
   } finally {
     signalController.dispose();
   }
+};
+
+export const runProductionMain = async (
+  rootDirectory = path.resolve(import.meta.dirname, '..'),
+  inheritedEnvironment: NodeJS.ProcessEnv = process.env,
+): Promise<number> => {
+  const environment = createProductionEnvironment(rootDirectory, inheritedEnvironment);
+  const missing = existsSync(applicationDirectory(rootDirectory))
+    ? unreadSettings(rootDirectory, environment)
+    : 'There is nothing to start yet. Build the application with: bun run build';
+  if (missing !== undefined) {
+    process.stderr.write(`${missing}\n`);
+    return 1;
+  }
+  return await runProduction(
+    rootDirectory,
+    environment,
+    createProductionSupervisorCommands(rootDirectory, environment),
+  );
 };
 
 if (import.meta.main) {

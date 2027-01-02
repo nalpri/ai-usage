@@ -1,13 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
   createProductionEnvironment,
+  createProductionSupervisorCommands,
   type ProductionSupervisorChild,
   type ProductionSupervisorDependencies,
   spawnProductionChild,
   superviseProduction,
+  waitForEngineReady,
 } from './start-production';
 
 const never = new Promise<never>(() => undefined);
@@ -370,79 +372,249 @@ describe('production supervisor', () => {
    * without its graceful stop (SIGKILL, an OOM kill) reaches neither: each
    * must exit with its parent rather than keep the writer lock or the port.
    */
-  test('the engine and web commands exit when the supervisor is killed', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'production-supervisor-orphans-'));
-    const isAlive = (processId: number): boolean => {
+  test.each([
+    ['built', 'start-production.ts', ['.output-build/app/bin/ai-usage-engine', '.output-build/app/bin/ai-usage-web']],
+    ['TypeScript', 'start-production-typescript.ts', ['apps/usage-engine/src/main.ts', 'apps/web/start.mjs']],
+  ] as const)(
+    'the %s engine and web commands exit when the supervisor is killed',
+    async (_name, commandsOf, programs) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'production-supervisor-orphans-'));
+      const isAlive = (processId: number): boolean => {
+        try {
+          process.kill(processId, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const pids = new Map<'engine' | 'web', number>();
       try {
-        process.kill(processId, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const pids = new Map<'engine' | 'web', number>();
-    try {
-      // Stand-ins at the paths the production commands run: each publishes its PID and idles.
-      const stub = (role: 'engine' | 'web') =>
-        `await Bun.write(${JSON.stringify(path.join(root, `${role}.pid`))}, String(process.pid));\nsetInterval(() => undefined, 1000);\n`;
-      await mkdir(path.join(root, 'apps', 'usage-engine', 'src'), { recursive: true });
-      await mkdir(path.join(root, 'apps', 'web'), { recursive: true });
-      await writeFile(path.join(root, 'apps', 'usage-engine', 'src', 'main.ts'), stub('engine'));
-      await writeFile(path.join(root, 'apps', 'web', 'start.mjs'), stub('web'));
-      const supervisorPath = path.join(root, 'supervisor.ts');
-      await writeFile(
-        supervisorPath,
-        `import { createProductionSupervisorCommands, spawnProductionChild } from ${JSON.stringify(path.join(import.meta.dir, 'start-production.ts'))};
+        // Stand-ins at the paths the production commands run: each publishes its PID and idles.
+        const stub = (role: 'engine' | 'web') =>
+          `await Bun.write(${JSON.stringify(path.join(root, `${role}.pid`))}, String(process.pid));\nsetInterval(() => undefined, 1000);\n`;
+        for (const [index, role] of (['engine', 'web'] as const).entries()) {
+          const program = path.join(root, programs[index] ?? '');
+          await mkdir(path.dirname(program), { recursive: true });
+          await writeFile(program, `#!${process.execPath}\n${stub(role)}`, { mode: 0o755 });
+        }
+        const supervisorPath = path.join(root, 'supervisor.ts');
+        await writeFile(
+          supervisorPath,
+          `import { spawnProductionChild } from ${JSON.stringify(path.join(import.meta.dir, 'start-production.ts'))};
+import { createProductionSupervisorCommands } from ${JSON.stringify(path.join(import.meta.dir, commandsOf))};
 const commands = createProductionSupervisorCommands(${JSON.stringify(root)}, {});
 const options = { cwd: ${JSON.stringify(root)}, env: { PATH: process.env.PATH ?? '' } };
 spawnProductionChild('engine', commands.engine, options);
 spawnProductionChild('web', commands.web, options);
 setInterval(() => undefined, 1000);
 `,
-      );
-      const supervisor = Bun.spawn([process.execPath, '--no-env-file', supervisorPath], {
-        stderr: 'inherit',
-        stdin: 'ignore',
-        stdout: 'ignore',
-      });
-      const publishDeadline = Date.now() + 10_000;
-      while (pids.size < 2 && Date.now() < publishDeadline) {
-        for (const role of ['engine', 'web'] as const) {
-          const pidFile = Bun.file(path.join(root, `${role}.pid`));
-          if (!pids.has(role) && (await pidFile.exists())) {
-            const text = await pidFile.text();
-            if (text !== '') {
-              pids.set(role, Number(text));
+        );
+        const supervisor = Bun.spawn([process.execPath, '--no-env-file', supervisorPath], {
+          stderr: 'inherit',
+          stdin: 'ignore',
+          stdout: 'ignore',
+        });
+        const publishDeadline = Date.now() + 10_000;
+        while (pids.size < 2 && Date.now() < publishDeadline) {
+          for (const role of ['engine', 'web'] as const) {
+            const pidFile = Bun.file(path.join(root, `${role}.pid`));
+            if (!pids.has(role) && (await pidFile.exists())) {
+              const text = await pidFile.text();
+              if (text !== '') {
+                pids.set(role, Number(text));
+              }
             }
           }
+          await Bun.sleep(10);
         }
-        await Bun.sleep(10);
-      }
-      expect([...pids.keys()].sort()).toEqual(['engine', 'web']);
-      // Alive under a live supervisor: the parent-death watch does not fire early.
-      await Bun.sleep(200);
-      expect([...pids.values()].map(isAlive)).toEqual([true, true]);
+        expect([...pids.keys()].sort()).toEqual(['engine', 'web']);
+        // Alive under a live supervisor: the parent-death watch does not fire early.
+        await Bun.sleep(200);
+        expect([...pids.values()].map(isAlive)).toEqual([true, true]);
 
-      supervisor.kill('SIGKILL');
-      await supervisor.exited;
-      const exitDeadline = Date.now() + 5000;
-      while ([...pids.values()].some(isAlive) && Date.now() < exitDeadline) {
-        await Bun.sleep(10);
-      }
-      expect([...pids.values()].map(isAlive)).toEqual([false, false]);
-    } finally {
-      for (const pid of pids.values()) {
-        if (isAlive(pid)) {
-          process.kill(pid, 'SIGKILL');
+        supervisor.kill('SIGKILL');
+        await supervisor.exited;
+        const exitDeadline = Date.now() + 5000;
+        while ([...pids.values()].some(isAlive) && Date.now() < exitDeadline) {
+          await Bun.sleep(10);
         }
+        expect([...pids.values()].map(isAlive)).toEqual([false, false]);
+      } finally {
+        for (const pid of pids.values()) {
+          if (isAlive(pid)) {
+            process.kill(pid, 'SIGKILL');
+          }
+        }
+        await rm(root, { force: true, recursive: true });
       }
+    },
+    20_000,
+  );
+});
+
+/** A process that gives the built programs, as scripts, to the supervisor of this checkout. */
+const startIn = async (
+  scripts: Readonly<Record<string, string>>,
+  environment: Readonly<Record<string, string>> = {},
+): Promise<{
+  readonly exitCode: Promise<number>;
+  readonly root: string;
+  readonly stderr: Promise<string>;
+  readonly stop: (signal: NodeJS.Signals) => void;
+}> => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'production-start-'));
+  for (const [file, text] of Object.entries(scripts)) {
+    await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+    await writeFile(path.join(root, file), text, { mode: 0o755 });
+  }
+  const main = `import { runProductionMain } from ${JSON.stringify(path.join(import.meta.dir, 'start-production.ts'))};
+process.exitCode = await runProductionMain(${JSON.stringify(root)});`;
+  const child = Bun.spawn([process.execPath, '--no-env-file', '--eval', main], {
+    cwd: root,
+    env: { HOME: root, PATH: process.env.PATH ?? '', TMPDIR: root, ...environment },
+    stderr: 'pipe',
+    stdin: 'ignore',
+    stdout: 'ignore',
+  });
+  return {
+    exitCode: child.exited,
+    root,
+    stderr: new Response(child.stderr).text(),
+    stop: (signal) => child.kill(signal),
+  };
+};
+
+const ENGINE = '.output-build/app/bin/ai-usage-engine';
+const WEB = '.output-build/app/bin/ai-usage-web';
+
+/** An engine that publishes where it listens, and is not ready for its first two answers. */
+const ENGINE_SCRIPT = `#!${process.execPath}
+import { mkdirSync, writeFileSync } from 'node:fs';
+const { AI_USAGE_ENGINE_INSTANCE_ID: instanceId, AI_USAGE_ENGINE_STATE_DIR: directory } = process.env;
+let asked = 0;
+const server = Bun.serve({
+  hostname: '127.0.0.1',
+  port: 0,
+  fetch: ({ headers, url }) => {
+    const isKnown = headers.get('authorization') === 'Bearer secret' && headers.get('x-ai-usage-protocol-version') === '5';
+    if (!isKnown || new URL(url).pathname !== '/v1/status') {
+      return new Response(null, { status: 401 });
+    }
+    asked += 1;
+    if (asked < 3) {
+      return Response.json({ instanceId, readiness: 'starting' });
+    }
+    writeFileSync(process.env.HOME + '/engine.ready', '');
+    return Response.json({ instanceId, readiness: 'ready' });
+  },
+});
+mkdirSync(directory, { recursive: true });
+writeFileSync(directory + '/rendezvous.json', JSON.stringify({ instanceId, port: server.port, protocolVersion: 5, targetId: 'x', token: 'secret' }));
+process.on('SIGTERM', () => {
+  writeFileSync(process.env.HOME + '/engine.stopped', process.argv.slice(2).join(' '));
+  process.exit(0);
+});
+`;
+const WEB_SCRIPT = `#!${process.execPath}
+import { existsSync } from 'node:fs';
+const { AI_USAGE_ROOT_DIR, HOME } = process.env;
+await Bun.write(HOME + '/web.started', AI_USAGE_ROOT_DIR + (existsSync(HOME + '/engine.ready') ? ' ready' : ' too early'));
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => undefined, 1000);
+`;
+
+const appears = async (file: string): Promise<boolean> => {
+  const deadline = Date.now() + 10_000;
+  while (!(await Bun.file(file).exists()) && Date.now() < deadline) {
+    await Bun.sleep(10);
+  }
+  return await Bun.file(file).exists();
+};
+
+describe('the built application', () => {
+  test('starts as an engine on its port and a web server once that one is ready, and ends as a whole', async () => {
+    const { exitCode, root, stderr, stop } = await startIn(
+      { [ENGINE]: ENGINE_SCRIPT, [WEB]: WEB_SCRIPT },
+      // A proxy of the environment never hears of the engine.
+      { AI_USAGE_ENGINE_PORT: '4123', HTTP_PROXY: 'http://127.0.0.1:9', http_proxy: 'http://127.0.0.1:9' },
+    );
+    try {
+      expect(await appears(path.join(root, 'web.started'))).toBe(true);
+      expect(await readFile(path.join(root, 'web.started'), 'utf8')).toBe(`${root} ready`);
+      stop('SIGTERM');
+      expect(await exitCode).toBe(143);
+      expect(await readFile(path.join(root, 'engine.stopped'), 'utf8')).toBe('serve --port 4123');
+      expect(await stderr).toBe('');
+    } finally {
+      stop('SIGKILL');
       await rm(root, { force: true, recursive: true });
     }
   }, 20_000);
+
+  test('does not take the engine of somebody else for the one that it started', async () => {
+    const stateDirectory = await mkdtemp(path.join(os.tmpdir(), 'production-other-engine-'));
+    using other = Bun.serve({
+      fetch: () => Response.json({ instanceId: 'another', readiness: 'ready' }),
+      hostname: '127.0.0.1',
+      port: 0,
+    });
+    await writeFile(
+      path.join(stateDirectory, 'rendezvous.json'),
+      JSON.stringify({ instanceId: 'another', port: other.port, protocolVersion: 5, targetId: 'x', token: 'x' }),
+    );
+    const waiting = waitForEngineReady({
+      environment: { AI_USAGE_ENGINE_INSTANCE_ID: 'mine', AI_USAGE_ENGINE_STATE_DIR: stateDirectory },
+      signal: AbortSignal.timeout(300),
+    });
+    await expect(waiting).rejects.toThrow('timed out');
+    await rm(stateDirectory, { force: true, recursive: true });
+  });
+
+  test('keeps the exit code of the engine that ends first', async () => {
+    const { exitCode, root, stderr } = await startIn({ [ENGINE]: '#!/bin/sh\nexit 7\n', [WEB]: WEB_SCRIPT });
+    expect(await exitCode).toBe(7);
+    expect(await stderr).toBe('Production engine exited first with code 7.\n');
+    await rm(root, { force: true, recursive: true });
+  });
+
+  test('says what to do when there is no build', async () => {
+    const { exitCode, root, stderr } = await startIn({});
+    expect(await exitCode).toBe(1);
+    expect(await stderr).toBe('There is nothing to start yet. Build the application with: bun run build\n');
+    await rm(root, { force: true, recursive: true });
+  });
+
+  test('says what to do about settings that the programs do not read, here or in another installation', async () => {
+    const programs = { [ENGINE]: ENGINE_SCRIPT, [WEB]: WEB_SCRIPT };
+    const exporting = 'bun --no-env-file tools/export-config.ts';
+    const here = await startIn({ ...programs, 'ai-usage.config.ts': 'export default {};' });
+    expect(await here.exitCode).toBe(1);
+    expect(await here.stderr).toBe(
+      `${here.root}/ai-usage.config.ts is not read. Write it as ai-usage.config.json with: ${exporting}\n`,
+    );
+    const elsewhere = await startIn(programs, { AI_USAGE_ROOT_DIR: here.root });
+    expect(await elsewhere.exitCode).toBe(1);
+    expect(await elsewhere.stderr).toEndWith(` with: AI_USAGE_ROOT_DIR='${here.root}' ${exporting}\n`);
+
+    await writeFile(path.join(here.root, 'ai-usage.config.json'), '{}');
+    const written = await startIn(programs, { AI_USAGE_ROOT_DIR: here.root });
+    expect(await appears(path.join(written.root, 'web.started'))).toBe(true);
+    written.stop('SIGTERM');
+    expect(await written.exitCode).toBe(143);
+    for (const { root } of [here, elsewhere, written]) {
+      await rm(root, { force: true, recursive: true });
+    }
+  }, 20_000);
+
+  test.each(['x', '65536', '01', '-1'])('refuses the engine port %s', (port) => {
+    expect(() => createProductionSupervisorCommands('/srv/ai-usage', { AI_USAGE_ENGINE_PORT: port })).toThrow(
+      'AI_USAGE_ENGINE_PORT must be',
+    );
+  });
 });
 
 describe('production environment', () => {
-  test('binds both children to one explicit target and leaves the web listener to start.mjs', () => {
+  test('binds both children to one explicit target and leaves the address of the web server to it', () => {
     const rootDirectory = '/srv/ai-usage';
     const homeDirectory = '/var/lib/ai-usage-fixture';
     const hostileAdapterNames = {
@@ -477,9 +649,8 @@ describe('production environment', () => {
     expect(environment.AI_USAGE_ENGINE_INSTANCE_ID).toMatch(uuidV4Pattern);
     expect(environment.AI_USAGE_TEMP_ROOT).toBe('/var/tmp/ai-usage-fixture');
     expect(environment.AI_USAGE_LOG_DIR).toBe(path.join(rootDirectory, 'logs'));
-    // The web adapter reads only its prefixed variables, which `apps/web/start.mjs` sets (bound to
-    // 127.0.0.1) after purging inherited ones, so the inherited unprefixed names pass through inert
-    // and the supervisor sets none of the adapter's configuration itself.
+    // The web server takes its address and its limits from none of these, so they pass through inert, and the supervisor
+    // sets none of its configuration itself.
     expect(environment).toMatchObject(hostileAdapterNames);
     expect(Object.keys(environment).filter((key) => key.startsWith('AI_USAGE_WEB_ADAPTER_'))).toEqual([]);
     expect(environment.BODY_SIZE_LIMIT).toBeUndefined();
@@ -598,6 +769,58 @@ setInterval(() => undefined, 1000);
   }, 20_000);
 });
 
+describe('root scripts of one program', () => {
+  /** A checkout with the scripts of this one. Each program that is there says how it was started. */
+  const checkoutWith = async (programs: readonly string[]): Promise<string> => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'production program-')));
+    const repository = path.resolve(import.meta.dir, '..');
+    const { scripts } = JSON.parse(await readFile(path.join(repository, 'package.json'), 'utf8'));
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'fixture', private: true, scripts }));
+    await mkdir(path.join(root, 'tools'));
+    const starter = 'tools/start-production-program.sh';
+    await copyFile(path.join(repository, starter), path.join(root, starter));
+    await mkdir(path.join(root, '.output-build/app/bin'), { recursive: true });
+    for (const program of programs) {
+      const says = `#!/bin/sh\nprintf '%s\\n' '${program}' "$@"\nexit 3\n`;
+      await writeFile(path.join(root, '.output-build/app/bin', program), says, { mode: 0o755 });
+    }
+    return root;
+  };
+  const run = async (root: string, ...command: readonly string[]) => {
+    const child = Bun.spawn([process.execPath, 'run', ...command], { cwd: root, stderr: 'pipe', stdin: 'ignore' });
+    const [exitCode, stderr, stdout] = await Promise.all([
+      child.exited,
+      new Response(child.stderr).text(),
+      new Response(child.stdout).text(),
+    ]);
+    return { exitCode, stderr, stdout };
+  };
+
+  test.each([
+    ['cli', ['ai-usage']],
+    ['mcp', ['ai-usage-mcp']],
+    ['mcp:register:codex', ['ai-usage-mcp', 'register', 'codex']],
+    ['mcp:register:opencode', ['ai-usage-mcp', 'register', 'opencode']],
+    ['start:web-only', ['ai-usage-web']],
+  ])('%s is the built program, whose answer alone is on standard output', async (script, expected) => {
+    const root = await checkoutWith(['ai-usage', 'ai-usage-mcp', 'ai-usage-web']);
+    const { exitCode, stdout } = await run(root, script, '--since', '2 days');
+    expect(stdout).toBe(`${[...expected, '--since', '2 days'].join('\n')}\n`);
+    expect(exitCode).toBe(3);
+    await rm(root, { force: true, recursive: true });
+  });
+
+  test('a program that was not built yet is asked for on standard error', async () => {
+    const root = await checkoutWith([]);
+    const { exitCode, stderr, stdout } = await run(root, 'cli');
+    expect({ exitCode, stdout }).toEqual({ exitCode: 1, stdout: '' });
+    expect(stderr).toContain(
+      `There is no ${root}/.output-build/app/bin/ai-usage yet. Build the application with: bun run build`,
+    );
+    await rm(root, { force: true, recursive: true });
+  });
+});
+
 describe('root development composition', () => {
   test('passes one explicit runtime target through both strict Turbo tasks', async () => {
     const rootDirectory = path.resolve(import.meta.dir, '..');
@@ -608,7 +831,7 @@ describe('root development composition', () => {
       scripts?: Record<string, string>;
     };
 
-    expect(rootPackage.scripts?.dev).toContain('AI_USAGE_ROOT_DIR=$PWD');
+    expect(rootPackage.scripts?.['dev:typescript']).toContain('AI_USAGE_ROOT_DIR=$PWD');
     for (const taskName of ['@ai-usage/usage-engine#dev', '@ai-usage/web#dev']) {
       const passThroughEnvironment = new Set(turboConfig.tasks?.[taskName]?.passThroughEnv ?? []);
       for (const environmentKey of developmentRuntimeEnvironmentKeys) {
