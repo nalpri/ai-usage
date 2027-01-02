@@ -1,5 +1,5 @@
 //! The tasks of a demo. They are made up, the pages of one server share them, and they end with it: nothing is read from
-//! this machine and nothing is written. The counterpart of `work-threads-e2e-fixture.server.ts` of `apps/web/src/server`.
+//! this machine and nothing is written. The counterpart of `work-threads-e2e-fixture.server.ts` of `apps/web/e2e/fixtures`.
 //!
 //! What a store would hold and what it would select of that is here. What is said of it comes from the code that reads the
 //! tasks of the operator.
