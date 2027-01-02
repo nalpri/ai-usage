@@ -1,5 +1,5 @@
-//! How the engine is told to stop. The first signal stops it in order. The second one ends it at once, for an operator
-//! who will not wait: the next start then recovers what was left.
+//! How the engine is told to stop. The first signal stops it in order. The second one is for an operator who will not
+//! wait: the clients are killed, the engine ends, and the next start recovers what was left.
 //!
 //! The end of the program that started it stops it too, and so does the end of its terminal, but neither is somebody who
 //! insists. A Ctrl-C in a terminal reaches both programs, and one of them ends first. A terminal that is closed is often

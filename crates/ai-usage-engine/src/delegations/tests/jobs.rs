@@ -346,7 +346,8 @@ async fn a_job_whose_end_could_not_be_written_keeps_its_place_and_is_lost_with_t
     assert_eq!(
         fixture.said(),
         [format!(
-            "usage-engine delegation=write-failed job={id} reason=storage-failure"
+            "usage-engine delegation=write-failed job={id} reason=storage-failure operation=transitionDelegationJob \
+             sqlite=SQLITE_CONSTRAINT"
         )]
     );
     fixture.change_rows("DROP TRIGGER refuse");
@@ -385,7 +386,8 @@ async fn the_end_of_a_job_is_kept_though_the_check_of_its_answer_cannot_be() {
     assert_eq!(
         fixture.said()[1..],
         [format!(
-            "usage-engine delegation=write-failed job={id} reason=storage-failure"
+            "usage-engine delegation=write-failed job={id} reason=storage-failure operation=recordDelegationEvaluation \
+             sqlite=SQLITE_CONSTRAINT"
         )]
     );
 }

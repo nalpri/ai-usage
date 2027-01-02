@@ -9,7 +9,9 @@ use serde_json::{Map, Value, json};
 
 use super::document::{Document, Syntax};
 use super::file::{Directory, Seen, look, require_writable};
-use super::{Failure, OF_A_DIRECTORY, OF_A_WRITE, Reason, Registered, SERVER, alone};
+use super::{
+    Answer, Failure, OF_A_DIRECTORY, OF_A_WRITE, Reason, Registered, SERVER, alone, starts_the_earlier_server,
+};
 use crate::message::object;
 
 const FILES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
@@ -20,7 +22,7 @@ pub(super) enum Target {
     File(PathBuf),
 }
 
-pub(super) fn register(target: &Target, state: &Path, program: &str) -> Result<Registered, Failure> {
+pub(super) fn register(target: &Target, state: &Path, program: &str) -> Result<Answer, Failure> {
     let directory = match target {
         Target::Directory(directory) => directory,
         Target::File(file) if FILES.iter().any(|name| file.ends_with(name)) => file.parent().unwrap_or(file),
@@ -30,7 +32,7 @@ pub(super) fn register(target: &Target, state: &Path, program: &str) -> Result<R
     alone(state, &directory, || register_in(&directory, target, program))
 }
 
-fn register_in(directory: &Directory, target: &Target, program: &str) -> Result<Registered, Failure> {
+fn register_in(directory: &Directory, target: &Target, program: &str) -> Result<Answer, Failure> {
     let [first, second] = FILES.map(|name| directory.path.join(name));
     let is_there = |file: &Path| {
         let seen = look(file).map_err(|error| Failure::of_system(&error, OF_A_DIRECTORY));
@@ -41,16 +43,30 @@ fn register_in(directory: &Directory, target: &Target, program: &str) -> Result<
         Target::File(file) => *file == second,
     };
     let (written, beside) = if is_second { (second, first) } else { (first, second) };
+    let [written_name, beside_name] = if is_second { [FILES[1], FILES[0]] } else { FILES };
     let mut written = Document::read(written, Syntax::Jsonc)?;
     let first_entry = entry_in(&written, program)?;
     let beside = Document::read(beside, Syntax::Jsonc)?;
 
-    let entries = [first_entry, entry_in(&beside, program)?];
-    if entries.contains(&Entry::Another) {
-        return Ok(Registered::NameTaken);
+    let entries = [(written_name, first_entry), (beside_name, entry_in(&beside, program)?)];
+    let setting = format!("\"command\": {} in it and have it enabled", json!([program]));
+    let of_open_code = |name: &str| format!("{name} of OpenCode");
+    for (name, entry) in entries {
+        if let Entry::Another { below } = entry {
+            return Ok(Answer::name_taken(
+                &of_open_code(name),
+                &format!("{below}.{SERVER}"),
+                &setting,
+            ));
+        }
     }
-    if entries.contains(&Entry::Ours) {
-        return Ok(Registered::Unchanged);
+    let earlier = [(written_name, &written), (beside_name, &beside)]
+        .into_iter()
+        .find(|(_, document)| has_the_earlier_server(document))
+        .map(|(name, _)| of_open_code(name));
+    let answer = |registered| Answer::of(registered, earlier.as_deref(), &setting);
+    if entries.iter().any(|(_, entry)| *entry == Entry::Ours) {
+        return Ok(answer(Registered::Unchanged));
     }
     if !written.is_plain {
         return Err(Reason::JsoncNotRewritable.into());
@@ -58,7 +74,7 @@ fn register_in(directory: &Directory, target: &Target, program: &str) -> Result<
     let mcp = written.content.entry("mcp").or_insert_with(|| json!({}));
     mcp["servers"][SERVER] = written.exact.adopted(entry(program));
     write(&written, &beside, directory)?;
-    Ok(Registered::Created)
+    Ok(answer(Registered::Created))
 }
 
 /// The entry in a configuration of its own, to be copied from there.
@@ -76,7 +92,7 @@ fn entry(program: &str) -> Value {
 enum Entry {
     Nothing,
     Ours,
-    Another,
+    Another { below: &'static str },
 }
 
 fn entry_in(document: &Document, program: &str) -> Result<Entry, Failure> {
@@ -87,8 +103,23 @@ fn entry_in(document: &Document, program: &str) -> Result<Entry, Failure> {
     Ok(match (older, servers.and_then(|servers| servers.get(SERVER))) {
         (None, None) => Entry::Nothing,
         (None, Some(found)) if *found == entry(program) => Entry::Ours,
-        _ => Entry::Another,
+        (None, Some(_)) => Entry::Another { below: "mcp.servers" },
+        (Some(_), _) => Entry::Another { below: "mcp" },
     })
+}
+
+/// Whether OpenCode starts the earlier server under another name, from either place.
+fn has_the_earlier_server(document: &Document) -> bool {
+    let mcp = document.content.get("mcp");
+    let servers = mcp.and_then(|mcp| mcp.get("servers"));
+    let entries = [mcp, servers]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .flatten();
+    entries
+        .filter(|(name, entry)| *name != SERVER && entry["disabled"] != true && entry["enabled"] != false)
+        .any(|(_, entry)| starts_the_earlier_server(entry))
 }
 
 /// A member that is an object, if there is one of that name.

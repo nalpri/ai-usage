@@ -125,6 +125,11 @@ pub(crate) fn cleanup_failed(cleanup: Cleanup) {
     line(format_args!("usage-engine cleanupFailure={cleanup}"));
 }
 
+/// `why` is made of closed words.
+pub(crate) fn store_failed(failed: &str, why: &str) {
+    line(format_args!("usage-engine store={failed} {why}"));
+}
+
 /// The stream of events is broken: what the engine had to say is no document of the protocol.
 pub(crate) fn events_failed() {
     line("usage-engine controlFailure=event-stream");

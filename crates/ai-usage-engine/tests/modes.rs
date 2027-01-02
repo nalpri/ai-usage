@@ -271,8 +271,6 @@ async fn an_engine_goes_on_while_the_program_that_started_it_does() {
     assert_eq!(engine.stop().await.0, Some(0));
 }
 
-/// Only Linux tells a program that it was started so.
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_engine_that_was_told_to_outlive_its_terminal_does() {
     let machine = Machine::new(&answering());

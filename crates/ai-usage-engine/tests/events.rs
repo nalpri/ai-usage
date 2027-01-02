@@ -273,11 +273,18 @@ async fn a_report_that_cannot_be_stored_says_what_failed() {
                    BEGIN SELECT RAISE(ABORT, 'no report'); END";
     store.execute_batch(refusal).unwrap();
     let publish = r#"{"command":{"command":"publish"},"commandId":"one","protocolVersion":5}"#;
-    machine.run(&["once", publish]).await;
+    let output = machine.run(&["once", publish]).await;
     let events = story::events(&machine);
     let failed = events.iter().find(|event| event["boundary"] == "publication").unwrap();
     let expected = r#"{"tag":"UsageStoreError","code":"storage-failure","operation":"publishServedReportRevision"}"#;
     assert_eq!(failed["error"].to_string(), expected);
+    // The event has no place for what SQLite answered. Its text, which may hold what is stored, is nowhere.
+    let said = String::from_utf8(output.stderr).unwrap();
+    let why = "usage-engine store=write-failed reason=storage-failure operation=publishServedReportRevision \
+               sqlite=SQLITE_CONSTRAINT";
+    assert!(said.lines().any(|line| line == why), "{said}");
+    assert!(!said.contains("no report"), "{said}");
+    assert!(events.iter().all(|event| !event.to_string().contains("no report")));
 }
 
 /// The lines on standard error that are copies.

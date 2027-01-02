@@ -649,6 +649,25 @@ async fn a_job_that_is_done_while_a_review_still_ends_was_not_stopped() {
     assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{said}");
 }
 
+/// Neither client ends when it is asked to, and whoever stops the engine will not wait until they are killed for that.
+#[tokio::test]
+async fn an_engine_that_is_forced_to_end_kills_what_it_has_started() {
+    for _ in 0..4 {
+        let machine = delegable(&format!("trap '' TERM\n{INIT}{THREAD}stay"));
+        let engine = machine.serve().await;
+        both_run(&machine).await;
+        engine.signal(Signal::TERM);
+        machine.has_no("state/rendezvous.json").await;
+        engine.signal(Signal::TERM);
+        let (code, said) = engine.ended().await;
+        assert_eq!(code, Some(143));
+        assert!(said.contains("forced shutdown"), "{said}");
+        for pid in machine.noted("reviewers") {
+            is_gone(pid.parse().unwrap()).await;
+        }
+    }
+}
+
 /// Somebody closes the window that the engine runs in. The host tells it, and so does the shell. The clients have no part in
 /// that, and what the engine says goes nowhere.
 #[tokio::test]

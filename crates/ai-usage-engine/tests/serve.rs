@@ -262,6 +262,33 @@ async fn the_second_signal_does_not_wait() {
     assert_eq!(next.stop().await.0, Some(0));
 }
 
+/// The engine still waits for a command then, and has told no client to end. One that leads a group of its own hears nothing
+/// of an engine that is gone but the end of its streams, which this one ignores.
+#[tokio::test]
+async fn the_second_signal_leaves_no_client_behind() {
+    // An engine that goes without looking after them leaves one most of the time, but not each time.
+    for _ in 0..8 {
+        let machine = Machine::new(STUBBORN);
+        let engine = machine.serve().await;
+        machine.has("home/arrived").await;
+        let enabling = Command::SetSourceEnabled {
+            enabled: true,
+            source_id: CODEX,
+        };
+        let admitted = machine.client().execute(&enabling, &CommandId::random()).await;
+        assert!(admitted.is_ok_and(|result| result.admission.is_ok()));
+        // It has changed the configuration, and waits for the source.
+        machine.has("home/.config/ai-usage/config.json").await;
+        engine.signal(Signal::TERM);
+        machine.has_no("state/rendezvous.json").await;
+        let insisted = Instant::now();
+        engine.signal(Signal::INT);
+        assert_eq!(engine.ended().await.0, Some(130));
+        assert!(insisted.elapsed() < Duration::from_secs(3), "{:?}", insisted.elapsed());
+        machine.has_no_client_left().await;
+    }
+}
+
 /// Nobody insists by closing a terminal. Whoever sends two signals afterwards does.
 #[tokio::test]
 async fn an_engine_whose_terminal_was_closed_can_still_be_ended_at_once() {
@@ -313,7 +340,10 @@ async fn an_engine_whose_store_is_open_elsewhere_ends_with_an_error_and_is_repla
     .unwrap();
     let count = "SELECT count(*) FROM usage_rows";
     assert_eq!(store.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
-    let unfinished = format!("usage-engine cleanupFailure=runtime\n{FAILED}startup-failure\n");
+    let unfinished = format!(
+        "usage-engine store=close-failed reason=storage-failure operation=quiesceUsageStoreForShutdown \
+         sqlite=SQLITE_BUSY\nusage-engine cleanupFailure=runtime\n{FAILED}startup-failure\n"
+    );
     assert_eq!(engine.stop().await, (Some(1), unfinished));
     drop(store);
     let next = machine.serve().await;
@@ -467,6 +497,12 @@ async fn an_engine_that_cannot_start_says_where_and_leaves_nothing() {
     );
     let (code, said) = refused().await;
     assert_eq!(code, Some(1));
+    // What SQLite answered comes before the two lines that whoever starts an engine looks for.
+    let (why, said) = said.split_once('\n').unwrap();
+    assert!(
+        why.starts_with("usage-engine store=open-failed reason=") && why.ends_with(" sqlite=SQLITE_NOTADB"),
+        "{why}"
+    );
     let phase = format!("{FAILED}startup-failure startupPhase=store-initialization startupReason=");
     assert!(said.starts_with(&phase), "{said}");
     assert!(std::fs::remove_file(machine.path("store/usage.sqlite")).is_ok());

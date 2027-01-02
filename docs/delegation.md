@@ -134,6 +134,33 @@ Set `AI_USAGE_ROOT_DIR`, `AI_USAGE_DATABASE_PATH` or `AI_USAGE_HOME` in the
 server's environment only if your engine runs with them (for example an
 isolated test runtime).
 
+### Switch to the Rust server
+
+`bin/ai-usage-mcp` of a [Rust candidate](development.md#rust-candidate) has the
+same tools. Change the entry that your client has, under the name that it has:
+`ai-usage` if you copied an example above, `ai-usage-memory` if a
+`mcp:register` command wrote it. `ai-usage-mcp register` changes neither. It
+refuses an `ai-usage-memory` that starts another program, and beside an
+`ai-usage` it adds a second server with the same tools.
+
+- **Codex**: in `[mcp_servers.ai-usage]` or `[mcp_servers.ai-usage-memory]`, set
+  `command = "/path/to/candidate/bin/ai-usage-mcp"` and remove `args`. Leave the
+  `tools` tables below it: they hold the approvals, which
+  `codex mcp remove` would delete.
+- **OpenCode**: set `"command": ["/path/to/candidate/bin/ai-usage-mcp"]`.
+- **Generic `mcpServers` JSON**: set
+  `"command": "/path/to/candidate/bin/ai-usage-mcp"` and `"args": []`.
+- **Claude Code** (user scope): permission rules go by the name of the server, so
+  add it again under the same name:
+
+  ```sh
+  claude mcp remove --scope user ai-usage
+  claude mcp add --scope user ai-usage -- /path/to/candidate/bin/ai-usage-mcp
+  ```
+
+If the client has both names, keep one and delete the other. See
+[Local MCP server](mcp.md#switch-to-the-rust-server) for what `register` says.
+
 ## 3. Tell your agent when to use it
 
 The MCP tools provide the operations and the controls; whether a client uses
