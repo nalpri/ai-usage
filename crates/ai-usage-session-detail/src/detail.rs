@@ -250,6 +250,10 @@ impl SessionDetail {
         (is_small && detail.keeps_its_rules()).then_some(detail)
     }
 
+    pub(crate) fn is_of(&self, source_session_id: &str) -> bool {
+        self.source_session_id.as_str() == source_session_id
+    }
+
     fn keeps_its_rules(&self) -> bool {
         let session = Span {
             end_at: self.ended_at,

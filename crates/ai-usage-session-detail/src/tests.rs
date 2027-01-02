@@ -154,9 +154,8 @@ fn a_comparison_names_the_fields_of_typescript() {
     }
 }
 
-/// The answers that `ai-usage-sources` keeps from TypeScript.
-#[test]
-fn what_the_sources_read_keeps_the_rules() {
+/// The whole answers that `ai-usage-sources` keeps from TypeScript. Each tool was asked for its Session `session`.
+fn kept_analyses() -> Vec<(String, Value)> {
     #[derive(Deserialize)]
     struct Kept {
         name: String,
@@ -164,11 +163,27 @@ fn what_the_sources_read_keeps_the_rules() {
         expected: Value,
     }
     let kept = include_str!("../../ai-usage-sources/tests/golden/session-analysis.json");
-    let whole = serde_json::from_str::<Vec<Kept>>(kept).unwrap();
-    let whole: Vec<Kept> = whole.into_iter().filter(|kept| !kept.compact).collect();
+    let kept = serde_json::from_str::<Vec<Kept>>(kept).unwrap();
+    let whole = kept.into_iter().filter(|kept| !kept.compact);
+    let whole: Vec<_> = whole.map(|kept| (kept.name, kept.expected)).collect();
     assert!(whole.len() > 2);
-    for kept in whole {
-        assert!(super::checked(kept.expected).is_some(), "{}", kept.name);
+    whole
+}
+
+#[test]
+fn what_the_sources_read_keeps_the_rules() {
+    for (name, analysis) in kept_analyses() {
+        assert!(super::checked(analysis, "session").is_some(), "{name}");
+    }
+}
+
+#[test]
+fn what_names_another_session_is_refused() {
+    for (name, analysis) in kept_analyses() {
+        for asked in ["other", "Session", "sess", "session-2", " session", ""] {
+            let told = super::checked(analysis.clone(), asked);
+            assert!(told.is_none(), "{name}: asked for {asked:?}");
+        }
     }
 }
 
@@ -227,6 +242,20 @@ fn a_session_that_the_tool_does_not_know_gives_nothing() {
         let found = read(other.path(), harness, "session", &clock(), &CancellationToken::new());
         assert!(matches!(found, Ok(None)), "{harness:?}");
     }
+}
+
+/// TypeScript passes over such a file, so the Session is not there. Its history is not an unreadable one.
+#[test]
+fn a_file_that_is_called_after_one_session_and_tells_another_gives_nothing() {
+    let home = home_with("gpt-5.5");
+    let sessions = home.path().join(".codex/sessions");
+    fs::rename(
+        sessions.join("rollout-session.jsonl"),
+        sessions.join("rollout-other-session.jsonl"),
+    )
+    .unwrap();
+    assert!(matches!(read_codex(home.path(), "other-session"), Ok(None)));
+    assert!(matches!(read_codex(home.path(), "session"), Ok(Some(_))));
 }
 
 #[test]
