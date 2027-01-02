@@ -609,6 +609,10 @@ fn a_program_belongs_to_its_installation_unless_the_environment_names_another() 
     assert_eq!(resolve(&variables, Some("/own")).installation, Path::new("/named"));
     assert_eq!(resolve(&variables, None).temporary_root, Path::new("/scratch"));
     assert_eq!(resolve(&[], Some("/own")).installation, Path::new("/own"));
+    // What a checkout built is the program of that checkout, whose engine it has to find.
+    let built = Some("/checkout/.output-build/app");
+    assert_eq!(resolve(&[], built).installation, Path::new("/checkout"));
+    assert_eq!(resolve(&variables, built).installation, Path::new("/named"));
     assert_eq!(resolve(&[], None).installation, Path::new("/workspace"));
     assert_eq!(resolve(&[], None).temporary_root, Path::new("/tmp"));
 }
