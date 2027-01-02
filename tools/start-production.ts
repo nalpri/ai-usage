@@ -13,8 +13,8 @@ import { applicationDirectory } from './build-candidate';
  */
 
 const DEFAULT_READINESS_DEADLINE_MS = 30_000;
-const DEFAULT_SHUTDOWN_GRACE_MS = 5000;
-const DEFAULT_FORCE_SHUTDOWN_MS = 3000;
+export const DEFAULT_SHUTDOWN_GRACE_MS = 5000;
+export const DEFAULT_FORCE_SHUTDOWN_MS = 3000;
 const READINESS_POLL_MS = 50;
 const CONTROL_REQUEST_TIMEOUT_MS = 1000;
 const PROCESS_POLL_MS = 25;
@@ -333,7 +333,7 @@ const signalAliveChildren = (children: readonly ProductionSupervisorChild[], sig
   }
 };
 
-const reapChildren = async (
+export const reapChildren = async (
   children: readonly ProductionSupervisorChild[],
   signal: NodeJS.Signals,
   options: Pick<ProductionSupervisorOptions, 'forceShutdownMs' | 'shutdownGraceMs' | 'termination'>,
@@ -358,7 +358,7 @@ const reapChildren = async (
   }
 };
 
-const signalExitCode = (signal: NodeJS.Signals): number => (signal === 'SIGINT' ? 130 : 143);
+export const signalExitCode = (signal: NodeJS.Signals): number => (signal === 'SIGINT' ? 130 : 143);
 
 const engineExitEvent = (
   child: ProductionSupervisorChild,
@@ -482,7 +482,7 @@ interface ProductionSignalController extends ProductionSupervisorTermination {
   readonly dispose: () => void;
 }
 
-const createProductionSignalController = (): ProductionSignalController => {
+export const createProductionSignalController = (): ProductionSignalController => {
   let firstSignal: NodeJS.Signals | undefined;
   let resolveFirst: ((signal: NodeJS.Signals) => void) | undefined;
   let resolveForced: ((signal: NodeJS.Signals) => void) | undefined;
