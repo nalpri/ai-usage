@@ -18,7 +18,7 @@ import {
   pullInCapitals,
   stepOf,
 } from './work-command-inputs';
-import { prepared } from './work-stores';
+import { prepared, WITHOUT_PLACES } from './work-stores';
 import { numbered, sessionKey } from './work-writes';
 
 const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, minute)).toISOString();
@@ -99,9 +99,6 @@ const eventOf = (row: Row): string => {
   const states = to === null ? [] : [`${from ?? 'nothing'} to ${to}`];
   return [kind, ...states, key, reason, ...(seen as readonly JsonValue[])].filter((word) => word !== null).join(', ');
 };
-
-/** The store tells how far a rollout was read by its path, below the home of the implementation that was recorded. */
-const WITHOUT_PLACES = "DELETE FROM provider_quota_source_state WHERE cursor_key LIKE '/work/home/%'";
 
 /** Whoever works on a task tells the engine, which answers each time whether that was done, or why it was not. */
 export const engineWorkCommands: Scenario = {
