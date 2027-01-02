@@ -41,6 +41,7 @@ use crate::pages::tests::{directory_of_demo_pages, directory_of_pages};
 use crate::services::{Places, Services};
 use crate::work_threads::Demo;
 
+mod access;
 mod campaign;
 mod demo;
 mod engine;
