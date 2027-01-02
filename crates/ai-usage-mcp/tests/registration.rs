@@ -310,6 +310,31 @@ fn it_is_registered_once() {
     assert_eq!(home.at(".config/opencode").read_dir().unwrap().count(), 1);
 }
 
+/// Half of a configuration would leave the client without any.
+#[test]
+fn a_configuration_that_cannot_be_written_whole_stays_as_it_was() {
+    let text = json!({ "theme": "x".repeat(20_000) }).to_string();
+    let home = with_open_code(&text);
+    let registration = register(&home);
+    let mut limited = Command::new("/bin/sh");
+    limited
+        // Room for the lock, and not for the configuration.
+        .args(["-c", "trap '' XFSZ; ulimit -f 8; exec \"$0\" register opencode"])
+        .arg(program())
+        .env_clear()
+        .envs(registration.get_envs().filter_map(|(name, value)| Some((name, value?))))
+        .current_dir(home.at("work"));
+    let output = limited.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.stderr, b"ai-usage MCP registration failed.\n");
+    assert_eq!(fs::read_to_string(home.at(OPEN_CODE)).unwrap(), text);
+    assert_eq!(home.at(".config/opencode").read_dir().unwrap().count(), 1);
+    assert_eq!(
+        register(&home).arg("opencode").output().unwrap().stdout,
+        CREATED.as_bytes()
+    );
+}
+
 /// Codex and OpenCode start it from the directory of a project.
 #[test]
 fn the_registered_command_does_not_depend_on_how_it_was_typed() {
