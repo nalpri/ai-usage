@@ -16,6 +16,8 @@ required-features = ["verification"]
 verification = ["ai-usage-platform/verification"]
 
 [dependencies]
+ai-usage-config.workspace = true
+ai-usage-control.workspace = true
 ai-usage-domain.workspace = true
 ai-usage-platform.workspace = true
 ai-usage-store.workspace = true
@@ -30,6 +32,10 @@ tempfile.workspace = true
 
 [[test]]
 name = "import_quota"
+required-features = ["verification"]
+
+[[test]]
+name = "write_store"
 required-features = ["verification"]
 
 [lints]

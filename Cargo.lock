@@ -209,6 +209,8 @@ dependencies = [
 name = "ai-usage-seams"
 version = "0.1.0"
 dependencies = [
+ "ai-usage-config",
+ "ai-usage-control",
  "ai-usage-domain",
  "ai-usage-platform",
  "ai-usage-store",
