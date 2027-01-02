@@ -1,4 +1,4 @@
-import { defineConfig, devices } from '@playwright/test';
+import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test';
 
 /**
  * The application, as the programs of the candidate that AI_USAGE_STATIC_E2E_CANDIDATE names. What they read was written by
@@ -39,8 +39,6 @@ const collected = {
   testIgnore: process.env.AI_USAGE_NATIVE_CODEX_BINARY ? [] : [NATIVE_CODEX],
   timeout: 180_000,
 };
-/** Scrolls through 5,000 Sessions and tells what it measured. Its figures are worth something when it runs alone. */
-const benchmark = { ...collected, name: 'benchmark', testIgnore: [], testMatch: '*.benchmark.ts' };
 /** What the demo of every build is held to. */
 const demo = {
   name: DEMO.name,
@@ -49,23 +47,26 @@ const demo = {
   use: { baseURL: DEMO.baseURL },
 };
 
+/** What every browser of these suites is given. */
+export const use = {
+  baseURL: APPLICATION.baseURL,
+  ...devices['Desktop Chrome'],
+  launchOptions: {
+    // The suites of large histories read how much memory a page takes.
+    args: ['--enable-precise-memory-info'],
+    ...(executablePath ? { executablePath } : {}),
+  },
+  screenshot: 'only-on-failure',
+  timezoneId: 'Europe/Paris',
+  trace: 'retain-on-failure',
+} satisfies PlaywrightTestConfig['use'];
+
 export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: process.env.CI ? 'github' : 'line',
   fullyParallel: true,
-  projects: [application, collected, benchmark, demo],
+  projects: [application, collected, demo],
   timeout: 60_000,
-  use: {
-    baseURL: APPLICATION.baseURL,
-    ...devices['Desktop Chrome'],
-    launchOptions: {
-      // The suites of large histories read how much memory a page takes.
-      args: ['--enable-precise-memory-info'],
-      ...(executablePath ? { executablePath } : {}),
-    },
-    screenshot: 'only-on-failure',
-    timezoneId: 'Europe/Paris',
-    trace: 'retain-on-failure',
-  },
+  use,
   webServer: [serverAt(`${APPLICATION.baseURL}/quotas`), serverAt(`${DEMO.baseURL}/`, '--demo')],
 });

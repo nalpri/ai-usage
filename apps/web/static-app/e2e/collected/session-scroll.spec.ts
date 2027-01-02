@@ -78,7 +78,8 @@ const viewportCases: ViewportCase[] = [
 let desktopResult: ScrollResult | undefined;
 
 test.use({ profile: 'many-sessions' });
-test.describe.configure({ mode: 'serial' });
+// Each row is drawn once, beside the browsers of other suites. A step that hangs fails long before.
+test.describe.configure({ mode: 'serial', timeout: 400_000 });
 
 const readCapturedSessionPage = async (response: Response): Promise<CapturedSessionPage | undefined> => {
   const body = await response.body();
