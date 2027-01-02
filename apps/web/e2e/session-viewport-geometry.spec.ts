@@ -108,10 +108,7 @@ const viewportCases = [
 test('keeps a paged expanded campaign inside the single Sessions scroll container', async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1024 });
   await openHydratedReport(page, '/');
-  await page.addScriptTag({
-    type: 'module',
-    url: '/src/lib/features/sessions/table/session-table.e2e-fixture.ts',
-  });
+  await page.addScriptTag({ type: 'module', url: '/_app/tests/session-table.js' });
   await expect(page.locator('[data-session-table-browser-fixture="paged-campaign"]')).toBeVisible();
 
   const surface = page.locator('[data-session-surface="desktop"]');

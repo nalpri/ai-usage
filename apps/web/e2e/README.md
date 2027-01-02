@@ -40,6 +40,7 @@ Each call is a POST with its question in the body, so a pattern has no `?*` and 
 | `decodeRpcResponseBody(await response.text())` | `await response.json()` |
 | The question read from the address | `askedIn(request)` |
 | `/src/lib/…/session-anchor.e2e-fixture.ts` | `/_app/tests/session-anchor.js` |
+| `/src/lib/…/part.svelte`, which a page loads late | `await builtModuleRoute('src/lib/…/part.svelte')`, from `built-module.ts` |
 | `x-ai-usage-sveltekit-quota-error: once` | Refuse the first `quota/history`. It is the one the page opens with. |
 | `x-ai-usage-sveltekit-error: once` | `failReportOpenings(page, 1)`, with the same words on the error page |
 | `/skills/projects/project%2Fopaque` | `/skills/projects/%2Ffixture%2Fprojects%2Fopaque-project-source` |
@@ -52,8 +53,12 @@ Each call is a POST with its question in the body, so a pattern has no `?*` and 
   request for each, and a `page.route` answers the first one too.
 - "The server gave an answer this page does not understand (.a.b: expected …)" is the client, about an answer that a
   spec made up. It names the member.
-- The pictures of `visual-regression.spec.ts` and `compact-review.spec.ts` are those of the browser of the CI. Another
-  one may differ by some pixels. Compare the count with that of the commit before.
+- The first event of the sources refreshes what a collection writes, as a publication does, so the page asks for it again.
+  A test that counts requests answers `/api/source-control` with an empty stream.
+- The pictures of `visual-regression.spec.ts` and `compact-review.spec.ts` are those of the Chromium that Playwright
+  installs, as in the CI. A later Chrome draws the same words some pixels off, and has another name for
+  `justify-content: flex-end`. Give `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` the version of Playwright before a picture is
+  called wrong.
 - An expectation stays as it is. When a page behaves in another way than before, that is a finding about the page.
 
 Run one file, or one test:

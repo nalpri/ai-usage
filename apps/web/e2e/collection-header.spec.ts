@@ -117,8 +117,8 @@ test('movement without a hydrated pointerenter still preserves hover dismissal',
   await openHydratedReport(page);
   const trigger = page.getByRole('button', { name: 'Collection status' });
   const details = page.getByRole('dialog', { name: 'Collection details' });
-  // A pointer already over the server-rendered trigger never delivered pointerenter to
-  // Svelte. Model that missing event by delivering only its subsequent movement.
+  // A pointer that is already where the trigger appears delivers no pointerenter to Svelte. Model that
+  // missing event by delivering only its subsequent movement.
   await trigger.dispatchEvent('pointermove', { pointerType: 'mouse' });
   await expect(details).toBeVisible();
   await page.keyboard.press('Escape');

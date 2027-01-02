@@ -28,7 +28,7 @@ for (const viewport of [
       concurrent -= 1;
     });
     await openHydratedReport(page, '/');
-    await page.addScriptTag({ type: 'module', url: '/src/lib/features/campaigns/campaign-short-page.e2e-fixture.ts' });
+    await page.addScriptTag({ type: 'module', url: '/_app/tests/campaign-short-page.js' });
     const surface = page.getByRole('region', { name: 'Short page sessions', exact: true });
     await expect(surface).toBeVisible();
     try {

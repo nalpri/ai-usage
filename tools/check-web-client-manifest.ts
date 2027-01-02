@@ -9,6 +9,10 @@ const serverModulePattern = /\.server(?:\.|\/|\?|$)/u;
 // SvelteKit 3 treats every `server` directory inside the Web app as server-only, except under
 // `src/routes` and `static`; manifest ids inside the app start with `./`.
 const appServerDirectoryPattern = /^\.\/(?!node_modules\/|src\/routes\/|static\/)(?:[^/]+\/)*server\//u;
+// What `apps/web/vite-test-modules.ts` gives to the pages of the browser tests, and to no others: what is below `e2e/`, the
+// parts of a page that a test opens alone, and the switch that makes the report fail.
+const browserTestModulePattern =
+  /^\.\/e2e\/|\.(?:e2e|browser)-fixture\.ts(?:\?|$)|^\.\/static-app\/report-failure\.ts(?:\?|$)/u;
 const nodeBuiltinSpecifiers = new Set(
   builtinModules.map((specifier) => (specifier.startsWith('node:') ? specifier.slice('node:'.length) : specifier)),
 );
@@ -119,6 +123,10 @@ const forbiddenModuleRules: readonly ForbiddenModuleRule[] = [
     // up a report.
     matches: (moduleId) => includesPathSegment(normalizedModuleId(moduleId), 'static-app/demo-report-runtime.ts'),
     name: 'report of the demo',
+  },
+  {
+    matches: (moduleId) => browserTestModulePattern.test(normalizedModuleId(moduleId)),
+    name: 'module of the browser tests',
   },
 ];
 

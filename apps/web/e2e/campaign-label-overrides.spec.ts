@@ -1,10 +1,11 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, openHydratedReport, reportViewsFor, test, waitForFocusedReportSettled } from './browser-test';
+import { apiPath } from './web-api';
 
 const CAMPAIGN_KEY = 'fixture-machine:codex:campaign-root';
 const DERIVED_LABEL = 'Build report UI';
 const RENAMED_LABEL = '__init__ cleanup **literal** &amp;';
-const CAMPAIGN_LABEL_RPC_PATH = '/rpc/campaign/setLabelOverride';
+const CAMPAIGN_LABEL_PATH = apiPath('campaign/setLabelOverride');
 const CAMPAIGN_OVERVIEW_PATTERN = /Campaign ·/;
 const CAMPAIGN_FILTER_URL = `/?filters=${encodeURIComponent(JSON.stringify({ campaign: CAMPAIGN_KEY }))}&tab=sessions`;
 
@@ -27,11 +28,11 @@ const campaignRow = (page: Page, label: string): Locator =>
 const campaignOverviewButton = (page: Page, label: string): Locator =>
   page.getByRole('button').filter({ hasText: label }).filter({ hasText: CAMPAIGN_OVERVIEW_PATTERN }).first();
 
-const collectCampaignLabelRpcRequests = (page: Page): string[] => {
+const collectCampaignLabelRequests = (page: Page): string[] => {
   const paths: string[] = [];
   page.on('request', (request) => {
     const pathname = new URL(request.url()).pathname;
-    if (pathname === CAMPAIGN_LABEL_RPC_PATH) {
+    if (pathname === CAMPAIGN_LABEL_PATH) {
       paths.push(pathname);
     }
   });
@@ -40,7 +41,7 @@ const collectCampaignLabelRpcRequests = (page: Page): string[] => {
 
 test('renames and resets one page-local campaign label without changing its filter key', async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1024 });
-  const campaignLabelRpcRequests = collectCampaignLabelRpcRequests(page);
+  const campaignLabelRequests = collectCampaignLabelRequests(page);
   await openHydratedReport(page, CAMPAIGN_FILTER_URL);
   await expect.poll(() => campaignFilterFromUrl(page)).toBe(CAMPAIGN_KEY);
   await expect(page.getByTitle('Clear Campaign filter')).toContainText(`Campaign: ${CAMPAIGN_KEY}`);
@@ -86,7 +87,7 @@ test('renames and resets one page-local campaign label without changing its filt
   await drawer.getByRole('button', { name: 'Close session details' }).click();
 
   const freshPage = await page.context().newPage();
-  const freshPageCampaignLabelRpcRequests = collectCampaignLabelRpcRequests(freshPage);
+  const freshPageCampaignLabelRequests = collectCampaignLabelRequests(freshPage);
   await freshPage.setViewportSize({ height: 900, width: 1024 });
   await openHydratedReport(freshPage, CAMPAIGN_FILTER_URL);
   await expect(campaignRow(freshPage, DERIVED_LABEL)).toBeVisible();
@@ -94,7 +95,7 @@ test('renames and resets one page-local campaign label without changing its filt
   await expect(
     freshPage.getByRole('dialog', { name: 'Session details' }).getByRole('textbox', { name: 'Campaign label' }),
   ).toHaveValue(DERIVED_LABEL);
-  expect(freshPageCampaignLabelRpcRequests).toEqual([]);
+  expect(freshPageCampaignLabelRequests).toEqual([]);
   await freshPage.close();
 
   await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).click();
@@ -122,5 +123,5 @@ test('renames and resets one page-local campaign label without changing its filt
   await waitForFocusedReportSettled(page);
   await expect(campaignRow(page, DERIVED_LABEL)).toBeVisible();
   await expect.poll(() => campaignFilterFromUrl(page)).toBe(CAMPAIGN_KEY);
-  expect(campaignLabelRpcRequests).toEqual([]);
+  expect(campaignLabelRequests).toEqual([]);
 });

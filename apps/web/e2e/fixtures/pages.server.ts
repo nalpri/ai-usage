@@ -10,8 +10,8 @@ import type { ShellDescription } from '../../static-app/shell-adapter';
 const BUILT = '/_app/';
 const IMMUTABLE = '/_app/immutable/';
 const COMPRESSED = /\.(?:br|gz)$/u;
-/** The tests open it to see the page for an address without one. Any other 404 fails them (`browser-test.ts`). */
-const ADDRESS_WITHOUT_PAGE = '/definitely-missing';
+/** The tests open them to see the page for an address without one. Any other 404 fails them (`browser-test.ts`). */
+const ADDRESSES_WITHOUT_PAGE: ReadonlySet<string> = new Set(['/definitely-missing', '/skills/a/b/c/d']);
 /** In the order of preference, with the ending of the form that the build writes beside each file. */
 const ENCODINGS = [
   ['br', '.br'],
@@ -123,7 +123,7 @@ export const openPages = async (directory: string, kind: 'demo' | 'tests'): Prom
     return shellAnswer(
       request,
       404,
-      name === ADDRESS_WITHOUT_PAGE ? { 'x-ai-usage-expected-error': 'not-found-fixture' } : {},
+      ADDRESSES_WITHOUT_PAGE.has(name) ? { 'x-ai-usage-expected-error': 'not-found-fixture' } : {},
     );
   };
 

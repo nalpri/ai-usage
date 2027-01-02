@@ -57,10 +57,7 @@ for (const duration of [500, 1500]) {
   test(`End seeks the exact ${duration} ms endpoint and reveals its final native event`, async ({ page }) => {
     await page.goto('/campaigns?range=all');
     await waitForHydratedNavigation(page);
-    await page.addScriptTag({
-      type: 'module',
-      url: '/src/lib/features/campaigns/campaign-replay-endpoint.e2e-fixture.ts',
-    });
+    await page.addScriptTag({ type: 'module', url: '/_app/tests/campaign-replay-endpoint.js' });
     await page.getByLabel('Fixture duration', { exact: true }).selectOption(String(duration));
     const replay = page.getByRole('region', { name: 'Campaign replay', exact: true });
     await expect(replay.getByText('Opening fractional replay event', { exact: true })).toBeVisible();
@@ -102,10 +99,7 @@ test('scrolling the window down to the replay keeps the campaign list bounded', 
 test('replay retries native events that local history could not read and shows them once read', async ({ page }) => {
   await page.goto('/campaigns?range=all');
   await waitForHydratedNavigation(page);
-  await page.addScriptTag({
-    type: 'module',
-    url: '/src/lib/features/campaigns/campaign-replay-endpoint.e2e-fixture.ts',
-  });
+  await page.addScriptTag({ type: 'module', url: '/_app/tests/campaign-replay-endpoint.js' });
   await page.getByLabel('Fixture first answer', { exact: true }).selectOption('history-unavailable');
   const replay = page.getByRole('region', { name: 'Campaign replay', exact: true });
   await expect(replay.getByText('Native events unavailable: Local history is unavailable.')).toBeVisible();

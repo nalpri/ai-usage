@@ -262,7 +262,6 @@ test.describe('unavailable source status', () => {
   test.use({ hasTouch: true });
   for (const interaction of ['hover', 'keyboard', 'touch'] as const) {
     test(`explains unavailable source freshness on ${interaction} without replacing its compact pill`, async ({
-      browserFailureGate,
       page,
     }) => {
       await page.goto('/skills');
@@ -270,16 +269,8 @@ test.describe('unavailable source status', () => {
       await page.evaluate((enabledKey) => {
         Reflect.set(globalThis, enabledKey, true);
       }, FOCUSED_REPORT_E2E_ENABLED_KEY);
-      const releaseOverviewDataAbort = browserFailureGate.allowRequestAbortOnce({
-        pathname: '/__data.json',
-        resourceType: 'fetch',
-      });
-      try {
-        await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).click();
-        await waitForHydratedReport(page);
-      } finally {
-        releaseOverviewDataAbort();
-      }
+      await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).click();
+      await waitForHydratedReport(page);
 
       const freshnessPill = page.getByRole('button', { name: 'Collection source status: Freshness unavailable' });
       if (interaction === 'touch') {

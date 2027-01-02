@@ -1,4 +1,8 @@
 import { expect, openHydratedReport, test } from './browser-test';
+import { builtModuleRoute } from './built-module';
+
+/** Each of the three imports asks for the file. A built page asks once more before the first, by `modulepreload`. */
+const MOST_REQUESTS = 4;
 
 test('failed drawer chunk retries retain keyboard focus and announce each failure', async ({
   page,
@@ -7,15 +11,16 @@ test('failed drawer chunk retries retain keyboard focus and announce each failur
   await page.setViewportSize({ width: 1600, height: 1000 });
   await openHydratedReport(page);
   const allowances = new Map<string, () => void>();
-  await page.route('**/src/lib/features/sessions/detail/session-detail-members-query-slot.svelte*', async (route) => {
+  const drawer = await builtModuleRoute('src/lib/features/sessions/detail/session-detail-members-query-slot.svelte');
+  await page.route(drawer, async (route) => {
     const url = route.request().url();
     if (!allowances.has(url)) {
-      allowances.set(url, browserFailureGate.allowScriptResponses({ url, status: 503, maximum: 3 }));
+      allowances.set(url, browserFailureGate.allowScriptResponses({ url, status: 503, maximum: MOST_REQUESTS }));
     }
     await route.fulfill({ status: 503, contentType: 'text/javascript', body: '' });
   });
   try {
-    await page.addScriptTag({ type: 'module', url: '/src/lib/features/sessions/detail/session-detail.e2e-fixture.ts' });
+    await page.addScriptTag({ type: 'module', url: '/_app/tests/session-detail.js' });
     const retry = page.getByRole('button', { name: 'Retry session details', exact: true });
     await expect(retry).toBeVisible();
     const original = await retry.elementHandle();
