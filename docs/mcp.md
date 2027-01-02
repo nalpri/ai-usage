@@ -82,8 +82,38 @@ Claude Code, Codex, OpenCode and generic `mcpServers` examples.
   preserved.
 - It is idempotent: an identical entry answers `unchanged`. A same-name entry
   with different content is unmanaged and answers `refused-unmanaged` (exit
-  code 2); it is never overwritten.
+  code 2); it is never overwritten. The Rust server says on stderr what to
+  change there; see [Switch to the Rust server](#switch-to-the-rust-server).
 - No credential is written to any configuration.
+
+### Switch to the Rust server
+
+`bin/ai-usage-mcp` of a [Rust candidate](development.md#rust-candidate) has the
+same tools. It takes no arguments to serve, and registers itself with
+`ai-usage-mcp register codex`, `register opencode [<path>]` and
+`register json <path>`. A client that already starts
+`apps/mcp/src/main.ts` needs no second entry. Change the one it has, whatever
+its name:
+
+- set `command` to the absolute path of `bin/ai-usage-mcp` and remove the
+  arguments: `args` goes, or is `[]`, and in OpenCode `command` is an array
+  that holds only the path;
+- keep the name and everything else below the entry. Codex stores the approved
+  tools there, so deleting the entry and registering again loses them.
+  [Delegation](delegation.md#switch-to-the-rust-server) shows each client.
+
+`register` knows only the name `ai-usage-memory`:
+
+- It refuses an `ai-usage-memory` entry that starts something else, as
+  described above. stdout has the same JSON line and the exit code is 2; stderr
+  names the client or the file, the entry and what to set in it. An entry of a
+  JSON or OpenCode file that holds more than the command, such as an
+  environment, is refused again after the change, and is complete all the same.
+- With an entry of another name, such as the `ai-usage` of the delegation
+  guide, it adds `ai-usage-memory` beside it, and the client has every tool
+  twice. When that entry names an `apps/mcp/src/main.ts`, stderr says so, and the
+  result and the exit code stay the same. It does not see an entry that starts
+  `bun run mcp`, nor the user scope of Claude Code.
 
 ### OpenCode registration
 

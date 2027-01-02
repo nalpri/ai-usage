@@ -25,6 +25,8 @@ use open_code::Target;
 
 /// People have it in their configurations since the first version, so it stays.
 const SERVER: &str = "ai-usage-memory";
+/// What a client starts that still has the tool server of the TypeScript application.
+const EARLIER_SERVER: &str = "apps/mcp/src/main.ts";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Registered {
@@ -46,8 +48,59 @@ impl Registered {
     }
 }
 
+/// How a registration ended.
+pub(crate) struct Answer {
+    pub(crate) registered: Registered,
+    /// What the person has to do in the configuration, in a few lines. Empty when there is nothing to do.
+    pub(crate) advice: String,
+}
+
+impl Answer {
+    /// `file` is the one that has the entry with this name, and `setting` what makes an entry of this client start this
+    /// program.
+    fn name_taken(file: &str, entry: &str, setting: &str) -> Self {
+        let advice = format!(
+            "ai-usage MCP registration changed nothing: {file} has an entry {entry} that differs from the one of this \
+             program.\n\
+             To have that entry start this program, set {setting}. If it has that already, nothing is left to do.\n\
+             Edit it, do not delete it: whatever else is below it, such as the approval of a tool, would go with it.\n"
+        );
+        Self {
+            registered: Registered::NameTaken,
+            advice,
+        }
+    }
+
+    /// `file` is the one that seems to have the earlier server under another name, if there is one. That is no reason to
+    /// refuse anything.
+    fn of(registered: Registered, file: Option<&str>, setting: &str) -> Self {
+        let advice = file.map(|file| {
+            format!(
+                "{file} also has an entry that starts an {EARLIER_SERVER}. If that is the earlier tool server of \
+                 ai-usage, the client has the same tools twice: keep one of the two.\n\
+                 To keep that entry with whatever else is below it, set {setting}. Then delete {SERVER}.\n"
+            )
+        });
+        Self {
+            registered,
+            advice: advice.unwrap_or_default(),
+        }
+    }
+}
+
+/// Whether an entry, under whichever name, has a client start the earlier server. Nobody is told its name or its words.
+fn starts_the_earlier_server(entry: &Value) -> bool {
+    // A command is one text or a list of them.
+    let words = |member: &str| {
+        let member = &entry[member];
+        member.as_array().map_or(std::slice::from_ref(member), Vec::as_slice)
+    };
+    let mut words = words("command").iter().chain(words("args")).filter_map(Value::as_str);
+    words.any(|word| Path::new(word).ends_with(EARLIER_SERVER))
+}
+
 /// Registers this program in the client that the arguments name.
-pub(crate) fn register(client: &[OsString], paths: &RuntimePaths, program: &str) -> Result<Registered, Failure> {
+pub(crate) fn register(client: &[OsString], paths: &RuntimePaths, program: &str) -> Result<Answer, Failure> {
     let variable = |name: &str| std::env::var_os(name).map(PathBuf::from);
     // OpenCode takes an empty variable for one that is not there.
     let filled = |name: &str| variable(name).filter(|path| !path.as_os_str().is_empty());
@@ -89,8 +142,8 @@ fn absolute(path: &Path) -> Result<PathBuf, Failure> {
 fn alone(
     state: &Path,
     directory: &Directory,
-    work: impl FnOnce() -> Result<Registered, Failure>,
-) -> Result<Registered, Failure> {
+    work: impl FnOnce() -> Result<Answer, Failure>,
+) -> Result<Answer, Failure> {
     let clock = Clock::from_environment().map_err(|_| Failure::Other)?;
     let (Some(state), Some(target)) = (state.to_str(), directory.path.to_str()) else {
         return Err(Failure::Other);

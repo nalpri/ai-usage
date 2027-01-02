@@ -15,7 +15,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::task::yield_now;
 
 use super::file::{Directory, Seen, look, require_same};
-use super::{Failure, Registered, SERVER, alone};
+use super::{Answer, Failure, Registered, SERVER, alone, starts_the_earlier_server};
 
 /// The exit codes that say which signal it was.
 const INTERRUPTED: u8 = 128 + 2;
@@ -27,7 +27,10 @@ const LIMITS: ProcessLimits = ProcessLimits {
     time: Duration::from_secs(60),
 };
 
-pub(super) fn register(home: &Path, state: &Path, program: &str) -> Result<Registered, Failure> {
+/// What people call its configuration.
+const FILE: &str = "config.toml of Codex";
+
+pub(super) fn register(home: &Path, state: &Path, program: &str) -> Result<Answer, Failure> {
     // Something else than Codex may have been named by mistake.
     if !home.ends_with(".codex") {
         return Err(Failure::Other);
@@ -36,29 +39,42 @@ pub(super) fn register(home: &Path, state: &Path, program: &str) -> Result<Regis
     alone(state, &directory, || register_in(&directory, program))
 }
 
-fn register_in(directory: &Directory, program: &str) -> Result<Registered, Failure> {
+fn register_in(directory: &Directory, program: &str) -> Result<Answer, Failure> {
     let configuration = directory.path.join("config.toml");
     let seen = look(&configuration)?;
     if seen == Seen::SomethingElse {
         return Err(Failure::Other);
     }
     let mut codex = Codex::new(Environment::of_this_process())?;
-    if let Some(server) = codex.registered()? {
-        return Ok(if is_ours(&server, program) {
-            Registered::Unchanged
+    let servers = codex.servers()?;
+    let setting = format!(
+        "command = {} in it, take its args away and have it enabled",
+        json!(program)
+    );
+    let has_earlier = servers.iter().any(|server| {
+        server["name"] != SERVER && server["enabled"] == true && starts_the_earlier_server(&server["transport"])
+    });
+    let answer = |registered| Answer::of(registered, has_earlier.then_some(FILE), &setting);
+    if let Some(server) = ours(&servers) {
+        return Ok(if is_ours(server, program) {
+            answer(Registered::Unchanged)
         } else {
-            Registered::NameTaken
+            Answer::name_taken(FILE, &format!("[mcp_servers.{SERVER}]"), &setting)
         });
     }
     directory.require_same()?;
     require_same(&configuration, seen)?;
     codex.ask(&["mcp", "add", SERVER, "--", program])?;
-    let server = codex.registered()?;
-    if server.is_some_and(|server| is_ours(&server, program)) {
-        Ok(Registered::Created)
+    if ours(&codex.servers()?).is_some_and(|server| is_ours(server, program)) {
+        Ok(answer(Registered::Created))
     } else {
         Err(Failure::Other)
     }
+}
+
+/// The server that Codex knows by the name of this one.
+fn ours(servers: &[Value]) -> Option<&Value> {
+    servers.iter().find(|server| server["name"] == SERVER)
 }
 
 fn is_ours(server: &Value, program: &str) -> bool {
@@ -92,12 +108,12 @@ impl Codex {
         })
     }
 
-    /// The server that it knows by the name of this one.
-    fn registered(&mut self) -> Result<Option<Value>, Failure> {
-        let servers = json_input::from_str(&self.ask(&["mcp", "list", "--json"])?);
-        let servers: Value = servers.map_err(|_| Failure::Other)?;
-        let servers = servers.as_array().ok_or(Failure::Other)?;
-        Ok(servers.iter().find(|server| server["name"] == SERVER).cloned())
+    /// The servers that it knows.
+    fn servers(&mut self) -> Result<Vec<Value>, Failure> {
+        match json_input::from_str(&self.ask(&["mcp", "list", "--json"])?) {
+            Ok(Value::Array(servers)) => Ok(servers),
+            Ok(_) | Err(_) => Err(Failure::Other),
+        }
     }
 
     fn ask(&mut self, arguments: &[&str]) -> Result<String, Failure> {

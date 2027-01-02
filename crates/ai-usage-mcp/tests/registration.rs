@@ -34,6 +34,8 @@ const CREATED: &str = "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}
 const UNCHANGED: &str = "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n";
 const REFUSED: &str =
     "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n";
+/// What a person wrote in the settings of a client, which is nobody else's business.
+const PRIVATE: &str = "whisper";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,7 +122,15 @@ fn replay(case: Case, codex: &str) {
 
     let about = &case.about;
     let errors = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(shortened(&home, &errors), case.errors, "{about}");
+    if case.output == REFUSED {
+        // The TypeScript application left it at that line.
+        assert!(
+            case.errors.is_empty() && errors.starts_with("ai-usage MCP registration changed nothing: "),
+            "{about}: {errors}"
+        );
+    } else {
+        assert_eq!(shortened(&home, &errors), case.errors, "{about}");
+    }
     assert_eq!(String::from_utf8(output.stdout).unwrap(), case.output, "{about}");
     assert_eq!(output.status.code(), Some(case.code), "{about}");
     let asked = |call: usize| fs::read_to_string(home.at(&format!("work/asked-{call}"))).ok();
@@ -373,7 +383,8 @@ fn a_registration_sees_what_the_one_before_it_wrote() {
         ),
     ] {
         let write = || fs::write(home.at(file), another).unwrap();
-        assert_eq!(behind_another(&home, file, write), REFUSED, "{file}");
+        let said = behind_another(&home, file, write);
+        assert!(said.starts_with(REFUSED), "{file}: {said}");
         assert_eq!(fs::read_to_string(home.at(file)).unwrap(), another);
     }
 }
@@ -395,6 +406,172 @@ fn a_directory_that_took_the_place_of_another_is_left_alone() {
     );
     let moved = home.at(".config/moved/opencode.json");
     assert_eq!(fs::read_to_string(moved).unwrap(), "{}");
+}
+
+/// A home whose Codex has these servers, and this program as well once it was told to add it.
+fn with_codex(servers: &[Value]) -> Home {
+    let home = Home::new();
+    for name in OWN {
+        fs::create_dir(home.at(name)).unwrap();
+    }
+    fs::create_dir(home.at(".codex")).unwrap();
+    symlink("/bin/sh", home.at("programs/codex")).unwrap();
+    let ours = codex_has("ai-usage-memory", program().to_str().unwrap(), &[]);
+    let (before, after) = (json!(servers), json!([servers, &[ours]].concat()));
+    let script = format!(
+        "if [ $1 = add ]; then : > added; exit; fi
+        if [ -e added ]; then printf '%s\\n' '{after}'; else printf '%s\\n' '{before}'; fi"
+    );
+    fs::write(home.at("work/mcp"), script).unwrap();
+    home
+}
+
+/// A server as Codex lists it.
+fn codex_has(name: &str, command: &str, arguments: &[&str]) -> Value {
+    let transport = json!({ "type": "stdio", "command": command, "args": arguments, "env": { "TOKEN": PRIVATE } });
+    json!({ "name": name, "enabled": true, "transport": transport })
+}
+
+fn with_project(servers: &Value) -> Home {
+    let home = Home::new();
+    for name in ["project", "state", "temporary", "work"] {
+        fs::create_dir(home.at(name)).unwrap();
+    }
+    fs::write(home.at(PROJECT), json!({ "mcpServers": servers }).to_string()).unwrap();
+    home
+}
+
+/// The code of a registration in this client, and what it says on both outputs.
+fn said(home: &Home, client: &str) -> (Option<i32>, String, String) {
+    let mut registration = register(home);
+    registration.arg(client);
+    if client == "json" {
+        registration.arg(home.at(PROJECT));
+    }
+    let output = registration.output().unwrap();
+    let [said, told] = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+    (output.status.code(), said, told)
+}
+
+/// Every person meets this whose client starts the tool server of the TypeScript application.
+#[test]
+fn whoever_has_another_entry_of_that_name_is_told_what_to_change() {
+    let old = ["/x/whisper/bun", "/x/whisper/apps/mcp/src/main.ts"];
+    let program = program();
+    let program = program.to_str().unwrap();
+    let mcp_servers =
+        json!({ "ai-usage-memory": { "command": old[0], "args": [old[1]], "env": { "TOKEN": PRIVATE } } });
+    let local = json!({ "type": "local", "command": old, "environment": { "TOKEN": PRIVATE } });
+    let in_servers = json!({ "mcp": { "servers": { "ai-usage-memory": local } } }).to_string();
+    let in_the_older_place = json!({ "mcp": { "ai-usage-memory": local } }).to_string();
+    let in_both_files = with_open_code("{}");
+    fs::write(
+        in_both_files.at(".config/opencode/opencode.jsonc"),
+        format!("// mine\n{in_servers}"),
+    )
+    .unwrap();
+    for (home, client, entry, setting) in [
+        (
+            with_codex(&[codex_has("ai-usage-memory", old[0], &old[1..])]),
+            "codex",
+            "config.toml of Codex has an entry [mcp_servers.ai-usage-memory]",
+            format!("command = \"{program}\" in it, take its args away and have it enabled"),
+        ),
+        (
+            with_project(&mcp_servers),
+            "json",
+            ".mcp.json has an entry mcpServers.ai-usage-memory",
+            format!("\"command\": \"{program}\" and \"args\": [] in it"),
+        ),
+        (
+            with_open_code(&in_servers),
+            "opencode",
+            "opencode.json of OpenCode has an entry mcp.servers.ai-usage-memory",
+            format!("\"command\": [\"{program}\"] in it and have it enabled"),
+        ),
+        (
+            with_open_code(&in_the_older_place),
+            "opencode",
+            "opencode.json of OpenCode has an entry mcp.ai-usage-memory",
+            format!("\"command\": [\"{program}\"] in it and have it enabled"),
+        ),
+        (
+            in_both_files,
+            "opencode",
+            "opencode.jsonc of OpenCode has an entry mcp.servers.ai-usage-memory",
+            format!("\"command\": [\"{program}\"] in it and have it enabled"),
+        ),
+    ] {
+        let expected = format!(
+            "ai-usage MCP registration changed nothing: {entry} that differs from the one of this program.\n\
+             To have that entry start this program, set {setting}. If it has that already, nothing is left to do.\n\
+             Edit it, do not delete it: whatever else is below it, such as the approval of a tool, would go with it.\n"
+        );
+        assert_eq!(said(&home, client), (Some(2), REFUSED.to_owned(), expected));
+    }
+}
+
+/// The guide has people call it `ai-usage`, and then the client has both servers.
+#[test]
+fn whoever_has_the_old_server_under_another_name_is_told_that_there_are_two() {
+    const OLD: [&str; 2] = ["bun", "/x/whisper/apps/mcp/src/main.ts"];
+    let program = program();
+    let program = program.to_str().unwrap();
+    let project = json!({ "whisper": { "command": OLD[0], "args": ["--no-env-file", OLD[1]] } });
+    let other = json!({ "type": "local", "command": ["bun", "/x/whisper/main.ts"] });
+    let old = json!({ "type": "local", "command": OLD });
+    for (home, client, file, setting) in [
+        (
+            with_codex(&[
+                codex_has("other", "bun", &["run"]),
+                codex_has(PRIVATE, OLD[0], &OLD[1..]),
+            ]),
+            "codex",
+            "config.toml of Codex",
+            format!("command = \"{program}\" in it, take its args away and have it enabled"),
+        ),
+        (
+            with_project(&project),
+            "json",
+            ".mcp.json",
+            format!("\"command\": \"{program}\" and \"args\": [] in it"),
+        ),
+        (
+            with_open_code(&json!({ "mcp": { "servers": { "other": other, "whisper": old } } }).to_string()),
+            "opencode",
+            "opencode.json of OpenCode",
+            format!("\"command\": [\"{program}\"] in it and have it enabled"),
+        ),
+        (
+            with_open_code(&json!({ "mcp": { "whisper": old } }).to_string()),
+            "opencode",
+            "opencode.json of OpenCode",
+            format!("\"command\": [\"{program}\"] in it and have it enabled"),
+        ),
+    ] {
+        let expected = format!(
+            "{file} also has an entry that starts an apps/mcp/src/main.ts. If that is the earlier tool server of \
+             ai-usage, the client has the same tools twice: keep one of the two.\n\
+             To keep that entry with whatever else is below it, set {setting}. Then delete ai-usage-memory.\n"
+        );
+        // It is registered as before, and told each time.
+        assert_eq!(said(&home, client), (Some(0), CREATED.to_owned(), expected.clone()));
+        assert_eq!(said(&home, client), (Some(0), UNCHANGED.to_owned(), expected));
+    }
+
+    // Nothing starts it there.
+    let mut off = codex_has(PRIVATE, OLD[0], &OLD[1..]);
+    off["enabled"] = json!(false);
+    let disabled = json!({ "type": "local", "command": OLD, "disabled": true });
+    for (home, client) in [
+        (with_codex(&[off]), "codex"),
+        (
+            with_open_code(&json!({ "mcp": { "servers": { "whisper": disabled } } }).to_string()),
+            "opencode",
+        ),
+    ] {
+        assert_eq!(said(&home, client), (Some(0), CREATED.to_owned(), String::new()));
+    }
 }
 
 /// The terminal tells this program alone to stop, for Codex is no part of its group.
