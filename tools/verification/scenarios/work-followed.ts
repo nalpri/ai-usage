@@ -69,7 +69,7 @@ export const waitsIn = (observation: Observation): Readonly<Record<string, reado
         `${title}`,
         ['first', 'later'].map((action) => {
           const task = tasksIn(observation, action).find((other) => other.thread_id === thread_id) ?? {};
-          return `${task.follow_state} ${task.follow_revision}${task.waiting_on_json === null ? '' : ', for a review'}`;
+          return `${task.follow_state} ${task.follow_revision}${task.waiting_on_json === null ? '' : ', for something'}`;
         }),
       ]),
   );
@@ -100,7 +100,7 @@ export const saying = (
 });
 
 /** The recorded store knows how far a rollout was read by its path, which begins with the home directory of that time. */
-const WITHOUT_A_HOME = "DELETE FROM provider_quota_source_state WHERE source_key = 'codex-rollout'";
+export const WITHOUT_A_HOME = "DELETE FROM provider_quota_source_state WHERE source_key = 'codex-rollout'";
 
 /** GitHub is asked twice about the requests of such a store, and says something else the second time. */
 export const askedTwice = ({

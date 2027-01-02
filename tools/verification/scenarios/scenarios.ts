@@ -11,6 +11,13 @@ import { collectionCodexQuotas } from './collection-codex-quotas';
 import { collectionCursorExports } from './collection-cursor-exports';
 import { collectionCursorHistories } from './collection-cursor-histories';
 import { collectionDesktopRegistry } from './collection-desktop-registry';
+import { collectionJiraIssues } from './collection-jira-issues';
+import { collectionJiraIssuesKilled } from './collection-jira-issues-killed';
+import {
+  collectionJiraIssuesRefused,
+  collectionJiraIssuesTooSlow,
+  collectionJiraIssuesWithoutAcli,
+} from './collection-jira-issues-refused';
 import { collectionOpencodeHistories } from './collection-opencode-histories';
 import {
   collectionPullRequests,
@@ -41,6 +48,7 @@ import { storeRefusedVersions } from './store-refused-versions';
 import { webFileTransfer } from './web-file-transfer';
 import { webSkillChanges } from './web-skill-changes';
 import { webWork } from './web-work';
+import { workJiraIssues, workJiraIssuesMany } from './work-jira-issues';
 import { workPullRequestWaits } from './work-pull-request-waits';
 import { workPullRequests } from './work-pull-requests';
 import { workReviewAttempts } from './work-review-attempts';
@@ -85,6 +93,11 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionPullRequestsRefused,
   collectionPullRequestsTooSlow,
   collectionPullRequestsWithoutGh,
+  collectionJiraIssues,
+  collectionJiraIssuesRefused,
+  collectionJiraIssuesKilled,
+  collectionJiraIssuesTooSlow,
+  collectionJiraIssuesWithoutAcli,
   collectionRtkSavings,
   collectionSkills,
   storeRefusedVersions,
@@ -93,6 +106,8 @@ export const SCENARIOS: readonly Scenario[] = [
   webWork,
   workPullRequests,
   workPullRequestWaits,
+  workJiraIssues,
+  workJiraIssuesMany,
   workReviewAttempts,
   workReviewInterruptions,
   workReviewOutcomes,

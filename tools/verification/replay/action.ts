@@ -51,8 +51,16 @@ export type SingleAction =
       readonly input?: JsonValue;
       readonly kind: 'cli';
     }
-  /** One engine command in a process of its own, given as the raw text it receives. It may be killed on the way. */
-  | { readonly interruptedAt?: InterruptionPoint; readonly kind: 'engine-once'; readonly request: string }
+  /**
+   * One engine command in a process of its own, given as the raw text it receives. It may be killed on the way: at a
+   * point of its own, or, with `isKilledByTool`, by an answer of a fake tool that ends its caller.
+   */
+  | {
+      readonly interruptedAt?: InterruptionPoint;
+      readonly isKilledByTool?: true;
+      readonly kind: 'engine-once';
+      readonly request: string;
+    }
   /**
    * Requests to a serving engine's private endpoint. With `isToldToEndMeanwhile` the engine is told to end while it
    * renames the machine, as one of them asks: that cannot be over before, because the harness holds the file it writes.

@@ -13,6 +13,7 @@ import { h10 } from './h10';
 import { h11 } from './h11';
 import { h12 } from './h12';
 import { h13 } from './h13';
+import { h14 } from './h14';
 import { h15 } from './h15';
 import { h16 } from './h16';
 import { h17 } from './h17';
@@ -33,6 +34,7 @@ export const PACKETS: Readonly<Record<string, PacketImplementation>> = {
   H11: h11,
   H12: h12,
   H13: h13,
+  H14: h14,
   H15: h15,
   H16: h16,
   H17: h17,
