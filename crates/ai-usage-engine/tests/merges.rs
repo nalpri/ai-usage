@@ -171,49 +171,47 @@ async fn a_file_of_another_machine_is_previewed_and_taken_in_once() {
     assert!(events.iter().all(|line| !line.contains(MARK)));
 }
 
-/// Takes a file in, and gives what the log says of it.
-async fn told_of(machine: &Machine, text: &str) -> Value {
-    let previewed = preview(machine, hand(machine, "one", text)).await.unwrap();
-    let (token, digest) = (&previewed.confirmation_token, &previewed.document_digest);
-    let taken_in = confirm(machine, hand(machine, "one", text), token, digest).await;
-    assert_eq!(taken_in, Ok(Output::None));
-    let events = story::events(machine);
-    let merge = events
-        .iter()
-        .rfind(|event| event["annotations"]["command"] == "confirm-merge");
-    merge.unwrap()["annotations"].clone()
-}
-
 /// The identity of a machine is a number that says nothing of its owner. Another file can have any text there.
 #[tokio::test]
 async fn the_log_has_the_identity_of_another_machine_only_when_it_is_one() {
     let machine = Machine::new(CLIENT);
     let engine = machine.serve().await;
     let one = "20000000-0000-4000-8000-00000000000a";
-    let told = told_of(&machine, &file_of(one, 1, 1)).await;
-    assert_eq!(told["originMachineId"], one);
-    assert_eq!(told.get("originMachineIdHash"), None);
-    for other in [
+    let others = [
         "desk-of-person",
         "20000000-0000-4000-8000-00000000000a-person",
         "20000000-0000-4000-8000-00000000000g",
         "200000000000400080000000000000000000",
-    ] {
-        let told = told_of(&machine, &file_of(other, 1, 1)).await;
-        assert_eq!(told.get("originMachineId"), None, "{other}");
-        assert_eq!(
-            told["originMachineIdHash"],
-            sha256_hex(other).get(..16).unwrap(),
-            "{other}"
-        );
-        assert!(
-            story::lines(&machine).iter().all(|line| !line.contains(other)),
-            "{other}"
-        );
+    ];
+    for id in std::iter::once(one).chain(others) {
+        let text = file_of(id, 1, 1);
+        let previewed = preview(&machine, hand(&machine, "one", &text)).await.unwrap();
+        let (token, digest) = (&previewed.confirmation_token, &previewed.document_digest);
+        let taken_in = confirm(&machine, hand(&machine, "one", &text), token, digest).await;
+        assert_eq!(taken_in, Ok(Output::None), "{id}");
     }
+    // The last events may be written after the answers.
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0));
     assert!(!said.contains("person"), "{said}");
+    let events = story::events(&machine);
+    let merges = events
+        .iter()
+        .map(|event| &event["annotations"])
+        .filter(|told| told["command"] == "confirm-merge");
+    let mut told: Vec<(Option<&str>, Option<&str>)> = merges
+        .map(|told| (told["originMachineId"].as_str(), told["originMachineIdHash"].as_str()))
+        .collect();
+    let hashes = others.map(|id| sha256_hex(id).get(..16).unwrap().to_owned());
+    let mut expected = vec![(Some(one), None)];
+    expected.extend(hashes.iter().map(|hash| (None, Some(hash.as_str()))));
+    told.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(told, expected);
+    let lines = story::lines(&machine);
+    for other in others {
+        assert!(lines.iter().all(|line| !line.contains(other)), "{other}");
+    }
 }
 
 /// What was stored is stored. That its file is still there is for the log, and no reason to keep the report as it was.
