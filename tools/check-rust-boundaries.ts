@@ -50,6 +50,42 @@ const GATED_REACH: ReadonlyMap<string, { readonly gate: string; readonly name: s
   ['ai-usage-web', { gate: SESSION_DETAIL, name: SOURCES }],
 ]);
 
+/**
+ * All that the gate makes public, as its sources write it. Whoever opens more of a history to the web server adds it here,
+ * where a review sees it.
+ *
+ * The list is held against the text of the files below `src`. So the check does not see what a macro writes or exports,
+ * what one of these types hands on through a trait, or a file that `#[path]` or `include!` takes from elsewhere. Nor does
+ * it see that a listed name means another type now, or that `read` tells more than it did.
+ */
+const SESSION_DETAIL_SURFACE: readonly string[] = [
+  "const fn label(self) -> &'static str",
+  'detail: SessionDetail',
+  'enum Consistency { MatchesReport { checked_fields: Vec<Field> }, DiffersFromReport { checked_fields: Vec<Field>, differing_fields: Vec<Field> }, CannotCompare { checked_fields: Vec<Field>, reason: NotCompared } }',
+  'enum Field { Calls, Duration, ModelAttribution, Coverage, Tokens, Tools, Turns }',
+  'enum Harness { Claude, Codex, OpenCode }',
+  'enum NotCompared { InsufficientComparableFacts }',
+  'enum Unread { Cancelled, Unreadable }',
+  'facts: Facts',
+  'fn compared_with(&self, history: &Self) -> Consistency',
+  'fn of_key(key: &str) -> Option<Self>',
+  'fn of_row(row: &Value) -> Option<Self>',
+  'fn read(home: &Path, harness: Harness, source_session_id: &str, clock: &Clock, cancellation: &CancellationToken) -> Result<Option<LocalSession>, Unread>',
+  'struct Facts',
+  'struct LocalSession',
+  'struct SessionDetail',
+  'use detail::SessionDetail',
+  'use facts::{Consistency, Facts, Field, NotCompared}',
+];
+
+/** Comments and attributes. */
+const ASIDES = /\/\/.*$|#\[[^\]]*\]/gm;
+/** An enum with its variants, a whole re-export, a field, and of anything else what stands before its body. */
+const PUBLIC = /\bpub\s+(enum (?:.|\n)*?\n\}|use [^;]*|\w+: .*|[^;{]*)/g;
+const SPACE = /\s+/g;
+/** What rustfmt adds when it breaks a list into lines. */
+const LINE_BREAKS = /,(?= ?[)}]|$)|(?<=\() | (?=\)|$)/g;
+
 const PROGRAMS = LAYERS.at(-1) ?? [];
 
 const VERIFICATION = 'verification';
@@ -299,6 +335,34 @@ export const findRustBoundaryProblems = (workspace: RustWorkspace): readonly str
   ];
 };
 
+const publicDeclarations = (source: string): readonly string[] =>
+  [...source.replace(ASIDES, '').matchAll(PUBLIC)].map(([, declaration = '']) =>
+    declaration.replace(SPACE, ' ').replace(LINE_BREAKS, ''),
+  );
+
+/** Where the sources of a crate make other things public than its list says. */
+export const findSurfaceProblems = (
+  name: string,
+  surface: readonly string[],
+  sources: readonly string[],
+): readonly string[] => {
+  const unlisted = sources.flatMap(publicDeclarations);
+  const gone: string[] = [];
+  for (const declaration of surface) {
+    const at = unlisted.indexOf(declaration);
+    if (at === -1) {
+      gone.push(declaration);
+    } else {
+      unlisted.splice(at, 1);
+    }
+  }
+  const list = 'on its list in tools/check-rust-boundaries.ts';
+  return [
+    ...gone.map((declaration) => `${name} does not have this, which is ${list}: pub ${declaration}`),
+    ...unlisted.map((declaration) => `${name} makes this public, which is not ${list}: pub ${declaration}`),
+  ];
+};
+
 const answerOf = async (root: string, command: readonly string[]): Promise<string> => {
   const child = Bun.spawn([...command], { cwd: root, stderr: 'inherit', stdout: 'pipe' });
   const [exitCode, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
@@ -320,6 +384,19 @@ const hostTarget = async (root: string): Promise<string> => {
   return host;
 };
 
+const readSources = async (metadata: CargoMetadata, name: string): Promise<readonly string[]> => {
+  const id = memberIds(metadata).get(name);
+  const crate = metadata.packages.find((candidate) => candidate.id === id);
+  if (crate === undefined) {
+    throw new Error(`${name} is no crate of the workspace.`);
+  }
+  const files = new Bun.Glob('**/*.rs').scan({
+    absolute: true,
+    cwd: path.join(path.dirname(crate.manifest_path), 'src'),
+  });
+  return await Promise.all((await Array.fromAsync(files)).sort().map((file) => readFile(file, 'utf8')));
+};
+
 if (import.meta.main) {
   const root = path.resolve(import.meta.dir, '..');
   const complete = await readMetadata(root, '--all-features');
@@ -338,7 +415,10 @@ if (import.meta.main) {
         return [id, isTable(manifest) ? manifest : {}];
       }),
   );
-  const problems = findRustBoundaryProblems({ complete, manifests: new Map(manifests), ordinary, verification });
+  const problems = [
+    ...findRustBoundaryProblems({ complete, manifests: new Map(manifests), ordinary, verification }),
+    ...findSurfaceProblems(SESSION_DETAIL, SESSION_DETAIL_SURFACE, await readSources(complete, SESSION_DETAIL)),
+  ];
   for (const problem of problems) {
     console.error(problem);
   }

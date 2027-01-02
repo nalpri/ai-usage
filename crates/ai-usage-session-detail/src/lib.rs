@@ -7,10 +7,10 @@
 //!
 //! `ai-usage-web` depends on it. The CLI and the MCP server never do, directly or not. It reaches neither the usage database
 //! nor the engine: what a report says of the Session comes from the caller, as [`Facts`].
-//! `tools/check-rust-boundaries.ts` holds which crate reaches which.
+//! `tools/check-rust-boundaries.ts` holds which crate reaches which, and the list of what is public here.
 //!
-//! The rest is for a review to see. Nothing of the sources is exported again. What a history holds is private, so no type
-//! that carries a part of it can be printed for debugging.
+//! The rest is for a review to see. Nothing of the sources is exported again, also not through a trait or a macro: that list
+//! does not have those. What a history holds is private, so no type that carries a part of it can be printed for debugging.
 
 mod detail;
 mod facts;
@@ -66,8 +66,9 @@ pub enum Unread {
     Unreadable,
 }
 
-impl From<session_analysis::Error> for Unread {
-    fn from(error: session_analysis::Error) -> Self {
+impl Unread {
+    /// No `From`: a trait would tell everybody of an error of the sources.
+    fn of_sources(error: &session_analysis::Error) -> Self {
         match error {
             session_analysis::Error::Cancelled => Self::Cancelled,
             session_analysis::Error::Unreadable | session_analysis::Error::TooLarge => Self::Unreadable,
@@ -95,8 +96,9 @@ pub fn read(
         Harness::Codex => session_analysis::Harness::Codex,
         Harness::OpenCode => session_analysis::Harness::OpenCode,
     };
-    let analysis = session_analysis::read(home, harness, source_session_id, clock, cancellation)?;
+    let analysis = session_analysis::read(home, harness, source_session_id, clock, cancellation);
     analysis
+        .map_err(|error| Unread::of_sources(&error))?
         .map(|analysis| checked(analysis, source_session_id).ok_or(Unread::Unreadable))
         .transpose()
 }
