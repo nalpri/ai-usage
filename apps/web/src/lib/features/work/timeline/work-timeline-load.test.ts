@@ -12,7 +12,7 @@ import {
 } from '@ai-usage/web-contract/work-threads';
 import { ORPCError } from '@orpc/client';
 import { QueryClient } from '@tanstack/svelte-query';
-import { createSyntheticWorkThreadStore } from '../../../../server/work-threads-e2e-fixture.server';
+import { createSyntheticWorkThreadStore } from '../../../../../e2e/fixtures/work-threads-e2e-fixture.server';
 import { collectionSwrKey } from '../../../query/keys';
 import {
   invalidateWorkThreadListQueries,

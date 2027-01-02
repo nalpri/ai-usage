@@ -13,7 +13,7 @@ const skill = (name: string): WireSourceSkill => ({
   description: `${name} synthetic description`,
   diagnostics: [],
   enabled: true,
-  manifest: { description: `${name} synthetic description`, fields: [], markdown: `# ${name}\n`, name },
+  manifest: { description: `${name} synthetic description`, fields: [], markdown: '', name },
   name,
   path: `/synthetic/source/skills/${name}`,
   skillMdPath: `/synthetic/source/skills/${name}/SKILL.md`,

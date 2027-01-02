@@ -21,6 +21,14 @@ import {
   parseWorkThreadsDetailOutput,
   parseWorkThreadsListOutput,
 } from '@ai-usage/web-contract/work-threads';
+import {
+  createSyntheticWorkThreadStore,
+  getSyntheticWorkThreadPorts,
+  syntheticWorkThreadSeed,
+  WORK_THREADS_FIXTURE_IDS,
+  WORK_THREADS_SYNTHETIC_MACHINE,
+  WORK_THREADS_SYNTHETIC_NOW,
+} from '../../e2e/fixtures/work-threads-e2e-fixture.server';
 import { threadSituationCopy } from '../lib/features/work/work-thread-model';
 import { WorkThreadServiceUnavailableError } from '../lib/server/rpc/work-threads';
 import {
@@ -31,14 +39,6 @@ import {
   readWorkThreadListForServer,
   type WorkThreadServerPorts,
 } from './work-threads.server';
-import {
-  createSyntheticWorkThreadStore,
-  getSyntheticWorkThreadPorts,
-  syntheticWorkThreadSeed,
-  WORK_THREADS_FIXTURE_IDS,
-  WORK_THREADS_SYNTHETIC_MACHINE,
-  WORK_THREADS_SYNTHETIC_NOW,
-} from './work-threads-e2e-fixture.server';
 
 const query: WorkThreadListQuery = { cursor: null, limit: 50, project: null, search: null, tab: 'open' };
 const close = (

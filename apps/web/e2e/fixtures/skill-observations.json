@@ -1,0 +1,220 @@
+{
+  "harnessIncompleteness": {
+    "exposure": [],
+    "exposureUnattributed": false,
+    "invocation": [],
+    "invocationUnattributed": false
+  },
+  "harnesses": [
+    {
+      "harnessKey": "claude",
+      "label": "Claude Code",
+      "observability": "observable"
+    },
+    {
+      "harnessKey": "codex",
+      "label": "Codex",
+      "observability": "observable"
+    },
+    {
+      "harnessKey": "opencode",
+      "label": "OpenCode",
+      "observability": "observable"
+    },
+    {
+      "harnessKey": "cursor",
+      "label": "Cursor",
+      "observability": "not-observable"
+    }
+  ],
+  "invocationLowerBound": false,
+  "lowerBound": false,
+  "producerCompletenessMissing": false,
+  "producerProofValidUntil": "2099-01-01T00:00:00.000Z",
+  "skills": [
+    {
+      "deletionCandidate": false,
+      "lastObservedAt": "2026-08-01T09:07:00.000Z",
+      "managed": true,
+      "projectedEverywhere": false,
+      "resolvedPaths": ["/fixture/source/skills/alpha-skill"],
+      "resolvedPathsTruncated": false,
+      "skillName": "alpha-skill",
+      "tallies": [
+        {
+          "count": 3,
+          "harnessKey": "claude",
+          "harnessLabel": "Claude Code",
+          "lastObservedAt": "2026-08-01T09:03:00.000Z",
+          "tier": "declared"
+        },
+        {
+          "count": 1,
+          "harnessKey": "codex",
+          "harnessLabel": "Codex",
+          "lastObservedAt": "2026-08-01T09:07:00.000Z",
+          "tier": "inferred"
+        },
+        {
+          "count": 2,
+          "harnessKey": "codex",
+          "harnessLabel": "Codex",
+          "lastObservedAt": "2026-08-01T09:06:00.000Z",
+          "tier": "exposed"
+        },
+        {
+          "count": 1,
+          "harnessKey": "opencode",
+          "harnessLabel": "OpenCode",
+          "lastObservedAt": "2026-08-01T09:04:00.000Z",
+          "tier": "declared"
+        }
+      ],
+      "unmanagedResidence": null,
+      "verdict": "invoked",
+      "verdictProvisional": false
+    },
+    {
+      "deletionCandidate": false,
+      "lastObservedAt": "2026-08-01T09:08:00.000Z",
+      "managed": false,
+      "projectedEverywhere": false,
+      "resolvedPaths": [],
+      "resolvedPathsTruncated": false,
+      "skillName": "artifact-design",
+      "tallies": [
+        {
+          "count": 1,
+          "harnessKey": "claude",
+          "harnessLabel": "Claude Code",
+          "lastObservedAt": "2026-08-01T09:08:00.000Z",
+          "tier": "declared"
+        }
+      ],
+      "unmanagedResidence": "external",
+      "verdict": "invoked-unmanaged",
+      "verdictProvisional": false
+    },
+    {
+      "deletionCandidate": true,
+      "lastObservedAt": null,
+      "managed": true,
+      "projectedEverywhere": true,
+      "resolvedPaths": [],
+      "resolvedPathsTruncated": false,
+      "skillName": "beta-skill",
+      "tallies": [],
+      "unmanagedResidence": null,
+      "verdict": "never-observed",
+      "verdictProvisional": false
+    },
+    {
+      "deletionCandidate": false,
+      "lastObservedAt": "2026-08-01T09:11:00.000Z",
+      "managed": false,
+      "projectedEverywhere": false,
+      "resolvedPaths": [],
+      "resolvedPathsTruncated": false,
+      "skillName": "imagegen",
+      "tallies": [
+        {
+          "count": 1,
+          "harnessKey": "codex",
+          "harnessLabel": "Codex",
+          "lastObservedAt": "2026-08-01T09:11:00.000Z",
+          "tier": "exposed"
+        }
+      ],
+      "unmanagedResidence": "external",
+      "verdict": "offered-only",
+      "verdictProvisional": false
+    },
+    {
+      "deletionCandidate": false,
+      "lastObservedAt": "2026-08-01T09:15:00.000Z",
+      "managed": false,
+      "projectedEverywhere": false,
+      "resolvedPaths": ["/fixture/targets/codex/legacy-local-copy"],
+      "resolvedPathsTruncated": false,
+      "skillName": "legacy-local-copy",
+      "tallies": [
+        {
+          "count": 1,
+          "harnessKey": "claude",
+          "harnessLabel": "Claude Code",
+          "lastObservedAt": "2026-08-01T09:14:00.000Z",
+          "tier": "declared"
+        },
+        {
+          "count": 1,
+          "harnessKey": "codex",
+          "harnessLabel": "Codex",
+          "lastObservedAt": "2026-08-01T09:15:00.000Z",
+          "tier": "inferred"
+        }
+      ],
+      "unmanagedResidence": "runtime-installed",
+      "verdict": "invoked-unmanaged",
+      "verdictProvisional": false
+    },
+    {
+      "deletionCandidate": false,
+      "lastObservedAt": "2026-08-01T09:10:00.000Z",
+      "managed": false,
+      "projectedEverywhere": false,
+      "resolvedPaths": [],
+      "resolvedPathsTruncated": false,
+      "skillName": "pr-review",
+      "tallies": [
+        {
+          "count": 1,
+          "harnessKey": "codex",
+          "harnessLabel": "Codex",
+          "lastObservedAt": "2026-08-01T09:10:00.000Z",
+          "tier": "inferred"
+        },
+        {
+          "count": 1,
+          "harnessKey": "codex",
+          "harnessLabel": "Codex",
+          "lastObservedAt": "2026-08-01T09:09:00.000Z",
+          "tier": "exposed"
+        }
+      ],
+      "unmanagedResidence": "external",
+      "verdict": "invoked-unmanaged",
+      "verdictProvisional": false
+    },
+    {
+      "deletionCandidate": false,
+      "lastObservedAt": "2026-08-01T09:13:00.000Z",
+      "managed": false,
+      "projectedEverywhere": false,
+      "resolvedPaths": [
+        "/fixture/projects/opaque-project-source/.agents/skills/skill-name"
+      ],
+      "resolvedPathsTruncated": false,
+      "skillName": "skill-name",
+      "tallies": [
+        {
+          "count": 1,
+          "harnessKey": "codex",
+          "harnessLabel": "Codex",
+          "lastObservedAt": "2026-08-01T09:13:00.000Z",
+          "tier": "inferred"
+        },
+        {
+          "count": 1,
+          "harnessKey": "opencode",
+          "harnessLabel": "OpenCode",
+          "lastObservedAt": "2026-08-01T09:12:00.000Z",
+          "tier": "declared"
+        }
+      ],
+      "unmanagedResidence": "project-owned",
+      "verdict": "invoked-unmanaged",
+      "verdictProvisional": false
+    }
+  ],
+  "skipped": 0
+}

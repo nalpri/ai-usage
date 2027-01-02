@@ -6,6 +6,7 @@ import {
 } from '@ai-usage/report-core/test-fixtures/claude-desktop-sessions';
 import type { WorkRoot } from '@ai-usage/report-core/work-attention';
 import { parseWorkAttentionOutput } from '@ai-usage/web-contract/work';
+import recorded from '../../e2e/fixtures/work-attention.json' with { type: 'json' };
 import {
   readE2EWorkAttention,
   WORK_ATTENTION_E2E_CODEX_ORPHAN_TITLE,
@@ -36,6 +37,11 @@ const readFixture = async () => ({ data: await readE2EWorkAttention({ machineId:
 const kindsOf = (root: WorkRoot | undefined): string[] | undefined => root?.interpretations.map(({ kind }) => kind);
 
 describe('work attention e2e fixture', () => {
+  test('is what the server of the browser tests answers', async () => {
+    const asked = await readE2EWorkAttention({ limit: 100, machineId: null });
+    expect(parseWorkAttentionOutput(recorded)).toEqual(parseWorkAttentionOutput(JSON.parse(JSON.stringify(asked))));
+  });
+
   test('confronts the representative registry with synthetic external facts', async () => {
     const result = await readFixture();
     // The fixture must cross the wire contract exactly as a live dataset would.

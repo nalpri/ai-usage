@@ -133,7 +133,7 @@ const adaptSkillsCapability = (adapter: SkillsServerAdapter): SkillsCapability =
 });
 
 const e2eSkillsAdapter = async (variant: E2ESkillsFixtureVariant = 'extended'): Promise<SkillsServerAdapter> => {
-  const fixture = await import('../../../server/skills-e2e-fixture.server');
+  const fixture = await import('../../../../e2e/fixtures/skills-e2e-fixture.server');
   const extended = variant === 'extended';
   return {
     createTargetDirectory: fixture.createE2ESkillTargetDirectory,

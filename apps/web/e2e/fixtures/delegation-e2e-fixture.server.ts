@@ -17,11 +17,6 @@ import { isLiveDelegationState } from '@ai-usage/report-core/delegation-vocabula
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import { parseReviewTargetDeclarations } from '@ai-usage/report-core/work-attempts';
 import { type ExecutorObservation, parseExecutorDeclarations } from '@ai-usage/report-core/work-executors';
-import type {
-  DelegationCatalogObservation,
-  DelegationCatalogTallyEntry,
-  DelegationModelTallyRow,
-} from '@ai-usage/usage-store/reader';
 import {
   DELEGATION_WEB_BOUNDS,
   type DelegationJobsInput,
@@ -30,21 +25,22 @@ import {
   type DelegationSettingsView,
   type DelegationSimulateInput,
 } from '@ai-usage/web-contract/delegation';
-import type { DelegationOutcome } from '../lib/server/rpc/delegation';
 import {
   assembleDelegationSettings,
   catalogTallyEntries,
+  type DelegationCatalogObservation,
+  type DelegationCatalogTallyEntry,
   type DelegationDeclarationsRead,
   type DelegationJobWebView,
+  type DelegationModelTallyRow,
   projectDelegationJobWebView,
   simulationRequest,
-} from './delegation.server';
+} from './delegation-settings.server';
 
 /**
  * The e2e composition of the `delegation` namespace: deterministic data held in memory for the
- * process, run through the production assembly, projection and qualification code. The web app
- * may not import the engine or the store writer, so the only link live mode has and this one
- * lacks is the engine round trip.
+ * process, run through the assembly and projection of `delegation-settings.server.ts` and the
+ * qualification of report-core. There is no engine: what an engine would write stays in memory.
  *
  * What it answers:
  * - `settings`: two declared routes on one fixture machine, Claude Code `personal` (context
@@ -420,9 +416,18 @@ export const e2eDelegationSettings = async (): Promise<DelegationSettingsView> =
 export const simulateE2EDelegation = (input: DelegationSimulateInput): Promise<DelegationQualification> =>
   qualify(simulationRequest(input), 'simulation', E2E_DELEGATION_NOW);
 
-export const saveE2EDelegationSettings = async (
-  input: DelegationSaveSettingsInput,
-): Promise<DelegationOutcome<DelegationSaveSettingsOutput>> => {
+/** What came of a save: the written revision, or why nothing was written. */
+type DelegationSaved =
+  | { readonly data: DelegationSaveSettingsOutput; readonly kind: 'ok' }
+  | { readonly kind: 'conflict'; readonly message: string; readonly revision: string }
+  | {
+      readonly issues: readonly { readonly path: string; readonly reason: string }[];
+      readonly kind: 'invalid-input';
+      readonly message: string;
+      readonly reason: string;
+    };
+
+export const saveE2EDelegationSettings = async (input: DelegationSaveSettingsInput): Promise<DelegationSaved> => {
   const current = await readDeclared();
   if (input.expectedRevision !== current.revisions.policyRevision) {
     return {
