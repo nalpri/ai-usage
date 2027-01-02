@@ -1,0 +1,9 @@
+{
+  "$schema": "./crates/ai-usage-config/ai-usage.config.schema.json",
+  "cursor": {
+    "usageExportDir": "./.ai-usage/cursor-exports",
+    "clusterGapMs": 300000,
+    "reconcileWindowMs": 180000,
+    "maxSessionSpanMs": 3600000
+  }
+}
