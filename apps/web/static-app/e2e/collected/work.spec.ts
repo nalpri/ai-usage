@@ -4,40 +4,28 @@ import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import { parseWorkAttentionOutput } from '@ai-usage/web-contract/work';
 import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import { settleAnimations } from '../../../e2e/settle-animations';
+import { isOperation, pathOf } from './api';
 import { expect, test } from './browser-test';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
-import { settleAnimations } from './settle-animations';
 
 /**
- * The Work resume surface on the production path. The disposable HOME carries a native Claude
- * Desktop session registry (`seedHarnessHome` with `claudeDesktopSessions: 'representative'`: 30
- * roots, 20 children, one unsupported file); the supervised engine collects it through
- * `claude.desktop-sessions` into `claude_desktop_sessions`, then observes the pull requests the
- * registry declared through the fixture's `gh` (`github.pull-requests`) and the checkouts it named
- * through `git status` (`checkouts.status`); `report-data` reads it all back for the
- * `work.attention` procedure; the browser renders what the procedure answered. Every business
- * assertion below rests on a value that crossed that chain. The server runs in live mode, so the
- * synthetic datasets of the demo and e2e runtimes are never consulted.
+ * The Work page over what the engine collects itself. The home has the session list of Claude Desktop: 30 roots, 20
+ * children and one file that cannot be read. The engine reads it, asks the `gh` of the machine about the pull requests that
+ * it names, and `git status` about the checkouts. What a test expects of the page went through all of that.
  *
- * Titles, questions and ids are the generator's
- * (`packages/report-core/src/claude-desktop-sessions.test-fixture.ts`); ages read against the pinned
- * production clock (2026-07-03T12:00Z), which the registry epoch is aligned with, in Europe/Paris.
- * The fixture `gh` answers OPEN / REVIEW_REQUIRED / no checks for every number, so each declared
- * pull request (#117, #118, #90) is observed awaiting review; the seeded repository is a clean
- * checkout and none of the worktrees the registry names (`checkout-3`, the children's own) exists
- * on disk. No Jira tooling is on the fixture's PATH, so the Jira producer observes nothing. Every
- * root is labelled by the repository directory, joined or not; the one joined root shows the
- * report's own, machine-qualified label apart ("report project: …") and nowhere else.
+ * Titles, questions and ids are those of `packages/report-core/src/claude-desktop-sessions.test-fixture.ts`. Ages are read
+ * at noon on 3 July 2026, shown in Europe/Paris. `gh` answers OPEN, REVIEW_REQUIRED and no checks for every number, so each
+ * declared pull request (#117, #118, #90) waits for a review. The repository is a clean checkout, and none of the worktrees
+ * that the list names exists. There is no Jira, so nothing is observed there. Every root is labelled by the directory of its
+ * repository, joined or not. The one joined root shows the label of the report apart ("report project: …"), with the machine.
  *
- * The same HOME seeds 205 Codex rollouts (the session-scroll fixture: a root with a delegated child
- * on 2026-07-02 and 203 sessions in `/work/fixture-pagination` the morning of the pinned day).
- * Codex declares no turn status (ADR 0059): the read takes the Codex budget of its most recent
- * served families (20), ranks them after every Desktop root, each with its wait unknown; the other
- * 184 are counted ("20 of 204 Codex campaigns shown"), never shown as nothing pending.
+ * The same home has 205 rollouts of Codex: a root with a child on 2 July, and 203 Sessions in `/work/fixture-pagination` the
+ * morning after. Codex declares no state of a turn (ADR 0059): the page takes its 20 most recent families, after every root
+ * of Desktop, each with its wait unknown. The other 184 are counted ("20 of 204 Codex campaigns shown"), never shown as
+ * nothing pending.
  */
 
 const CAPTURES_DIRECTORY_ENV = 'AI_USAGE_WORK_CAPTURES_DIR';
-const DEFAULT_ORIGIN = 'http://127.0.0.1:4175';
 const DESKTOP_COLLECTION_TIMEOUT_MS = 60_000;
 /**
  * The registry seeds 30 roots. The 30-day window hides the one older root whose family declared
@@ -133,8 +121,7 @@ const SESSION_DETAIL_PATTERN = /^\/sessions\//;
 const SESSION_DETAIL_PATTERN_URL = /\/sessions\//;
 const PULL_REQUESTS_OBSERVED_PATTERN = /Pull requests: [1-9]\d*\s+observed/;
 const CHECKOUTS_OBSERVED_PATTERN = /Checkouts: [1-9]\d*\s+observed/;
-const RPC_PATH_PREFIX = '/rpc/';
-const WORK_ATTENTION_PATH = '/rpc/work/attention';
+const WORK_ATTENTION_PATH = pathOf('work/attention');
 
 const waitForHydratedWork = async (page: Page): Promise<void> => {
   await expect(page.locator('main[data-route-shell="work"][data-work-hydrated="true"]')).toBeVisible({
@@ -197,13 +184,13 @@ const waitForCollectedWork = async (request: APIRequestContext): Promise<void> =
     .poll(
       async () => {
         const response = await request.post(WORK_ATTENTION_PATH, {
-          data: encodeRpcResponseBody({ limit: 100, machineId: null }),
+          data: JSON.stringify({ limit: 100, machineId: null }),
           headers: { 'content-type': 'application/json' },
         });
         if (!response.ok()) {
           return { status: response.status() };
         }
-        const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
+        const output = parseWorkAttentionOutput(JSON.parse(await response.text()));
         const { coverage } = output;
         return {
           checkoutsObserved: coverage.checkouts.lastRunAt !== null && coverage.checkouts.observed >= 1,
@@ -231,12 +218,12 @@ const openWorkRoot = async (page: Page, rootId: string): Promise<Locator> => {
 };
 
 test('renders the collected registry and its observed facts as a resume surface, searchable, with history-safe detail and routing', async ({
-  baseURL,
+  machine,
   page,
   request,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const tracked = trackRequests(page, new URL(baseURL ?? DEFAULT_ORIGIN).origin);
+  const tracked = trackRequests(page, machine.origin);
   await waitForCollectedWork(request);
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);
@@ -434,12 +421,10 @@ test('renders the collected registry and its observed facts as a resume surface,
   await expect(aside.locator('[data-work-detail]')).toHaveCount(0);
   await expect(blocked).toBeFocused();
 
-  // Nothing left the machine. The page load's read of the dataset is the server-rendered one; the
-  // browser revalidates it at most once, and only because the fixture server's pinned clock makes
-  // the hydrated answer look stale to a browser on the real clock (collection-facts policy).
+  // Nothing left the machine, and the page asked for its list once.
   expect(tracked.offsite).toEqual([]);
-  expect(tracked.posts.filter((pathname) => pathname === WORK_ATTENTION_PATH).length).toBeLessThanOrEqual(1);
-  expect(tracked.posts.filter((pathname) => !pathname.startsWith(RPC_PATH_PREFIX))).toEqual([]);
+  expect(tracked.posts.filter((pathname) => pathname === WORK_ATTENTION_PATH)).toHaveLength(1);
+  expect(tracked.posts.filter((pathname) => !isOperation(pathname))).toEqual([]);
 });
 
 test('shows the collected Codex sessions apart, wait unknown, each opening its own served Session (ADR 0059)', async ({
@@ -449,11 +434,11 @@ test('shows the collected Codex sessions apart, wait unknown, each opening its o
   await page.setViewportSize({ width: 1440, height: 900 });
   await waitForCollectedWork(request);
   const response = await request.post(WORK_ATTENTION_PATH, {
-    data: encodeRpcResponseBody({ limit: PAGE_LIMIT, machineId: null }),
+    data: JSON.stringify({ limit: PAGE_LIMIT, machineId: null }),
     headers: { 'content-type': 'application/json' },
   });
   expect(response.status()).toBe(200);
-  const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
+  const output = parseWorkAttentionOutput(JSON.parse(await response.text()));
   // From the native rollouts through the collector, the store and the served revision: one root per
   // Codex family, after every Desktop root, with nothing declared and its served Session attached.
   const codex = output.roots.filter((root) => root.key.harness === 'codex');

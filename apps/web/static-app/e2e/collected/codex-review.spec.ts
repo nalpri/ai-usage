@@ -1,66 +1,51 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import { parseWorkAttentionOutput } from '@ai-usage/web-contract/work';
+import { writeFile } from 'node:fs/promises';
 import { parseWorkAttemptsListOutput } from '@ai-usage/web-contract/work-attempts';
 import { parseWorkRoutingContext } from '@ai-usage/web-contract/work-routing';
 import AxeBuilder from '@axe-core/playwright';
+import type { APIRequestContext } from '@playwright/test';
+import { ask } from './api';
 import { expect, test } from './browser-test';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
-import { CODEX_JOURNEY_ACCOUNT, CODEX_JOURNEY_RECORD_ENV } from './work-codex-fixture';
+import { CODEX_ACCOUNT } from './reviews';
+import { COLLECTION_TIMEOUT_MS, waitForJoinedRoot } from './work-page';
 
 const projectThirty = /context-project=30/;
 const rootId = 'local_fixture-blocked-root';
 const target = { harness: 'claude', sourceSessionId: 'claude-fixture-025' };
 
-test('fake Codex native process: choose model, review, retrieve context, interrupt and keep partial output', async ({
-  page,
-  request,
-}, testInfo) => {
-  const recordPath = process.env[CODEX_JOURNEY_RECORD_ENV];
-  if (!recordPath) {
-    throw new Error('Codex fake journey requires its disposable fixture record');
-  }
-  const record = JSON.parse(await readFile(recordPath, 'utf8')) as { modePath: string; logPath: string };
-  const post = async (route: string, input: unknown) =>
-    await request.post(`/rpc/${route}`, {
-      data: encodeRpcResponseBody(input),
-      headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
-    });
-  await expect
-    .poll(
-      async () => {
-        const response = await post('work/attention', { limit: 100 });
-        // A failed read answers the procedure's declared error, not a dataset: not there yet.
-        if (!response.ok()) {
-          return false;
-        }
-        const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-        return output.roots.some((root) => root.desktopSessionId === rootId && root.session !== null);
-      },
-      { timeout: 60_000 },
-    )
-    .toBe(true);
+test.use({ profile: 'codex-reviews', viewport: { height: 1000, width: 1440 } });
+
+/** The engine has seen that Codex is signed in. Gives the time that it is for the server. */
+const waitForCodex = async (request: APIRequestContext): Promise<string> => {
   let serverNow = '';
   await expect
     .poll(
       async () => {
-        const response = await request.get(
-          `/rpc/workRouting/context?data=${encodeURIComponent(encodeRpcResponseBody({}))}`,
-        );
-        const context = parseWorkRoutingContext(decodeRpcResponseBody(await response.text()));
+        const response = await ask(request, 'workRouting/context', {});
+        const context = parseWorkRoutingContext(JSON.parse(await response.text()));
         serverNow = context.generatedAt;
         return context.executorObservations.some(
           (entry) => entry.harness === 'codex' && entry.authState === 'logged-in' && entry.accountFingerprint,
         );
       },
-      { timeout: 60_000 },
+      { timeout: COLLECTION_TIMEOUT_MS },
     )
     .toBe(true);
+  return serverNow;
+};
+
+test('a Codex that is given reviews: choose a model, review, retrieve a context, interrupt and keep partial output', async ({
+  machine,
+  page,
+  request,
+}, testInfo) => {
+  await waitForJoinedRoot(request, rootId);
+  const serverNow = await waitForCodex(request);
   await page.clock.install({ time: serverNow });
   await page.goto(`/work/sessions?root=${rootId}`);
   await expect(page.locator('main[data-work-hydrated="true"]')).toBeVisible();
   const aside = page.locator('[data-work-aside]');
   const selection = aside.getByLabel('Review executor');
-  await selection.selectOption({ label: `Codex · gpt-6-astra · high · ${CODEX_JOURNEY_ACCOUNT}` });
+  await selection.selectOption({ label: `Codex · gpt-6-astra · high · ${CODEX_ACCOUNT}` });
   await aside.getByRole('button', { name: 'Run simulation', exact: true }).click();
   await expect(aside.getByRole('region', { name: 'Routing result' })).toContainText('Chosen: Codex');
   await aside.getByRole('button', { name: 'Start read-only review (Codex)' }).dblclick();
@@ -80,8 +65,8 @@ test('fake Codex native process: choose model, review, retrieve context, interru
   await page.screenshot({ path: testInfo.outputPath('codex-result-desktop.png') });
   expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze()).violations).toEqual([]);
 
-  await writeFile(record.modePath, 'hold');
-  await selection.selectOption({ label: `Codex · gpt-6-sol · high · ${CODEX_JOURNEY_ACCOUNT}` });
+  await machine.setCodexMode('hold');
+  await selection.selectOption({ label: `Codex · gpt-6-sol · high · ${CODEX_ACCOUNT}` });
   await aside.getByRole('button', { name: 'Run simulation', exact: true }).click();
   await aside.getByRole('button', { name: 'Start read-only review (Codex)' }).click();
   await expect(attempts).toHaveCount(2, { timeout: 45_000 });
@@ -92,7 +77,7 @@ test('fake Codex native process: choose model, review, retrieve context, interru
   await expect(attempts.first()).toContainText('Partial review');
   await expect(attempts.first()).toContainText('descendant processes are not confirmed stopped');
   const listed = parseWorkAttemptsListOutput(
-    decodeRpcResponseBody(await (await post('workAttempts/list', { target })).text()),
+    JSON.parse(await (await ask(request, 'workAttempts/list', { target })).text()),
   );
   expect(listed.attempts[0]?.stopRequestedAt).toBeTruthy();
   expect(listed.attempts[0]?.stopConfirmedAt).toBeTruthy();
@@ -115,7 +100,7 @@ test('fake Codex native process: choose model, review, retrieve context, interru
   await page.screenshot({ path: testInfo.outputPath('old-project-context-desktop.png') });
   const reads: string[] = [];
   page.on('request', (sent) => {
-    if (sent.url().includes('/rpc/work/attention')) {
+    if (sent.url().includes('/api/v1/work/attention')) {
       reads.push(sent.url());
     }
   });
@@ -125,7 +110,7 @@ test('fake Codex native process: choose model, review, retrieve context, interru
   expect(reads).toHaveLength(0);
   await page.getByText('Explore a project context', { exact: true }).click();
   await page.getByLabel('Exact project label').fill('30');
-  const scopedRead = page.waitForResponse((response) => response.url().includes('/rpc/work/attention'));
+  const scopedRead = page.waitForResponse((response) => response.url().includes('/api/v1/work/attention'));
   await page.getByRole('button', { name: 'Read project context', exact: true }).click();
   await scopedRead;
   await expect(page).toHaveURL(projectThirty);
@@ -150,8 +135,8 @@ test('fake Codex native process: choose model, review, retrieve context, interru
     'No attributable answer observed',
   );
   await page.screenshot({ path: testInfo.outputPath('native-question-desktop.png') });
-  await writeFile(record.modePath, 'success');
-  await selection.selectOption({ label: `Codex · gpt-6-astra · high · ${CODEX_JOURNEY_ACCOUNT}` });
+  await machine.setCodexMode('success');
+  await selection.selectOption({ label: `Codex · gpt-6-astra · high · ${CODEX_ACCOUNT}` });
   await aside.getByRole('button', { name: 'Run simulation', exact: true }).click();
   await aside.getByRole('button', { name: 'Start read-only review (Codex)' }).click();
   await expect(attempts).toHaveCount(1, { timeout: 45_000 });
@@ -178,7 +163,7 @@ test('fake Codex native process: choose model, review, retrieve context, interru
     const surface = width === 390 ? drawer : aside;
     await expect(surface).toBeVisible();
     const executor = surface.getByLabel('Review executor');
-    await executor.selectOption({ label: `Codex · gpt-6-astra · high · ${CODEX_JOURNEY_ACCOUNT}` });
+    await executor.selectOption({ label: `Codex · gpt-6-astra · high · ${CODEX_ACCOUNT}` });
     // Stress only native control sizing after the real fixture journey; this disabled option is never routed.
     await executor.evaluate((element) => {
       const option = document.createElement('option');
@@ -241,18 +226,15 @@ test('fake Codex native process: choose model, review, retrieve context, interru
       `constraints text at ${geometry.viewport}px`,
     ).toBeLessThanOrEqual(geometry.form.right);
     expect(geometry.form.scroll).toBe(geometry.form.client);
-    expect(geometry.selectedLabel).toBe(`Codex · gpt-6-astra · high · ${CODEX_JOURNEY_ACCOUNT}`);
+    expect(geometry.selectedLabel).toBe(`Codex · gpt-6-astra · high · ${CODEX_ACCOUNT}`);
     // Leave space for the control's padding and native disclosure arrow before the account suffix truncates.
     expect(geometry.selectedModelWidth).toBeLessThan(geometry.select.client - 40);
   }
 
-  const protocol = (await readFile(record.logPath, 'utf8'))
-    .trim()
-    .split('\n')
-    .map((line) => JSON.parse(line));
+  const protocol = await machine.codexRequests();
   expect(protocol.filter((entry) => entry.method === 'turn/start')).toHaveLength(3);
   expect(protocol.filter((entry) => entry.method === 'turn/interrupt')).toHaveLength(1);
-  expect(protocol.filter((entry) => entry.method === 'thread/start').map((entry) => entry.params.model)).toEqual([
+  expect(protocol.filter((entry) => entry.method === 'thread/start').map((entry) => entry.params?.model)).toEqual([
     'gpt-6-astra',
     'gpt-6-sol',
     'gpt-6-astra',
@@ -264,22 +246,7 @@ test('a delayed qualification cannot replace another selected root or a newer qu
   page,
   request,
 }) => {
-  let serverNow = '';
-  await expect
-    .poll(
-      async () => {
-        const response = await request.get(
-          `/rpc/workRouting/context?data=${encodeURIComponent(encodeRpcResponseBody({}))}`,
-        );
-        const context = parseWorkRoutingContext(decodeRpcResponseBody(await response.text()));
-        serverNow = context.generatedAt;
-        return context.executorObservations.some(
-          (entry) => entry.harness === 'codex' && entry.authState === 'logged-in',
-        );
-      },
-      { timeout: 60_000 },
-    )
-    .toBe(true);
+  const serverNow = await waitForCodex(request);
   await page.clock.install({ time: serverNow });
   await page.goto('/work/sessions?context-project=fixture-pagination');
   await expect(page.locator('main[data-work-hydrated="true"]')).toBeVisible();
@@ -291,7 +258,7 @@ test('a delayed qualification cannot replace another selected root or a newer qu
   const secondId = await second.getAttribute('data-work-root');
   const lookups: string[] = [];
   page.on('request', (sent) => {
-    if (sent.url().includes('/rpc/session/lookup')) {
+    if (sent.url().includes('/api/v1/session/lookup')) {
       lookups.push(sent.url());
     }
   });
@@ -311,7 +278,7 @@ test('a delayed qualification cannot replace another selected root or a newer qu
   expect(lookups).toHaveLength(0);
 
   const deferred: { release: () => void; finished: Promise<void> }[] = [];
-  await page.route('**/rpc/workRouting/qualify', async (route) => {
+  await page.route('**/api/v1/workRouting/qualify', async (route) => {
     const response = await route.fetch();
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
@@ -336,9 +303,7 @@ test('a delayed qualification cannot replace another selected root or a newer qu
     await expect.poll(() => deferred.length).toBe(1);
     await second.click();
     await expect(page).toHaveURL((url) => url.searchParams.get('root') === secondId);
-    await aside
-      .getByLabel('Review executor')
-      .selectOption({ label: `Codex · gpt-6-sol · high · ${CODEX_JOURNEY_ACCOUNT}` });
+    await aside.getByLabel('Review executor').selectOption({ label: `Codex · gpt-6-sol · high · ${CODEX_ACCOUNT}` });
     await aside.getByRole('button', { name: 'Run simulation', exact: true }).click();
     await expect(simulated).toContainText('Chosen: Codex');
     const selected = await aside.getByLabel('Review executor').inputValue();

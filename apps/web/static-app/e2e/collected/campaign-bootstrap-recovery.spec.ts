@@ -1,28 +1,20 @@
-import { readFile } from 'node:fs/promises';
-import { isRecord } from '@ai-usage/report-core/datasets';
-import { parseSourceControlCommandResponse } from '@ai-usage/report-core/source-control';
 import type { ReportRevisionBootstrapResult, ReportUnavailableReason } from '@ai-usage/web-contract/report';
 import type { APIRequestContext, Locator, Page, Request } from '@playwright/test';
+import { failedAnswer, pathOf, textsOf } from './api';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
-import {
-  addUnrelatedRevisionSession,
-  CONTINUITY_HOME_RECORD_ENV,
-  CONTINUITY_ROOT_TITLE,
-} from './campaign-continuity-fixture';
-import {
-  campaignLabelsFailureFulfillment,
-  decodeRpcResponseBody,
-  encodeRpcResponseBody,
-  rpcStringFieldValues,
-} from './rpc-test-transport';
-import { enableOnlyCollectionSource, freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+import { collectNow, freezeSessionScrollCollectionSources } from './collection-sources';
+import { addUnrelatedRevisionSession, CONTINUITY_ROOT_TITLE } from './long-campaign';
+import type { CollectedMachine } from './machine';
 
-const CAMPAIGN_LABELS_GLOB = '**/rpc/campaign/labelOverrides**';
+/** The campaigns are dated in this time zone. */
+test.use({ profile: 'long-campaign', timezoneId: 'UTC' });
+
+const CAMPAIGN_LABELS_GLOB = `**${pathOf('campaign/labelOverrides')}`;
 const CAMPAIGN_LABELS_UNAVAILABLE = 'Saved campaign labels are unavailable. Showing derived titles.';
-const BOOTSTRAP_PATH = '/rpc/report/revisionBootstrap';
-const BOOTSTRAP_GLOB = '**/rpc/report/revisionBootstrap**';
-const PAGE_PATH = '/rpc/session/page';
-const CHILDREN_PATH = '/rpc/session/campaignChildren';
+const BOOTSTRAP_PATH = pathOf('report/revisionBootstrap');
+const BOOTSTRAP_GLOB = `**${BOOTSTRAP_PATH}`;
+const PAGE_PATH = pathOf('session/page');
+const CHILDREN_PATH = pathOf('session/campaignChildren');
 // The page shows the fixed sentence of the closed reason, never the transported message.
 const FIXTURE_MESSAGE = 'Report data is unavailable.';
 const INITIAL_FAILURE = 'The usage store is busy. Retry in a moment.';
@@ -47,12 +39,12 @@ const installBootstrapFailure = async (page: Page, failedAttempts = 1) => {
             tag: 'RevisionUnavailable',
           },
           ok: false,
-          requestFingerprint: 'report-bootstrap:v1:{}',
+          requestFingerprint: 'report-manifest:v1:{}',
         };
-        await route.fulfill({ body: encodeRpcResponseBody(result), contentType: 'application/json', status: 200 });
+        await route.fulfill({ body: JSON.stringify(result), contentType: 'application/json', status: 200 });
       } else {
         if (!response) {
-          throw new Error('Recovered bootstrap must come from the isolated production server');
+          throw new Error('Recovered bootstrap must come from the server');
         }
         await route.fulfill({ response });
       }
@@ -117,8 +109,8 @@ test('retries an unavailable bootstrap before acquiring campaigns without reload
     await enterCampaigns(page);
     expect(bootstrap.attempts()).toBe(1);
     expect(requests.campaigns).toEqual([]);
-    // Only the static pages tell campaigns that could not be read from none.
-    await expect(page.getByText('No campaigns match this period and search.', { exact: false })).toBeVisible();
+    // Campaigns that could not be read are not told as none.
+    await expect(page.getByText('No campaigns match this period and search.', { exact: false })).toHaveCount(0);
 
     const retry = page.getByRole('button', { name: 'Retry', exact: true });
     await retry.click({ timeout: 20_000 });
@@ -186,7 +178,7 @@ test('uses the latest filters when a delayed bootstrap retry recovers', async ({
     await expect.poll(bootstrap.attempts).toBe(2);
     const breakdownReads: string[] = [];
     page.on('request', (request) => {
-      if (new URL(request.url()).pathname === '/rpc/report/focusedBreakdown') {
+      if (new URL(request.url()).pathname === pathOf('report/focusedBreakdown')) {
         breakdownReads.push(request.url());
       }
     });
@@ -237,19 +229,13 @@ test('does not restart campaign acquisition after leaving a delayed bootstrap re
 });
 
 test('shows derived campaign titles with a notice when the saved labels cannot be read', async ({ page }) => {
-  // Saved labels are optional: when the server render cannot read them it hydrates none
-  // (campaigns-load.test.ts) and the page requests them itself. A route cannot reach the server
-  // render, so the page is entered by client navigation, where that browser request is the only one.
+  // Saved labels are optional: the page shows the campaigns without them.
   let labelReads = 0;
   await page.route(CAMPAIGN_LABELS_GLOB, async (route) => {
     labelReads += 1;
-    const failure = campaignLabelsFailureFulfillment();
-    await route.fulfill({
-      body: failure.body,
-      contentType: 'application/json',
-      headers: failure.headers,
-      status: failure.status,
-    });
+    await route.fulfill(
+      failedAnswer(500, { code: 'Unavailable', message: 'Campaign labels are temporarily unavailable.' }),
+    );
   });
   await page.goto('/sources?range=all&q=Continuity');
   await waitForHydratedNavigation(page);
@@ -307,9 +293,9 @@ const installSwitchableBootstrap = async (page: Page) => {
       const result: ReportRevisionBootstrapResult = {
         error: { message: FIXTURE_MESSAGE, reason: 'store-busy', tag: 'RevisionUnavailable' },
         ok: false,
-        requestFingerprint: 'report-bootstrap:v1:{}',
+        requestFingerprint: 'report-manifest:v1:{}',
       };
-      await route.fulfill({ body: encodeRpcResponseBody(result), contentType: 'application/json', status: 200 });
+      await route.fulfill({ body: JSON.stringify(result), contentType: 'application/json', status: 200 });
       return;
     }
     if (mode === 'hold') {
@@ -383,7 +369,7 @@ const STORE_CORRUPT = 'The usage store could not be read safely.';
 const SESSION_INTAKE = /^Session intake/;
 
 const revisionOfServedBootstrap = (body: string): string | null => {
-  const served = decodeRpcResponseBody(body);
+  const served = JSON.parse(body);
   if (typeof served !== 'object' || served === null || !('manifest' in served)) {
     return null;
   }
@@ -433,9 +419,9 @@ const installSteppedBootstrap = async (page: Page) => {
         const result: ReportRevisionBootstrapResult = {
           error: { message: FIXTURE_MESSAGE, reason: current.reason, tag: 'RevisionUnavailable' },
           ok: false,
-          requestFingerprint: 'report-bootstrap:v1:{}',
+          requestFingerprint: 'report-manifest:v1:{}',
         };
-        await route.fulfill({ body: encodeRpcResponseBody(result), contentType: 'application/json', status: 200 });
+        await route.fulfill({ body: JSON.stringify(result), contentType: 'application/json', status: 200 });
         return;
       }
       const response = await route.fetch();
@@ -470,7 +456,7 @@ const installSteppedBootstrap = async (page: Page) => {
   };
 };
 
-const FOCUSED_READ_GLOBS = ['**/rpc/report/focusedOverview**', '**/rpc/report/focusedBreakdown**'] as const;
+const FOCUSED_READ_GLOBS = [`**${pathOf('report/focusedOverview')}`, `**${pathOf('report/focusedBreakdown')}`] as const;
 const DESTINATION_FAILURE = 'The focused report read failed in this test.';
 const TRANSPORT_FAILURE = 'Failed to fetch';
 const STORE_NEWER = 'The usage store was written by a newer version of ai-usage.';
@@ -496,10 +482,10 @@ const installSteppedDestinationReads = async (page: Page) => {
           return;
         }
         const body = await response.text();
-        const revision = rpcStringFieldValues(body, 'revision')[0];
-        const requestFingerprint = rpcStringFieldValues(body, 'requestFingerprint')[0];
+        const revision = textsOf(body, 'revision')[0];
+        const requestFingerprint = textsOf(body, 'requestFingerprint')[0];
         await route.fulfill({
-          body: encodeRpcResponseBody({
+          body: JSON.stringify({
             error: { message: DESTINATION_FAILURE, revision, tag: 'QueryFailed' },
             ok: false,
             requestFingerprint,
@@ -532,26 +518,16 @@ const installSteppedDestinationReads = async (page: Page) => {
 };
 
 /**
- * Has the engine publish a new revision from one session outside every Continuity scope, so the
- * Continuity journeys of this configuration are unchanged. The page learns of it from its
- * source-control stream and invalidates its current report queries.
+ * Has the engine publish a new revision from one session outside every Continuity scope, so the other journeys over this
+ * machine are unchanged. The page learns of it from its source-control stream and invalidates its current report queries.
  */
-const publishUnrelatedRevision = async (request: APIRequestContext, baseURL: string, id: string): Promise<void> => {
-  const recordPath = process.env[CONTINUITY_HOME_RECORD_ENV];
-  if (!recordPath) {
-    throw new Error('The continuity configuration must identify its isolated home');
-  }
-  const record: unknown = JSON.parse(await readFile(recordPath, 'utf8'));
-  if (!(isRecord(record) && typeof record.home === 'string')) {
-    throw new Error('Invalid isolated continuity home record');
-  }
-  await addUnrelatedRevisionSession(record.home, id);
-  await enableOnlyCollectionSource(request, baseURL, 'codex.sessions');
-  const response = await request.post('/api/source-control/command', {
-    data: { command: 'run-now', sourceId: 'codex.sessions' },
-    headers: { origin: baseURL },
-  });
-  expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
+const publishUnrelatedRevision = async (
+  request: APIRequestContext,
+  machine: CollectedMachine,
+  id: string,
+): Promise<void> => {
+  await addUnrelatedRevisionSession(machine.home, id);
+  await collectNow(request, machine.origin, 'codex.sessions');
 };
 
 const FIRST_RETRY_MARK = 'data-test-first-retry';
@@ -575,8 +551,8 @@ const expectMarkedRetryFocused = async (page: Page, refusals: Locator): Promise<
 };
 
 test('shows one refusal of a kept report, keeps it through a held Retry and clears it when the Retry succeeds', async ({
-  baseURL,
   browserFailureGate,
+  machine,
   page,
   request,
 }, testInfo) => {
@@ -809,7 +785,7 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
     try {
       await publishUnrelatedRevision(
         request,
-        baseURL!,
+        machine,
         `recovery-publication-${testInfo.repeatEachIndex}-${testInfo.retry}`,
       );
       await expect.poll(bootstrap.started).toBe(requestsBeforePrefetch + 2);
@@ -837,8 +813,8 @@ test('keeps the latest bootstrap refusal of the Work sessions list through a hel
 }) => {
   const bootstrap = await installSteppedBootstrap(page);
   try {
-    // Entered by client navigation, so the browser's own bootstrap read is the first one: no server
-    // render has read it, and the list has nothing to keep while it is refused.
+    // Entered by client navigation, so that the list has nothing to keep while the bootstrap is
+    // refused.
     bootstrap.refuse('store-busy');
     await page.goto('/sources?range=all&q=Continuity');
     await waitForHydratedNavigation(page);
@@ -896,7 +872,7 @@ test('keeps the latest bootstrap refusal of the Work sessions list through a hel
   }
 });
 
-const SESSION_PAGE_GLOB = '**/rpc/session/page**';
+const SESSION_PAGE_GLOB = `**${pathOf('session/page')}`;
 const SESSION_PAGE_FAILURE = 'The session page read failed in this test.';
 
 /**
@@ -918,10 +894,10 @@ const installSteppedSessionPages = async (page: Page) => {
         return;
       }
       const body = await response.text();
-      const revision = rpcStringFieldValues(body, 'revision')[0];
-      const requestFingerprint = rpcStringFieldValues(body, 'requestFingerprint')[0];
+      const revision = textsOf(body, 'revision')[0];
+      const requestFingerprint = textsOf(body, 'requestFingerprint')[0];
       await route.fulfill({
-        body: encodeRpcResponseBody({
+        body: JSON.stringify({
           error: { message: SESSION_PAGE_FAILURE, revision, tag: 'QueryFailed' },
           ok: false,
           requestFingerprint,
@@ -957,8 +933,7 @@ test('keeps a refused Work sessions read and its focused Retry through a held Re
 }) => {
   const sessionPages = await installSteppedSessionPages(page);
   try {
-    // Entered by client navigation, so the browser's own sessions read is the first one: no server
-    // render has read it, and the list has nothing to keep while it is refused.
+    // Entered by client navigation, so that the list has nothing to keep while its read is refused.
     sessionPages.fail();
     await page.goto('/sources?range=all&q=Continuity');
     await waitForHydratedNavigation(page);

@@ -1,12 +1,12 @@
 import { Database } from 'bun:sqlite';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { codexDirectory, jsonLines } from './histories';
 
 export const CONTINUITY_CAMPAIGN_COUNT = 160;
 export const CONTINUITY_CHILD_COUNT = 360;
 export const CONTINUITY_ROOT_ID = 'continuity-root';
 export const CONTINUITY_ROOT_TITLE = 'Continuity root';
-export const CONTINUITY_HOME_RECORD_ENV = 'AI_USAGE_CAMPAIGN_CONTINUITY_HOME_RECORD';
 export const DETAIL_EXPLORATION_COUNT = 420;
 export const DETAIL_EXPLORATION_TITLE = 'Detail exploration';
 
@@ -59,10 +59,7 @@ const writeSession = async (directory: string, session: ContinuitySession): Prom
       payload: { type: 'task_complete', turn_id: `${session.id}-turn`, duration_ms: 90_000 },
     },
   ];
-  await writeFile(
-    join(directory, `${session.id}.jsonl`),
-    `${events.map((event) => JSON.stringify(event)).join('\n')}\n`,
-  );
+  await writeFile(join(directory, `${session.id}.jsonl`), jsonLines(...events));
 };
 
 const writeNativeChildLinks = (fixtureHome: string, sessions: readonly ContinuitySession[]): void => {
@@ -106,9 +103,9 @@ const writeNativeChildLinks = (fixtureHome: string, sessions: readonly Continuit
   }
 };
 
-/** Only called with production-server's freshly created, isolated harness home. */
+/** A campaign with more children than a page of the report holds, and 579 other Sessions, in the home of a test. */
 export const seedCampaignContinuity = async (fixtureHome: string): Promise<void> => {
-  const directory = join(fixtureHome, '.codex', 'sessions', '2026', '07');
+  const directory = codexDirectory(fixtureHome);
   await mkdir(directory, { recursive: true });
   const lineage: ContinuitySession[] = [];
   const writeLineageSession = async (session: ContinuitySession): Promise<void> => {
@@ -154,7 +151,7 @@ export const seedCampaignContinuity = async (fixtureHome: string): Promise<void>
 
 /** Source input for an actual engine publication; never opens either SQLite store. */
 export const addCampaignContinuityRevision = async (fixtureHome: string, batch = 'new'): Promise<void> => {
-  const directory = join(fixtureHome, '.codex', 'sessions', '2026', '07');
+  const directory = codexDirectory(fixtureHome);
   for (let index = 0; index < 45; index++) {
     await writeSession(directory, {
       id: `continuity-${batch}-campaign-${index}`,
@@ -170,7 +167,7 @@ export const addCampaignContinuityRevision = async (fixtureHome: string, batch =
  * whose title and project name no Continuity scope. Never opens either SQLite store.
  */
 export const addUnrelatedRevisionSession = async (fixtureHome: string, id: string): Promise<void> => {
-  await writeSession(join(fixtureHome, '.codex', 'sessions', '2026', '07'), {
+  await writeSession(codexDirectory(fixtureHome), {
     id,
     project: 0,
     projectPath: '/work/recovery-publication',

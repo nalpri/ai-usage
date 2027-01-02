@@ -1,6 +1,4 @@
-import { readFile, realpath } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { parseSourceControlCommandResponse } from '@ai-usage/report-core/source-control';
 import {
   parseWorkThreadsCommandOutput,
@@ -11,19 +9,18 @@ import {
 } from '@ai-usage/web-contract/work-threads';
 import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext, Page } from '@playwright/test';
+import { ask, pathOf } from './api';
 import { expect, test } from './browser-test';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
-import { P1_PR_KEY, P1_QUESTION, P1_SESSION_LABEL, P1_TASK_TITLE, p1FixtureFiles } from './work-threads-p1-fixture';
+import type { CollectedMachine } from './machine';
+import { P1_PR_KEY, P1_QUESTION, P1_SESSION_LABEL, P1_TASK_TITLE, p1Histories } from './work-threads-fixture';
 
 type WorkThreadDetailDataset = NonNullable<WorkThreadsDetailOutput>;
 type WorkThreadListDataset = WorkThreadsListOutput;
 type WorkThreadRow = WorkThreadListDataset['rows'][number];
 
 /**
- * Live production composition only: native histories -> engine -> disposable SQLite -> read-only
- * Work thread RPC -> browser. All writes below are browser gestures through the public UI.
- * The P1 journey evolves only native fixture files and the fake gh response in its validated HOME.
- * User task commands remain browser gestures; provider calls terminate in fake executables.
+ * The tasks of an operator, from the histories that the engine collects to the page. Whatever a test writes, it writes with
+ * the page, or into a file of a client; and `gh` is asked nothing that could change a pull request.
  */
 const DISCOVERED_KEY = 'github.com/fixture/discovered#77';
 const DISCOVERED_TITLE = 'Discovered fixture pull request';
@@ -31,7 +28,7 @@ const DISCOVERED_URL = 'https://github.com/fixture/discovered/pull/77';
 const ANALYSIS_TITLE = 'Production analysis from a collected session';
 const ROOT_SESSION_TITLE = 'Implement fixture root';
 const ROOT_SESSION_KEY = 'session:production-e2e-machine/codex/codex-root-025';
-const COMMAND_PATH = '/rpc/workThreads/command';
+const COMMAND_PATH = pathOf('workThreads/command');
 const SOURCE_COMMAND_PATH = '/api/source-control/command';
 const SOURCE_ID = 'github.pull-requests';
 const COLLECTION_TIMEOUT_MS = 60_000;
@@ -45,17 +42,20 @@ const OWNER_VARIABLE = /^owner=[\w.-]+$/;
 const NAME_VARIABLE = /^name=[\w.-]+$/;
 const NUMBER_VARIABLE = /^number=\d+$/;
 
-/** The list page, or `null` when the read failed: a failure answers the procedure's declared error. */
+/** The list, or `null` when the server could not read it. */
 const listOutput = async (
   request: APIRequestContext,
   tab: 'open' | 'done' = 'open',
   cursor: string | null = null,
 ): Promise<WorkThreadListDataset | null> => {
-  const response = await request.post('/rpc/workThreads/list', {
-    data: encodeRpcResponseBody({ cursor, limit: 100, project: null, search: DISCOVERED_KEY, tab }),
-    headers: { 'content-type': 'application/json' },
+  const response = await ask(request, 'workThreads/list', {
+    cursor,
+    limit: 100,
+    project: null,
+    search: DISCOVERED_KEY,
+    tab,
   });
-  return response.ok() ? parseWorkThreadsListOutput(decodeRpcResponseBody(await response.text())) : null;
+  return response.ok() ? parseWorkThreadsListOutput(JSON.parse(await response.text())) : null;
 };
 const readList = async (
   request: APIRequestContext,
@@ -69,12 +69,9 @@ const readList = async (
   return output;
 };
 const readDetail = async (request: APIRequestContext, threadId: string): Promise<WorkThreadDetailDataset> => {
-  const response = await request.post('/rpc/workThreads/detail', {
-    data: encodeRpcResponseBody({ threadId }),
-    headers: { 'content-type': 'application/json' },
-  });
+  const response = await ask(request, 'workThreads/detail', { threadId });
   expect(response.status()).toBe(200);
-  const output = parseWorkThreadsDetailOutput(decodeRpcResponseBody(await response.text()));
+  const output = parseWorkThreadsDetailOutput(JSON.parse(await response.text()));
   if (output === null) {
     throw new Error(`Task ${threadId} was not found.`);
   }
@@ -260,7 +257,7 @@ const createAnalysisFromServedSession = async (
   await session.getByRole('button', { name: 'Create task', exact: true }).click();
   const response = await commandResponse;
   expect(response.status()).toBe(200);
-  const created = parseWorkThreadsCommandOutput(decodeRpcResponseBody(await response.text()));
+  const created = parseWorkThreadsCommandOutput(JSON.parse(await response.text()));
   if (!created.ok || created.threadId === null) {
     throw new Error(created.ok ? 'Task creation answered without its task.' : created.message);
   }
@@ -299,40 +296,14 @@ const createAnalysisFromServedSession = async (
   return observed;
 };
 
-const fixtureGhLog = async (data: WorkThreadDetailDataset): Promise<string> => {
+/** The one Session of the analysis goes on in the checkout of the machine, as the engine found it. */
+const expectResumableIn = (data: WorkThreadDetailDataset, checkout: string): void => {
   const episode = data.episodes.find((entry) => entry.sourceSessionId === 'codex-root-025');
-  const cwd = episode?.resume.kind === 'cli-resume' ? episode.resume.cwd : null;
-  if (cwd === null) {
-    throw new Error('The collected root did not expose its verified fixture checkout.');
-  }
-  const home = path.resolve(cwd, '../..');
-  const temporaryRoot = await realpath(tmpdir());
-  if (
-    path.basename(cwd) !== 'fixture' ||
-    path.basename(path.dirname(cwd)) !== 'work' ||
-    path.dirname(home) !== temporaryRoot ||
-    !path.basename(home).startsWith('plan052-production-browser-')
-  ) {
-    throw new Error('Refusing to read a gh journal outside the isolated production fixture HOME.');
-  }
-  const log = path.join(home, 'work-thread-gh-argv.jsonl');
-  if ((await realpath(log)) !== log) {
-    throw new Error('The fixture gh journal must not be a symlink.');
-  }
-  return log;
+  expect(episode?.resume).toMatchObject({ cwd: checkout, kind: 'cli-resume' });
 };
 
-const assertReadOnlyGhCalls = async (log: string): Promise<void> => {
-  const calls: string[][] = (await readFile(log, 'utf8'))
-    .trim()
-    .split('\n')
-    .map((line) => {
-      const value: unknown = JSON.parse(line);
-      if (!(Array.isArray(value) && value.every((argument): argument is string => typeof argument === 'string'))) {
-        throw new Error('Malformed fake gh argv journal.');
-      }
-      return value;
-    });
+const assertReadOnlyGhCalls = async (machine: CollectedMachine): Promise<void> => {
+  const calls = await machine.ghCalls();
   expect(calls.some((args) => args[0] === 'search' && args[1] === 'prs' && args.includes('--author=@me'))).toBe(true);
   expect(
     calls.some((args) => args[0] === 'search' && args[1] === 'prs' && args.includes('--review-requested=@me')),
@@ -375,6 +346,7 @@ const assertReadOnlyGhCalls = async (log: string): Promise<void> => {
 };
 
 test('production Work threads survive source refresh, follow-up transitions and conflicting tabs', async ({
+  machine,
   page,
   context,
   request,
@@ -485,16 +457,16 @@ test('production Work threads survive source refresh, follow-up transitions and 
     const analysisId = analysis.row.thread.threadId;
     const before = await readDetail(request, analysisId);
     const second = await context.newPage();
-    let releaseReads: (() => void) | undefined;
-    const heldReads = new Promise<void>((resolve) => {
-      releaseReads = resolve;
-    });
+    const { promise: heldReads, resolve: releaseReads } = Promise.withResolvers<void>();
+    let holdsReads = false;
     try {
-      // The document carries the real server snapshot. Hold browser reads before navigation,
-      // including the hydration refetch, so the first tab's later decision cannot refresh it.
-      // No response or command is replaced with fixture data.
-      await second.route('**/rpc/workThreads/**', async (route) => {
-        if (['/rpc/workThreads/list', '/rpc/workThreads/detail'].includes(new URL(route.request().url()).pathname)) {
+      // The second tab reads the task once. What it asks after that is held, so the later decision of the first tab cannot
+      // refresh it. No answer and no command is replaced.
+      await second.route('**/api/v1/workThreads/**', async (route) => {
+        const isRead = [pathOf('workThreads/list'), pathOf('workThreads/detail')].includes(
+          new URL(route.request().url()).pathname,
+        );
+        if (isRead && holdsReads) {
           await heldReads;
         }
         await route.continue();
@@ -503,21 +475,22 @@ test('production Work threads survive source refresh, follow-up transitions and 
       await hydrated(second);
       await second.getByRole('button', { name: 'Mark as waiting', exact: true }).click();
       await second.getByRole('textbox', { name: 'Waiting for', exact: true }).fill('A product answer');
+      holdsReads = true;
       await endAnalysis(page);
       const commandResponse = second.waitForResponse((candidate) => new URL(candidate.url()).pathname === COMMAND_PATH);
       await second.getByRole('button', { name: 'Wait', exact: true }).click();
       const response = await commandResponse;
-      expect(decodeRpcResponseBody(response.request().postData() ?? '')).toMatchObject({
+      expect(JSON.parse(response.request().postData() ?? '')).toMatchObject({
         expectedRevision: before.row.thread.followRevision,
         threadId: analysisId,
         to: 'waiting',
       });
-      expect(parseWorkThreadsCommandOutput(decodeRpcResponseBody(await response.text()))).toMatchObject({
+      expect(parseWorkThreadsCommandOutput(JSON.parse(await response.text()))).toMatchObject({
         ok: false,
         failure: 'revision-conflict',
         currentRevision: before.row.thread.followRevision + 1,
       });
-      releaseReads?.();
+      releaseReads();
       await expect(second.locator('[role="alert"]:not([data-work-toast] *)')).toContainText(
         'This task changed in another tab — reloaded',
       );
@@ -530,14 +503,15 @@ test('production Work threads survive source refresh, follow-up transitions and 
       });
       expect(after.events.filter((event) => event.toState === 'waiting')).toHaveLength(0);
     } finally {
-      releaseReads?.();
+      releaseReads();
       await second.close();
     }
   });
   if (!analysis) {
-    throw new Error('The analysis task is needed to locate the isolated fixture journal.');
+    throw new Error('The analysis journey did not create a task.');
   }
-  await assertReadOnlyGhCalls(await fixtureGhLog(analysis));
+  expectResumableIn(analysis, machine.repository);
+  await assertReadOnlyGhCalls(machine);
 });
 
 const runNativeSourceFromUi = async (page: Page, sourceId: string): Promise<void> => {
@@ -587,7 +561,7 @@ const followP1Session = async (page: Page, request: APIRequestContext): Promise<
   await session.getByRole('button', { name: 'Create task', exact: true }).click();
   const response = await responsePromise;
   expect(response.status()).toBe(200);
-  const result = parseWorkThreadsCommandOutput(decodeRpcResponseBody(await response.text()));
+  const result = parseWorkThreadsCommandOutput(JSON.parse(await response.text()));
   if (!result.ok || result.threadId === null) {
     throw new Error(result.ok ? 'Task creation answered without its task.' : result.message);
   }
@@ -597,6 +571,7 @@ const followP1Session = async (page: Page, request: APIRequestContext): Promise<
 };
 
 test('production P1 continuity and native decisions survive collection, closure and reload', async ({
+  machine,
   page,
   request,
 }, testInfo) => {
@@ -604,8 +579,7 @@ test('production P1 continuity and native decisions survive collection, closure 
   await collectedDiscoveredTask(request);
   const analysis = await createAnalysisFromServedSession(page, request);
   const analysisId = analysis.row.thread.threadId;
-  const home = path.dirname(await fixtureGhLog(analysis));
-  const files = await p1FixtureFiles(home);
+  const files = p1Histories(machine);
 
   await test.step('a followed session keeps its task identity when its first proven PR appears', async () => {
     await files.seedSession();
@@ -638,12 +612,15 @@ test('production P1 continuity and native decisions survive collection, closure 
       note: before.row.thread.note,
     });
     expect(after.row.links.filter((link) => link.kind === 'session')).toEqual(before.row.links);
-    const response = await request.post('/rpc/workThreads/list', {
-      data: encodeRpcResponseBody({ cursor: null, limit: 100, project: null, search: P1_PR_KEY, tab: 'open' }),
-      headers: { 'content-type': 'application/json' },
+    const response = await ask(request, 'workThreads/list', {
+      cursor: null,
+      limit: 100,
+      project: null,
+      search: P1_PR_KEY,
+      tab: 'open',
     });
     expect(response.status()).toBe(200);
-    const listed = parseWorkThreadsListOutput(decodeRpcResponseBody(await response.text()));
+    const listed = parseWorkThreadsListOutput(JSON.parse(await response.text()));
     expect(listed.rows.map((row) => row.thread.threadId)).toEqual([threadId]);
     await openTask(page, threadId);
     await expect(page.getByRole('heading', { name: P1_TASK_TITLE, exact: true })).toBeVisible();

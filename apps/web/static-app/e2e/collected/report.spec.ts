@@ -1,27 +1,17 @@
-import {
-  HARNESS_FIXTURE_CREDENTIAL_REMOTE_SENTINEL,
-  HARNESS_FIXTURE_DANGEROUS_URL_SENTINEL,
-  HARNESS_FIXTURE_PRIVATE_PROMPT_SENTINEL,
-  HARNESS_FIXTURE_PROVIDER_STDERR_SENTINEL,
-} from '@ai-usage/local-machine/testing/harness-home';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { prepareSessionQuery } from '@ai-usage/report-core/session-query';
 import { collectionSourceDefinitions } from '@ai-usage/report-core/source-control';
 import type { Locator, Page, Request } from '@playwright/test';
+import { capturePlan073Smoke } from '../../../e2e/plan073-smoke';
+import { ALL_OPERATIONS, isOperation, pathOf, textsOf } from './api';
 import { expect, reportViewsFor, test, waitForFocusedReportSettled } from './browser-test';
-import { capturePlan073Smoke } from './plan073-smoke';
-import {
-  decodeRpcResponseBody,
-  encodeRpcResponseBody,
-  isRpcPathname,
-  RPC_ROUTE_GLOB,
-  rpcStringFieldValues,
-} from './rpc-test-transport';
-import { createServerStateNetworkTrace } from './server-state-network';
-import { freezeSessionScrollCollectionSources, restoreCollectionSourceDefaults } from './session-scroll-source-control';
+import { PRIVATE_DIAGNOSTIC } from './clients/said';
+import { freezeSessionScrollCollectionSources, restoreCollectionSourceDefaults } from './collection-sources';
+import { DANGEROUS_URL, PRIVATE_CREDENTIAL, PRIVATE_PROMPT } from './histories';
+import { NOW } from './machine';
+import { keepAnswers, traceRequests } from './request-trace';
 
 const NON_EMPTY_ATTRIBUTE_PATTERN = /.+/;
-const SERIALIZED_GENERATED_AT_PATTERN = /generatedAt:"([^"]+)"/;
 const API_VALUE_BUCKET_PATTERN = /API value: (?:≥ )?\$/;
 const PROCESSED_TOKEN_BUCKET_PATTERN = /Processed tokens: [0-9,]+ tokens$/;
 const SESSION_QUERY_FINGERPRINT_PATTERN = /^session-query-v1:[0-9a-f]{16}$/;
@@ -33,42 +23,30 @@ const MATCHING_SESSIONS_PATTERN = /matching sessions$/;
 const ROUNDS_TAB_PATTERN = /^Rounds · \d+$/;
 const SOURCES_URL_PATTERN = /\/sources$/;
 const SESSION_DETAIL_URL_PATTERN = /\/(sessions|campaigns)\//u;
-const SESSION_PAGE_PATH = '/rpc/session/page';
-/**
- * The seeded Claude transcript (`claude-fixture-025`) is id-titled; the default production profile's
- * Claude Desktop registry names it through its blocked root
- * (`packages/report-core/src/claude-desktop-sessions.test-fixture.ts`, which exports no title constant),
- * so the served revision shows that title with its own provenance note (plan 155, decision D1 (b)).
- */
+const SESSION_PAGE_PATH = pathOf('session/page');
+/** The transcript of Claude Code has no title. The list of Claude Desktop has one, which the report shows with its own note. */
 const CLAUDE_DESKTOP_TITLE = 'Fixture: investigate checkout 3';
 // The marker is named by its fact labels; the descriptions are in the explanation it opens.
 const CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN = /^Claude Desktop title(?:, |$)/;
-/** The production fixture lists 205 root Session rows over two pages, so the last rendered index is 204. */
+/** The report lists 205 root Session rows over two pages, so the last rendered index is 204. */
 const LAST_LOADED_SESSION_ROW_INDEX = 204;
 const EXPECTED_ENABLED_SOURCE_COUNT = collectionSourceDefinitions.filter(
   (definition) => definition.defaultEnabled,
 ).length;
-const INITIAL_HTML_SECRET_SENTINELS = [
-  HARNESS_FIXTURE_PRIVATE_PROMPT_SENTINEL,
-  HARNESS_FIXTURE_CREDENTIAL_REMOTE_SENTINEL,
-  HARNESS_FIXTURE_DANGEROUS_URL_SENTINEL,
-  HARNESS_FIXTURE_PROVIDER_STDERR_SENTINEL,
-] as const;
+const SECRETS = [PRIVATE_PROMPT, PRIVATE_CREDENTIAL, DANGEROUS_URL, PRIVATE_DIAGNOSTIC] as const;
 
-interface CapturedRpcResponse {
+interface CapturedAnswer {
   body: Promise<string>;
-  /** For a Session page request: the fingerprint its own request body implies; null otherwise. */
+  /** For a page of Sessions: the fingerprint that the question implies. Null for anything else. */
   expectedPageFingerprint: string | null;
   status: number;
 }
 
-const SESSION_PAGE_RPC_SUFFIX = '/session/page';
-
 const expectedPageFingerprintFor = (pathname: string, postData: string | null): string | null => {
-  if (!pathname.endsWith(SESSION_PAGE_RPC_SUFFIX) || postData === null) {
+  if (pathname !== SESSION_PAGE_PATH || postData === null) {
     return null;
   }
-  return prepareSessionQuery(decodeRpcResponseBody(postData)).fingerprint;
+  return prepareSessionQuery(JSON.parse(postData)).fingerprint;
 };
 
 interface ProtocolIdentity {
@@ -76,16 +54,7 @@ interface ProtocolIdentity {
   revisions: string[];
 }
 
-interface ObservedRequest {
-  readonly pathname: string;
-  readonly resourceType: string;
-  readonly startedAtEpochMs: number;
-  readonly url: string;
-}
-
-const REPORT_BOOTSTRAP_PATH = '/rpc/report/revisionBootstrap';
-const LIVE_ALL_TIME_CURRENT_FIRST_DAY = '2026-07-01T';
-const LIVE_ALL_TIME_HISTORICAL_FIRST_DAY = '2025-01-01T';
+const REPORT_BOOTSTRAP_PATH = pathOf('report/revisionBootstrap');
 const LIVE_ALL_TIME_HISTORICAL_FIRST_INSTANT = '2025-01-01T08:00:00.000Z';
 const LIVE_ALL_TIME_QUIESCENCE_MS = 250;
 
@@ -93,7 +62,7 @@ const LIVE_ALL_TIME_QUIESCENCE_MS = 250;
 const openSettledProductionReport = async (page: Page, url = '/'): Promise<void> => {
   const pending = new Set<Request>();
   const observe = (request: Request): void => {
-    if (isRpcPathname(new URL(request.url()).pathname)) {
+    if (isOperation(new URL(request.url()).pathname)) {
       pending.add(request);
     }
   };
@@ -110,7 +79,9 @@ const openSettledProductionReport = async (page: Page, url = '/'): Promise<void>
       NON_EMPTY_ATTRIBUTE_PATTERN,
     );
     await expect
-      .poll(() => pending.size, { message: 'The initial source publication RPCs must settle before action counts' })
+      .poll(() => pending.size, {
+        message: 'The questions after the first publication must settle before action counts',
+      })
       .toBe(0);
     await waitForFocusedReportSettled(page);
   } finally {
@@ -146,22 +117,12 @@ const rewriteDateDomainFirst = (value: unknown, first: string): number => {
 };
 
 const writeCharacterization = (scenario: string, value: unknown): void => {
-  process.stdout.write(`${JSON.stringify({ scenario, type: 'plan-069-gate-0', value })}\n`);
-};
-
-const countOccurrences = (value: string, needle: string): number => value.split(needle).length - 1;
-
-const sortedCountRecord = (values: readonly string[]): Record<string, number> => {
-  const counts = new Map<string, number>();
-  for (const value of values) {
-    counts.set(value, (counts.get(value) ?? 0) + 1);
-  }
-  return Object.fromEntries([...counts].sort(([left], [right]) => left.localeCompare(right)));
+  process.stdout.write(`${JSON.stringify({ scenario, type: 'report-requests', value })}\n`);
 };
 
 const protocolIdentityFrom = (body: string): ProtocolIdentity => ({
-  fingerprints: rpcStringFieldValues(body, 'requestFingerprint'),
-  revisions: rpcStringFieldValues(body, 'revision'),
+  fingerprints: textsOf(body, 'requestFingerprint'),
+  revisions: textsOf(body, 'revision'),
 });
 
 const expectExactProtocolIdentity = (
@@ -182,239 +143,91 @@ const expectExactProtocolIdentity = (
   }
 };
 
-test('renders the report timeline on the initial production Overview', async ({ page }) => {
-  const serverStateTrace = createServerStateNetworkTrace(page);
-  const observedRequests: ObservedRequest[] = [];
-  const pendingServerQueries = new Set<Request>();
-  page.on('request', (request) => {
-    const url = new URL(request.url());
-    observedRequests.push({
-      pathname: url.pathname,
-      resourceType: request.resourceType(),
-      startedAtEpochMs: request.timing().startTime,
-      url: `${url.pathname}${url.search}`,
-    });
-    if (isRpcPathname(url.pathname) && request.resourceType() !== 'eventsource') {
-      pendingServerQueries.add(request);
-    }
-  });
-  const settleServerQuery = (request: Request): void => {
-    if (isRpcPathname(new URL(request.url()).pathname) && request.resourceType() !== 'eventsource') {
-      pendingServerQueries.delete(request);
-    }
-  };
-  page.on('requestfinished', settleServerQuery);
-  page.on('requestfailed', settleServerQuery);
-
-  const initialResponse = await page.request.get('/');
-  const initialHtml = await initialResponse.text();
-  expect(initialResponse.ok()).toBe(true);
-  expect(initialHtml).toContain('Usage overview');
-  expect(initialHtml).not.toContain('Loading report data');
-  expect(initialHtml).toContain('focused-overview-v1:');
-  // Useful bounded report/query data belongs in SSR. Only explicit secret-bearing
-  // fixture values are forbidden from the serialized initial HTML.
-  for (const secretSentinel of INITIAL_HTML_SECRET_SENTINELS) {
-    expect(initialHtml).not.toContain(secretSentinel);
-  }
-
+test('renders the report timeline of the first Overview, and never says that there is no Session', async ({ page }) => {
+  const trace = traceRequests(page);
+  const answers = keepAnswers(page);
   await page.addInitScript(() => {
     Reflect.set(globalThis, '__aiUsageFalseEmptyRange', false);
-    let hydrationObserver: MutationObserver | undefined;
-    const recordHydration = () => {
-      if (
-        Reflect.get(globalThis, '__aiUsageHydratedAtEpochMs') === undefined &&
-        document.querySelector('main[data-hydrated="true"]')
-      ) {
-        Reflect.set(globalThis, '__aiUsageHydratedAtEpochMs', performance.timeOrigin + performance.now());
-        hydrationObserver?.disconnect();
-      }
-    };
-    const recordFalseEmptyRange = () => {
+    new MutationObserver(() => {
       if (document.body?.textContent?.includes('No dated sessions match the current filters')) {
         Reflect.set(globalThis, '__aiUsageFalseEmptyRange', true);
       }
-    };
-    new MutationObserver(recordFalseEmptyRange).observe(document, {
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
-    hydrationObserver = new MutationObserver(recordHydration);
-    hydrationObserver.observe(document, {
-      attributes: true,
-      childList: true,
-      subtree: true,
-    });
-    window.addEventListener(
-      'DOMContentLoaded',
-      () => {
-        recordFalseEmptyRange();
-        recordHydration();
-      },
-      { once: true },
-    );
+    }).observe(document, { characterData: true, childList: true, subtree: true });
   });
   const overviewGate = Promise.withResolvers<void>();
-  let rpcRequestCount = 0;
-  await page.route(RPC_ROUTE_GLOB, async (route) => {
-    rpcRequestCount++;
-    // A cold source-control bootstrap may return one pending manifest before
-    // report-published prompts the exact-revision owner to retry.
-    if (rpcRequestCount <= 3) {
-      await route.continue();
-      return;
-    }
+  let heldOverviews = 0;
+  await page.route(`**${pathOf('report/focusedOverview')}`, async (route) => {
+    heldOverviews += 1;
     await overviewGate.promise;
     await route.continue();
   });
-  const navigationStartedAt = performance.now();
-  const navigationResponse = await page.goto('/');
-  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
-  const navigationToHydratedMs = performance.now() - navigationStartedAt;
+  const navigation = await page.goto('/');
+  expect(navigation?.ok()).toBe(true);
   const dateRange = page.locator('.period');
   const activity = page.getByRole('region', { name: 'Activity' });
   try {
-    await expect(dateRange).toContainText('Jun 3 → Jul 03, 2026');
-    await expect(dateRange).toContainText('Jul 03, 2026');
-    await expect(dateRange.getByText('Loading report range…', { exact: true })).toHaveCount(0);
+    await expect.poll(() => heldOverviews).toBe(1);
+    await expect(page.getByText('Loading ai-usage…', { exact: true })).toBeVisible();
   } finally {
     overviewGate.resolve();
   }
+  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible();
+  await expect(dateRange).toContainText('Jun 3 → Jul 03, 2026');
+  await expect(dateRange.getByText('Loading report range…', { exact: true })).toHaveCount(0);
   await expect(
     activity.getByRole('button', { name: 'Inspect activity timeline. Use arrow keys to inspect days.' }),
   ).toBeVisible({ timeout: 5000 });
+  await waitForFocusedReportSettled(page);
   await expect(page.getByText('No dated sessions match the current filters')).toHaveCount(0);
   expect(await page.evaluate(() => Reflect.get(globalThis, '__aiUsageFalseEmptyRange'))).toBe(false);
-  await expect.poll(() => pendingServerQueries.size).toBe(0);
-
-  if (!navigationResponse) {
-    throw new Error('Initial production navigation did not return a document response.');
+  const counts = trace.counts();
+  expect(counts.operations['report/focusedOverview']).toBe(1);
+  const told = [await page.content(), ...(await answers.all())].join('\n');
+  for (const secret of SECRETS) {
+    expect(told).not.toContain(secret);
   }
-  const documentTiming = navigationResponse.request().timing();
-  const hydratedAtEpochMs = await page.evaluate(() => Reflect.get(globalThis, '__aiUsageHydratedAtEpochMs'));
-  if (typeof hydratedAtEpochMs !== 'number') {
-    throw new Error('Initial production navigation did not expose its hydration timestamp.');
-  }
-  const requestUrls = observedRequests.map(({ url }) => url);
-  const duplicateUrls = Object.entries(sortedCountRecord(requestUrls))
-    .filter(([, count]) => count > 1)
-    .map(([url, count]) => ({ count, url }));
-  const bootstrapRequestsAfterHydration = observedRequests
-    .filter(
-      ({ pathname, startedAtEpochMs }) => pathname === REPORT_BOOTSTRAP_PATH && startedAtEpochMs >= hydratedAtEpochMs,
-    )
-    .map(({ url }) => url)
-    .sort();
-  // One dehydrated Query entry serializes the identity once in queryKey and once in queryHash.
-  const dehydratedBootstrapKeyOccurrenceCount = countOccurrences(initialHtml, 'report-bootstrap');
-  const pendingNonSseServerQueries = [...pendingServerQueries].map((request) => request.url()).sort();
-
-  expect(documentTiming.responseStart).toBeGreaterThanOrEqual(0);
-  expect(documentTiming.responseEnd).toBeGreaterThanOrEqual(documentTiming.responseStart);
-  expect(bootstrapRequestsAfterHydration).toEqual([]);
-  expect(dehydratedBootstrapKeyOccurrenceCount).toBe(2);
-  expect(pendingNonSseServerQueries).toEqual([]);
-  process.stdout.write(
-    `${JSON.stringify({
-      bootstrapRequestsAfterHydration,
-      dehydratedBootstrapKeyOccurrenceCount,
-      documentCompletionMs: documentTiming.responseEnd,
-      documentTtfbMs: documentTiming.responseStart,
-      duplicateUrls,
-      navigationToHydratedMs,
-      pendingNonSseServerQueries,
-      requestClasses: sortedCountRecord(observedRequests.map(({ resourceType }) => resourceType)),
-      ssrHtmlBytes: new TextEncoder().encode(initialHtml).byteLength,
-      totalRequestCount: observedRequests.length,
-      type: 'production-overview-ssr-hydration',
-      serverStateCounts: serverStateTrace.counts(),
-    })}\n`,
-  );
-  serverStateTrace.dispose();
+  writeCharacterization('first-overview', counts);
+  trace.dispose();
 });
 
-test('upgrades a live all-time Day cache exactly once after the date domain resolves to Week', async ({
+test('goes from days to weeks with one more question once the first Overview tells how far back the report goes', async ({
   page,
   request,
-  baseURL,
+  machine,
 }) => {
-  const trace = createServerStateNetworkTrace(page);
+  const trace = traceRequests(page);
   const releaseUpgrade = Promise.withResolvers<void>();
-  const upgradeResponseBodies: string[] = [];
-  let initialDocumentHtml = '';
-  let initialDomainRewriteCount = 0;
-  let fixtureGeneratedAt = '';
-  let settledRevision = '';
-
-  await expect
-    .poll(async () => {
-      const response = await page.request.get('/?range=all');
-      const body = await response.text();
-      fixtureGeneratedAt = body.match(SERIALIZED_GENERATED_AT_PATTERN)?.[1] ?? '';
-      return (
-        response.ok() &&
-        fixtureGeneratedAt.length > 0 &&
-        body.includes('Harness · Day · Estimated API-equivalent value') &&
-        body.includes(LIVE_ALL_TIME_CURRENT_FIRST_DAY)
-      );
-    })
-    .toBe(true);
-
-  await page.route(
-    (url) => url.pathname === '/' && url.searchParams.get('range') === 'all',
-    async (route) => {
-      const response = await route.fetch();
-      initialDocumentHtml = await response.text();
-      initialDomainRewriteCount = initialDocumentHtml.split(LIVE_ALL_TIME_CURRENT_FIRST_DAY).length - 1;
-      await route.fulfill({
-        body: initialDocumentHtml.replaceAll(LIVE_ALL_TIME_CURRENT_FIRST_DAY, LIVE_ALL_TIME_HISTORICAL_FIRST_DAY),
-        response,
-      });
-    },
-  );
-  await page.route(
-    (url) => url.pathname === REPORT_BOOTSTRAP_PATH,
-    async (route) => {
-      const response = await route.fetch();
-      const decoded = decodeRpcResponseBody(await response.text());
-      expect(rewriteDateDomainFirst(decoded, LIVE_ALL_TIME_HISTORICAL_FIRST_INSTANT)).toBeGreaterThan(0);
-      await route.fulfill({ body: encodeRpcResponseBody(decoded), response });
-    },
-  );
-  await page.route('**/rpc/report/focusedOverview', async (route) => {
-    expect(rpcStringFieldValues(route.request().postData() ?? '', 'revision')).toEqual([settledRevision]);
-    const response = await route.fetch();
-    const decoded = decodeRpcResponseBody(await response.text());
-    expect(rewriteDateDomainFirst(decoded, LIVE_ALL_TIME_HISTORICAL_FIRST_INSTANT)).toBeGreaterThan(0);
-    const body = encodeRpcResponseBody(decoded);
-    upgradeResponseBodies.push(body);
-    await releaseUpgrade.promise;
-    await route.fulfill({ body, response });
-  });
+  const overviews: string[] = [];
 
   try {
-    // This asserts one acquisition for one revision; a cadence publication is a different query.
-    settledRevision = await freezeSessionScrollCollectionSources(request, baseURL!);
-    // The production fixture owns server time; hydration must use that clock too.
-    await page.clock.setFixedTime(new Date(fixtureGeneratedAt));
+    // One revision: a further publication would be a question of its own.
+    const settledRevision = await freezeSessionScrollCollectionSources(request, machine.origin);
+    await page.clock.setFixedTime(NOW);
+    await page.route(`**${REPORT_BOOTSTRAP_PATH}`, async (route) => {
+      const response = await route.fetch();
+      const answer = JSON.parse(await response.text());
+      expect(rewriteDateDomainFirst(answer, LIVE_ALL_TIME_HISTORICAL_FIRST_INSTANT)).toBeGreaterThan(0);
+      await route.fulfill({ body: JSON.stringify(answer), response });
+    });
+    await page.route(`**${pathOf('report/focusedOverview')}`, async (route) => {
+      expect(textsOf(route.request().postData() ?? '', 'revision')).toEqual([settledRevision]);
+      const response = await route.fetch();
+      const answer = JSON.parse(await response.text());
+      expect(rewriteDateDomainFirst(answer, LIVE_ALL_TIME_HISTORICAL_FIRST_INSTANT)).toBeGreaterThan(0);
+      const body = JSON.stringify(answer);
+      overviews.push(body);
+      if (overviews.length > 1) {
+        await releaseUpgrade.promise;
+      }
+      await route.fulfill({ body, response });
+    });
     await page.goto('/?range=all');
-    await expect.poll(() => upgradeResponseBodies.length, { message: 'The Week upgrade must begin' }).toBe(1);
+    await expect.poll(() => overviews.length, { message: 'The Week upgrade must begin' }).toBe(2);
 
-    expect(initialDomainRewriteCount).toBeGreaterThan(0);
-    expect(initialDocumentHtml).toContain('Harness · Day · Estimated API-equivalent value');
-    expect(initialDocumentHtml).toContain('Auto (Day)');
-    const initialFingerprints = new Set(
-      [...initialDocumentHtml.matchAll(/requestFingerprint[=:]"(focused-overview-v1:[0-9a-f]{16})"/g)].map(
-        ([, fingerprint]) => fingerprint,
-      ),
-    );
-    expect(initialFingerprints.size).toBe(1);
-
-    const completeOutput = page.locator('[data-report-complete-output]');
-    const changedRegion = page.locator('[data-report-region="overview"]');
     const activity = page.getByRole('region', { name: 'Activity' });
     const chartOptions = activity.locator('details[aria-label="Explore activity"]');
+    const completeOutput = page.locator('[data-report-complete-output]');
+    const changedRegion = page.locator('[data-report-region="overview"]');
     await expect(changedRegion).toHaveAttribute('data-report-stale', 'true');
     await expect(completeOutput).not.toHaveAttribute('data-report-stale');
     await expect(page.locator('[data-report-refresh-pending]')).toHaveText('Updating report…');
@@ -422,16 +235,15 @@ test('upgrades a live all-time Day cache exactly once after the date domain reso
     await chartOptions.locator('summary').click();
     await expect(chartOptions.getByRole('radio', { exact: true, name: 'Auto (Week)' })).toBeChecked();
 
-    const pendingFocusedRequests = trace.records().filter(({ operation }) => operation === 'report.focusedOverview');
-    expect(pendingFocusedRequests).toHaveLength(1);
-    expect(pendingFocusedRequests[0]).toMatchObject({ owner: 'web-query-browser' });
-    const upgradeFingerprints = new Set(
-      upgradeResponseBodies.flatMap((body) => rpcStringFieldValues(body, 'requestFingerprint')),
-    );
-    expect(upgradeFingerprints.size).toBe(1);
-    const upgradeFingerprint = [...upgradeFingerprints][0];
-    expect(upgradeFingerprint).toMatch(FOCUSED_OVERVIEW_FINGERPRINT_PATTERN);
-    expect(initialFingerprints.has(upgradeFingerprint ?? '')).toBe(false);
+    const asked = trace.records().filter(({ operation }) => operation === 'report/focusedOverview');
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toMatchObject({ owner: 'web-query-browser' });
+    const [days = [], weeks = []] = overviews.map((body) => [...new Set(textsOf(body, 'requestFingerprint'))]);
+    expect(days).toHaveLength(1);
+    expect(weeks).toHaveLength(1);
+    expect(weeks[0]).toMatch(FOCUSED_OVERVIEW_FINGERPRINT_PATTERN);
+    expect(weeks).not.toEqual(days);
+    expect(overviews.map((body) => textsOf(body, 'granularity'))).toEqual([['day'], ['week']]);
 
     releaseUpgrade.resolve();
     await waitForFocusedReportSettled(page);
@@ -442,20 +254,18 @@ test('upgrades a live all-time Day cache exactly once after the date domain reso
     await expect(page.locator('[data-report-refresh-pending]')).toHaveCount(0);
 
     await page.waitForTimeout(LIVE_ALL_TIME_QUIESCENCE_MS);
-    expect(trace.records().filter(({ operation }) => operation === 'report.focusedOverview')).toHaveLength(1);
-    expect(trace.counts().routeData).toBe(0);
-    expect(upgradeResponseBodies).toHaveLength(1);
+    expect(trace.counts().operations['report/focusedOverview']).toBe(2);
   } finally {
     releaseUpgrade.resolve();
     trace.dispose();
     await page.close();
-    // Other production tests exercise the fixture's normal enabled collection sources.
-    await restoreCollectionSourceDefaults(request, baseURL!);
+    // The tests after this one need the sources as they are by default.
+    await restoreCollectionSourceDefaults(request, machine.origin);
   }
 });
 
 test('switches production Activity metrics without a business request', async ({ page }) => {
-  const serverStateTrace = createServerStateNetworkTrace(page);
+  const serverStateTrace = traceRequests(page);
   await openSettledProductionReport(page);
 
   const activity = page.getByRole('region', { name: 'Activity' });
@@ -486,24 +296,20 @@ test('switches production Activity metrics without a business request', async ({
   expect(serverStateTrace.counts('activity-metric-toggle')).toEqual({
     operations: {},
     owners: {},
-    routeData: 0,
-    totalRpc: 0,
+    total: 0,
   });
   serverStateTrace.dispose();
 });
 
-test('reuses the current revision bootstrap across Sessions filter and sort without route-load duplicates', async ({
+test('reuses the current revision bootstrap across Sessions filter and sort without reading it again', async ({
   page,
 }) => {
-  const trace = createServerStateNetworkTrace(page);
+  const trace = traceRequests(page);
   const browserBootstrapRequests: string[] = [];
-  const routeDataRequests: string[] = [];
   page.on('request', (request) => {
-    const url = new URL(request.url());
-    if (url.pathname === REPORT_BOOTSTRAP_PATH) {
-      browserBootstrapRequests.push(`${url.pathname}${url.search}`);
-    } else if (url.pathname.endsWith('/__data.json')) {
-      routeDataRequests.push(`${url.pathname}${url.search}`);
+    const { pathname } = new URL(request.url());
+    if (pathname === REPORT_BOOTSTRAP_PATH) {
+      browserBootstrapRequests.push(pathname);
     }
   });
 
@@ -511,7 +317,6 @@ test('reuses the current revision bootstrap across Sessions filter and sort with
   await expect(page.locator('[data-session-surface="desktop"]')).toBeVisible();
   trace.checkpoint('session-actions');
   browserBootstrapRequests.length = 0;
-  routeDataRequests.length = 0;
 
   const search = page.getByRole('combobox', {
     name: 'Filter sessions by title, project, model, provider, or harness',
@@ -525,8 +330,8 @@ test('reuses the current revision bootstrap across Sessions filter and sort with
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('codex');
   await expect.poll(() => browserBootstrapRequests.length).toBe(0);
   await expect(page.locator('[data-report-refresh-pending]')).toHaveCount(0);
-  await expect.poll(() => trace.counts('session-actions').operations['session.page'] ?? 0).toBe(1);
-  await expect.poll(() => trace.counts('session-actions').operations['report.activityRange']).toBe(1);
+  await expect.poll(() => trace.counts('session-actions').operations['session/page'] ?? 0).toBe(1);
+  await expect.poll(() => trace.counts('session-actions').operations['report/activityRange']).toBe(1);
   expect(browserBootstrapRequests).toHaveLength(0);
 
   const sortedSessionsResponse = page.waitForResponse(
@@ -537,26 +342,24 @@ test('reuses the current revision bootstrap across Sessions filter and sort with
   await expect.poll(() => new URL(page.url()).searchParams.get('sort') ?? '').toContain('project');
   await expect.poll(() => browserBootstrapRequests.length).toBe(0);
   await expect(page.locator('[data-report-refresh-pending]')).toHaveCount(0);
-  await expect.poll(() => trace.counts('session-actions').operations['session.page'] ?? 0).toBe(2);
+  await expect.poll(() => trace.counts('session-actions').operations['session/page'] ?? 0).toBe(2);
   expect(browserBootstrapRequests).toHaveLength(0);
-  expect(routeDataRequests).toEqual([]);
   const counts = trace.counts('session-actions');
   // Search changes the scene selection. Sorting only changes the Sessions page.
-  expect(counts.operations).toEqual({ 'report.activityRange': 1, 'report.focusedOverview': 1, 'session.page': 2 });
-  expect(counts.routeData).toBe(0);
+  expect(counts.operations).toEqual({ 'report/activityRange': 1, 'report/focusedOverview': 1, 'session/page': 2 });
   writeCharacterization('sessions-filter-sort', counts);
   trace.dispose();
 });
 
 test('records destination request counts and report DOM identity', async ({ page }) => {
-  const trace = createServerStateNetworkTrace(page);
+  const trace = traceRequests(page);
   await openSettledProductionReport(page);
   const workspace = page.locator('[data-report-workspace]');
   const graph = page.locator('[data-report-range-part="chart"]');
   await expect(workspace).toBeVisible();
   await expect(graph).toBeVisible();
-  await workspace.evaluate((element) => element.setAttribute('data-plan-069-workspace', 'baseline'));
-  await graph.evaluate((element) => element.setAttribute('data-plan-069-graph', 'baseline'));
+  await workspace.evaluate((element) => element.setAttribute('data-test-workspace', 'baseline'));
+  await graph.evaluate((element) => element.setAttribute('data-test-graph', 'baseline'));
   trace.checkpoint('destination-navigation');
 
   const views = reportViewsFor(page);
@@ -567,15 +370,14 @@ test('records destination request counts and report DOM identity', async ({ page
   await views.getByRole('link', { exact: true, name: 'Overview' }).click();
   await expect(page.getByRole('heading', { level: 3, name: 'Advanced analysis' })).toBeVisible();
 
-  await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'baseline');
-  const graphIdentity = await page.locator('[data-report-range-part="chart"]').getAttribute('data-plan-069-graph');
+  await expect(workspace).toHaveAttribute('data-test-workspace', 'baseline');
+  const graphIdentity = await page.locator('[data-report-range-part="chart"]').getAttribute('data-test-graph');
   const counts = trace.counts('destination-navigation');
   expect(counts.operations).toEqual({
-    'report.focusedBreakdown': 1,
-    'report.focusedOverview': 1,
-    'session.page': 1,
+    'report/focusedBreakdown': 1,
+    'report/focusedOverview': 1,
+    'session/page': 1,
   });
-  expect(counts.routeData).toBe(0);
   writeCharacterization('overview-breakdown-sessions-overview', {
     counts,
     graphRetainedAcrossDestinations: graphIdentity === 'baseline',
@@ -584,7 +386,7 @@ test('records destination request counts and report DOM identity', async ({ page
   trace.dispose();
 });
 
-test('production SSR keeps an expanding Sessions search scoped for typed suggestions', async ({ page }) => {
+test('keeps an expanding Sessions search scoped for typed suggestions', async ({ page }) => {
   const text = 'İ'.repeat(512);
   await openSettledProductionReport(page, `/?tab=sessions&q=${encodeURIComponent(text)}`);
   await expect(page.getByTitle('Clear Query filter')).toContainText(text);
@@ -596,30 +398,30 @@ test('production SSR keeps an expanding Sessions search scoped for typed suggest
   const search = page.getByRole('combobox', { name: 'Filter sessions by title, project, model, provider, or harness' });
   const suggestion = page.waitForResponse(
     (response) =>
-      new URL(response.url()).pathname === '/rpc/report/focusedBreakdown' &&
+      new URL(response.url()).pathname === pathOf('report/focusedBreakdown') &&
       Boolean(response.request().postData()?.includes('partitionText')),
   );
   await search.fill('codex');
   const reply = await suggestion;
   expect(reply.ok()).toBe(true);
-  expect(decodeRpcResponseBody(reply.request().postData() ?? '')).toMatchObject({
+  expect(JSON.parse(reply.request().postData() ?? '')).toMatchObject({
     query: { filters: { query: text } },
     partitionText: 'codex',
     partition: [],
   });
-  expect(decodeRpcResponseBody(await reply.text())).toMatchObject({ ok: true, data: { partitions: [] } });
+  expect(JSON.parse(await reply.text())).toMatchObject({ ok: true, data: { partitions: [] } });
   await expect(search).toBeFocused();
   await search.press('Escape');
   await page.getByTitle('Clear Query filter').click();
   await expect(page.locator('[data-session-surface="desktop"]')).toBeVisible();
 });
 
-test('records filter range sort and history request counts without route data', async ({ page }) => {
-  const trace = createServerStateNetworkTrace(page);
+test('records filter range sort and history request counts', async ({ page }) => {
+  const trace = traceRequests(page);
   await openSettledProductionReport(page, '/?tab=sessions');
   const workspace = page.locator('[data-report-workspace]');
   await expect(page.locator('[data-session-surface="desktop"]')).toBeVisible();
-  await workspace.evaluate((element) => element.setAttribute('data-plan-069-workspace', 'history'));
+  await workspace.evaluate((element) => element.setAttribute('data-test-workspace', 'history'));
   trace.checkpoint('filter-range-sort-history');
 
   const search = page.getByRole('combobox', {
@@ -657,17 +459,16 @@ test('records filter range sort and history request counts without route data', 
   await expect(page).toHaveURL(rangedUrl);
   await expect(page.locator('[data-report-refresh-pending]')).toHaveCount(0);
 
-  await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'history');
+  await expect(workspace).toHaveAttribute('data-test-workspace', 'history');
   const counts = trace.counts('filter-range-sort-history');
   // Filter, sort, and range have distinct semantic query identities. History reuses those
-  // completed entries without adding route data or another Sessions request. The scene reads
+  // completed entries without another Sessions request. The scene reads
   // activity once for the text filter and once for the new period.
   expect(counts.operations).toEqual({
-    'report.activityRange': 2,
-    'report.focusedOverview': 2,
-    'session.page': 3,
+    'report/activityRange': 2,
+    'report/focusedOverview': 2,
+    'session/page': 3,
   });
-  expect(counts.routeData).toBe(0);
   writeCharacterization('filter-range-sort-back-forward', {
     counts,
     workspaceRetainedAcrossHistory: true,
@@ -678,16 +479,16 @@ test('records filter range sort and history request counts without route data', 
 test('records one exact expiry and one failed background refresh while retaining the complete report', async ({
   page,
 }) => {
-  const trace = createServerStateNetworkTrace(page);
+  const trace = traceRequests(page);
   await openSettledProductionReport(page);
   const workspace = page.locator('[data-report-workspace]');
   const completeOutput = page.locator('[data-report-complete-output]');
   await expect(completeOutput).toBeVisible();
-  await workspace.evaluate((element) => element.setAttribute('data-plan-069-workspace', 'last-good'));
+  await workspace.evaluate((element) => element.setAttribute('data-test-workspace', 'last-good'));
 
   let interceptedOutcome: 'QueryFailed' | 'RevisionExpired' = 'RevisionExpired';
   let interceptedCount = 0;
-  await page.route('**/rpc/report/focusedOverview', async (route) => {
+  await page.route(`**${pathOf('report/focusedOverview')}`, async (route) => {
     interceptedCount += 1;
     // Two expired answers (the read and its one retry at a fresh descriptor), then one failed refresh.
     if (interceptedCount > 3) {
@@ -702,7 +503,7 @@ test('records one exact expiry and one failed background refresh while retaining
       throw new Error('The intercepted focused Overview response did not expose exact identity.');
     }
     await route.fulfill({
-      body: encodeRpcResponseBody({
+      body: JSON.stringify({
         error: { message: `Characterized ${interceptedOutcome}`, revision, tag: interceptedOutcome },
         ok: false,
         requestFingerprint,
@@ -718,15 +519,15 @@ test('records one exact expiry and one failed background refresh while retaining
   await page.getByRole('region', { name: 'Report period' }).getByRole('button', { exact: true, name: '7d' }).click();
   await expect(page.locator('[data-report-refresh-error]')).toBeVisible();
   await expect(completeOutput).toBeVisible();
-  await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'last-good');
+  await expect(workspace).toHaveAttribute('data-test-workspace', 'last-good');
   const expiryCounts = trace.counts('expiry');
   // A failed exact read is never cached, so the one retry at a fresh descriptor asks for the Overview
-  // again even when the bootstrap names the same revision (plan 138, packet A). The new period is a
+  // again even when the bootstrap names the same revision. The new period is a
   // new selection for the shell's scene: one activity range read.
   expect(expiryCounts.operations).toEqual({
-    'report.activityRange': 1,
-    'report.focusedOverview': 2,
-    'report.revisionBootstrap': 1,
+    'report/activityRange': 1,
+    'report/focusedOverview': 2,
+    'report/revisionBootstrap': 1,
   });
   writeCharacterization('exact-revision-expiry', expiryCounts);
 
@@ -738,10 +539,10 @@ test('records one exact expiry and one failed background refresh while retaining
   await expect(page.locator('[data-selection-groups] > summary')).toContainText('Model');
   await expect(page.locator('[data-report-refresh-error]')).toBeVisible();
   await expect(completeOutput).toBeVisible();
-  await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'last-good');
+  await expect(workspace).toHaveAttribute('data-test-workspace', 'last-good');
   const failureCounts = trace.counts('background-failure');
   // The model groups have their own breakdown read alongside the failed Overview refresh.
-  expect(failureCounts.operations).toEqual({ 'report.focusedBreakdown': 1, 'report.focusedOverview': 1 });
+  expect(failureCounts.operations).toEqual({ 'report/focusedBreakdown': 1, 'report/focusedOverview': 1 });
   writeCharacterization('failed-background-refresh', failureCounts);
   trace.dispose();
 });
@@ -786,7 +587,6 @@ test('provides one accessible responsive source-control surface', async ({ page 
 
 test('keeps the Report range mounted while focused chart options refresh', async ({ page }) => {
   await page.goto('/');
-  // The server places the controls in the route. Track the live header instance after hydration.
   const dateRange = page.locator('[data-workspace-topbar] .period');
   const activity = page.getByRole('region', { name: 'Activity' });
   const timeline = activity.getByRole('button', {
@@ -797,7 +597,7 @@ test('keeps the Report range mounted while focused chart options refresh', async
   await expect(advancedAnalysis.getByRole('heading', { level: 4, name: 'Punchcard' })).toBeVisible();
   await dateRange.evaluate((element) => element.setAttribute('data-stability-marker', 'original-range'));
   await timeline.evaluate((element) => element.setAttribute('data-stability-marker', 'original-chart'));
-  await page.route(RPC_ROUTE_GLOB, async (route) => {
+  await page.route(ALL_OPERATIONS, async (route) => {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 250);
     });
@@ -824,7 +624,7 @@ test('keeps the last complete report visible while the report range changes', as
   await timeline.evaluate((element) => element.setAttribute('data-stability-marker', 'original-chart'));
 
   const overviewGate = Promise.withResolvers<void>();
-  await page.route(RPC_ROUTE_GLOB, async (route) => {
+  await page.route(ALL_OPERATIONS, async (route) => {
     await overviewGate.promise;
     await route.continue();
   });
@@ -846,12 +646,12 @@ test('keeps the last complete report visible while the report range changes', as
   await expect(timeline).toHaveAttribute('data-stability-marker', 'original-chart');
 });
 
-test('hydrates and automatically pages Sessions through the production revision protocol', async ({ page }) => {
-  const rpcResponses: CapturedRpcResponse[] = [];
+test('automatically pages Sessions, every answer of the same revision', async ({ page }) => {
+  const captured: CapturedAnswer[] = [];
   page.on('response', (response) => {
     const pathname = new URL(response.url()).pathname;
-    if (isRpcPathname(pathname)) {
-      rpcResponses.push({
+    if (isOperation(pathname)) {
+      captured.push({
         body: response.text().catch(() => ''),
         expectedPageFingerprint: expectedPageFingerprintFor(pathname, response.request().postData()),
         status: response.status(),
@@ -859,17 +659,9 @@ test('hydrates and automatically pages Sessions through the production revision 
     }
   });
   const overviewResponseCount = async (): Promise<number> =>
-    (await Promise.all(rpcResponses.map(({ body }) => body))).filter((body) =>
+    (await Promise.all(captured.map(({ body }) => body))).filter((body) =>
       body.includes(FOCUSED_OVERVIEW_FINGERPRINT_PREFIX),
     ).length;
-
-  const initialDocumentResponse = await page.request.get('/?tab=sessions');
-  const initialDocumentHtml = await initialDocumentResponse.text();
-  expect(initialDocumentResponse.ok()).toBe(true);
-  expect(initialDocumentHtml).not.toContain(HARNESS_FIXTURE_PRIVATE_PROMPT_SENTINEL);
-  expect(initialDocumentHtml).not.toContain(HARNESS_FIXTURE_CREDENTIAL_REMOTE_SENTINEL);
-  expect(initialDocumentHtml).not.toContain(HARNESS_FIXTURE_DANGEROUS_URL_SENTINEL);
-  expect(initialDocumentHtml).not.toContain(HARNESS_FIXTURE_PROVIDER_STDERR_SENTINEL);
 
   await page.goto('/?tab=sessions');
   const report = page.locator('main[data-hydrated="true"]');
@@ -933,7 +725,7 @@ test('hydrates and automatically pages Sessions through the production revision 
   await expect(roundsTab).toHaveAttribute('aria-selected', 'true');
   const rounds = rootDrawer.getByRole('region', { name: 'Session rounds' });
   await expect(rounds.getByRole('list', { name: 'Rounds' })).toBeVisible();
-  await expect(rounds.getByText(HARNESS_FIXTURE_PRIVATE_PROMPT_SENTINEL, { exact: true })).toHaveCount(1);
+  await expect(rounds.getByText(PRIVATE_PROMPT, { exact: true })).toHaveCount(1);
   await rootDrawer.getByRole('tab', { name: 'Summary' }).click();
   const codexSourceControl = rootDrawer.getByRole('region', { name: 'Session source control' });
   await expect(
@@ -950,8 +742,8 @@ test('hydrates and automatically pages Sessions through the production revision 
   const sessionAnalysis = rootDrawer.getByRole('region', { name: 'Session analysis' });
   await expect(sessionAnalysis.getByRole('heading', { level: 2, name: 'Session analysis' })).toBeVisible();
   const timelineSection = sessionAnalysis.locator('section[aria-labelledby="session-timeline"]');
-  await expect(timelineSection).toContainText(HARNESS_FIXTURE_PRIVATE_PROMPT_SENTINEL);
-  await expect(sessionAnalysis.getByText(HARNESS_FIXTURE_PRIVATE_PROMPT_SENTINEL, { exact: true })).toHaveCount(1);
+  await expect(timelineSection).toContainText(PRIVATE_PROMPT);
+  await expect(sessionAnalysis.getByText(PRIVATE_PROMPT, { exact: true })).toHaveCount(1);
   const consistencyMetadata = sessionAnalysis.locator('[data-session-analysis-item="consistency-meta"]');
   await expect(consistencyMetadata).toHaveText('Local detail · comparable metrics match this report revision.');
   await expect(consistencyMetadata).toHaveAttribute('data-tone', 'neutral');
@@ -989,28 +781,28 @@ test('hydrates and automatically pages Sessions through the production revision 
   await expect(page.getByRole('button', { name: 'Previous session' })).toBeEnabled();
   await expect(report).toHaveAttribute('data-report-revision', revision);
   await expect(report).toHaveAttribute('data-request-fingerprint', requestFingerprint);
-  await expect.poll(overviewResponseCount).toBe(0);
+  // The list needs one Overview, for its dates and its counts. Reading a Session asks for no other.
+  await expect.poll(overviewResponseCount).toBe(1);
 
   await page.keyboard.press('Escape');
   await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).click();
   await expect(page.getByRole('heading', { level: 3, name: 'Advanced analysis' })).toBeVisible();
   await expect(page.locator('summary').filter({ hasText: 'Advanced analysis' })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 4, name: 'Punchcard' })).toBeVisible();
-  await expect.poll(overviewResponseCount).toBe(1);
+  await expect.poll(overviewResponseCount).toBe(2);
 
-  const responseBodies = await Promise.all(rpcResponses.map(({ body }) => body));
+  const responseBodies = await Promise.all(captured.map(({ body }) => body));
   // Every Session page response must carry exactly the fingerprint its own request implies:
-  // the top-level pages the report hydrated (first page is SSR-hydrated; with 200-row pages one
-  // follow-up RPC reaches index 204) and the member pages an open campaign panel loads.
-  const sessionPageResponses = rpcResponses
-    .map((captured, index) => ({ body: responseBodies[index] ?? '', expected: captured.expectedPageFingerprint }))
+  // the pages of the list, which are two with 200 rows in each, and the pages of members that an open campaign loads.
+  const sessionPageResponses = captured
+    .map((answer, index) => ({ body: responseBodies[index] ?? '', expected: answer.expectedPageFingerprint }))
     .filter((entry): entry is { body: string; expected: string } => entry.expected !== null);
   expect(sessionPageResponses.some(({ expected }) => expected === requestFingerprint)).toBe(true);
   for (const { body, expected } of sessionPageResponses) {
     expectExactProtocolIdentity(body, revision, SESSION_QUERY_FINGERPRINT_PATTERN, expected);
   }
   const unclassifiedSessionBodies = responseBodies.filter(
-    (body, index) => body.includes('session-query-v1:') && rpcResponses[index]?.expectedPageFingerprint === null,
+    (body, index) => body.includes('session-query-v1:') && captured[index]?.expectedPageFingerprint === null,
   );
   expect(unclassifiedSessionBodies).toEqual([]);
   const neighborResponseBodies = responseBodies.filter((body) => body.includes('session-neighbor-v1:'));
@@ -1024,12 +816,12 @@ test('hydrates and automatically pages Sessions through the production revision 
   for (const responseBody of detailResponseBodies) {
     expect(new Set(protocolIdentityFrom(responseBody).revisions)).toEqual(new Set([revision]));
   }
-  expect(rpcResponses.length).toBeGreaterThanOrEqual(4);
-  expect(rpcResponses.every(({ status }) => status === 200)).toBe(true);
+  expect(captured.length).toBeGreaterThanOrEqual(4);
+  expect(captured.every(({ status }) => status === 200)).toBe(true);
   const allResponseBodies = responseBodies.join('\n');
-  expect(allResponseBodies).not.toContain(HARNESS_FIXTURE_CREDENTIAL_REMOTE_SENTINEL);
-  expect(allResponseBodies).not.toContain(HARNESS_FIXTURE_DANGEROUS_URL_SENTINEL);
-  expect(allResponseBodies).not.toContain(HARNESS_FIXTURE_PROVIDER_STDERR_SENTINEL);
+  expect(allResponseBodies).not.toContain(PRIVATE_CREDENTIAL);
+  expect(allResponseBodies).not.toContain(DANGEROUS_URL);
+  expect(allResponseBodies).not.toContain(PRIVATE_DIAGNOSTIC);
 });
 
 test('opens Claude chronology and recorded source control from the production revision', async ({ page }) => {
@@ -1113,7 +905,7 @@ test('opens Claude chronology and recorded source control from the production re
   await expect(claudeSourceControl.getByRole('link', { name: 'Open #27 in a new tab' })).toBeVisible();
   await claudeDrawer.getByRole('tab', { name: 'Timeline' }).click();
   const claudeAnalysis = claudeDrawer.getByRole('region', { name: 'Session analysis' });
-  await expect(claudeAnalysis.getByText(HARNESS_FIXTURE_PRIVATE_PROMPT_SENTINEL, { exact: true })).toHaveCount(1);
+  await expect(claudeAnalysis.getByText(PRIVATE_PROMPT, { exact: true })).toHaveCount(1);
   await expect(claudeAnalysis).toContainText('Root interval time');
   await expect(claudeAnalysis).toContainText('Recorded duration unavailable');
 });
@@ -1254,7 +1046,7 @@ test('a project group save from groups an earlier save replaced is refused while
   // (ADR 0116), the draft kept.
   let sentSaves = 0;
   page.on('request', (request) => {
-    if (new URL(request.url()).pathname === '/rpc/projectGroup/save') {
+    if (new URL(request.url()).pathname === pathOf('projectGroup/save')) {
       sentSaves += 1;
     }
   });
@@ -1410,7 +1202,7 @@ test('an accepted project group save whose read-back lands on another writer rev
   // it triggers has not landed yet.
   const accepted = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
-  await page.route('**/rpc/projectGroup/save', async (route) => {
+  await page.route(`**${pathOf('projectGroup/save')}`, async (route) => {
     const response = await route.fetch();
     accepted.resolve();
     await released.promise;
@@ -1437,7 +1229,7 @@ test('an accepted project group save whose read-back lands on another writer rev
   // that revision's groups, not the groups its own save wrote (ADR 0116).
   released.resolve();
   await expect(status).toHaveText('Saved Added group');
-  await page.unroute('**/rpc/projectGroup/save');
+  await page.unroute(`**${pathOf('projectGroup/save')}`);
   await expect(editor.getByLabel('Name for Added group')).toBeVisible();
   await expect(editor.getByLabel('Name for Base group')).toHaveCount(0);
 

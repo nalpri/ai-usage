@@ -4,8 +4,7 @@ import {
   parseSourceControlSnapshot,
   type SourceControlView,
 } from '@ai-usage/report-core/source-control';
-import type { APIRequestContext } from '@playwright/test';
-import { expect } from './browser-test';
+import { type APIRequestContext, expect } from '@playwright/test';
 
 const SOURCE_CONTROL_COMMAND_PATH = '/api/source-control/command';
 const SOURCE_CONTROL_EVENTS_PATH = '/api/source-control';
@@ -212,7 +211,21 @@ export const enableOnlyCollectionSource = async (
   await settleCollectionSourcePolicies(httpSourceControl(request, requestOrigin), (id) => id === sourceId, false);
 };
 
-/** Gives every collection source back its default policy, as the production fixture starts. */
+/** Lets the engine look at one collection source alone, and at once. What it finds is a new publication. */
+export const collectNow = async (
+  request: APIRequestContext,
+  requestOrigin: string,
+  sourceId: CollectionSourceId,
+): Promise<void> => {
+  await enableOnlyCollectionSource(request, requestOrigin, sourceId);
+  const response = await request.post(SOURCE_CONTROL_COMMAND_PATH, {
+    data: { command: 'run-now', sourceId },
+    headers: { origin: requestOrigin },
+  });
+  expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
+};
+
+/** Gives every collection source back its default policy. */
 export const restoreCollectionSourceDefaults = async (
   request: APIRequestContext,
   requestOrigin: string,

@@ -1,25 +1,27 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { isRecord } from '@ai-usage/report-core/datasets';
-import { parseSourceControlCommandResponse } from '@ai-usage/report-core/source-control';
 import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
 import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext, Locator, Page, Request, Response, TestInfo } from '@playwright/test';
+import { pathOf } from './api';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
+import { collectNow, freezeSessionScrollCollectionSources } from './collection-sources';
 import {
   addCampaignContinuityRevision,
   CONTINUITY_CAMPAIGN_COUNT,
   CONTINUITY_CHILD_COUNT,
-  CONTINUITY_HOME_RECORD_ENV,
   CONTINUITY_ROOT_TITLE,
-} from './campaign-continuity-fixture';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
-import { enableOnlyCollectionSource, freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+} from './long-campaign';
+import type { CollectedMachine } from './machine';
+
+/** The campaigns are dated in this time zone. */
+test.use({ profile: 'long-campaign', timezoneId: 'UTC' });
 
 const LIST_ROUTE = '/campaigns?range=all&q=Continuity';
-const PAGE_PATH = '/rpc/session/page';
-const CHILDREN_PATH = '/rpc/session/campaignChildren';
-const BOOTSTRAP_PATH = '/rpc/report/revisionBootstrap';
-const BOOTSTRAP_GLOB = '**/rpc/report/revisionBootstrap**';
+const PAGE_PATH = pathOf('session/page');
+const CHILDREN_PATH = pathOf('session/campaignChildren');
+const BOOTSTRAP_PATH = pathOf('report/revisionBootstrap');
+const BOOTSTRAP_GLOB = `**${BOOTSTRAP_PATH}`;
 // The page shows the fixed sentence of the closed reason, never the transported message.
 const BOOTSTRAP_UNAVAILABLE = 'The usage store is busy. Retry in a moment.';
 const OPEN_SESSION_PATTERN = /^Open session/;
@@ -94,7 +96,7 @@ const captureAcquisition = async (page: Page) => {
         await response.finished();
         const timing = request.timing();
         active.delete(requestIdentity(request));
-        const decoded = decodeRpcResponseBody(body.toString());
+        const decoded = JSON.parse(body.toString());
         const result = isRecord(decoded) && isRecord(decoded.data) ? decoded.data : null;
         if (!(isRecord(decoded) && result && Array.isArray(result.items) && typeof decoded.revision === 'string')) {
           throw new Error('Campaign acquisition must return a revision and bounded items');
@@ -282,22 +284,13 @@ const visibleAnchor = async (surface: Locator, selector: string, attribute: stri
   return anchor;
 };
 
-const publishContinuityRevision = async (request: APIRequestContext, baseURL: string, batch = 'new'): Promise<void> => {
-  const recordPath = process.env[CONTINUITY_HOME_RECORD_ENV];
-  if (!recordPath) {
-    throw new Error('The continuity configuration must identify its isolated home');
-  }
-  const record: unknown = JSON.parse(await readFile(recordPath, 'utf8'));
-  if (!(isRecord(record) && typeof record.home === 'string')) {
-    throw new Error('Invalid isolated continuity home record');
-  }
-  await addCampaignContinuityRevision(record.home, batch);
-  await enableOnlyCollectionSource(request, baseURL, 'codex.sessions');
-  const response = await request.post('/api/source-control/command', {
-    data: { command: 'run-now', sourceId: 'codex.sessions' },
-    headers: { origin: baseURL },
-  });
-  expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
+const publishContinuityRevision = async (
+  request: APIRequestContext,
+  machine: CollectedMachine,
+  batch = 'new',
+): Promise<void> => {
+  await addCampaignContinuityRevision(machine.home, batch);
+  await collectNow(request, machine.origin, 'codex.sessions');
 };
 
 test.beforeEach(async ({ request, baseURL }) => {
@@ -322,7 +315,7 @@ test('scrolls every campaign once with bounded DOM and acquisition, then finds a
   const observations = await traffic.finish();
   const acquired = observations.filter((entry) => entry.pathname === PAGE_PATH).flatMap((entry) => entry.identities);
   expect(new Set(acquired).size).toBe(acquired.length);
-  expect(acquired.length).toBeGreaterThanOrEqual(120);
+  expect(acquired).toHaveLength(CONTINUITY_CAMPAIGN_COUNT);
   await saveMeasurements(testInfo, 'campaign-continuous-scroll.json', { ...result, observations });
 
   await page.locator('[data-dashboard-filter-stack] input[role=combobox]').fill('Continuity child 0359');
@@ -422,7 +415,7 @@ for (const outcome of ['mismatched response', 'expired revision'] as const) {
     let failedBootstraps = 0;
     if (outcome === 'expired revision') {
       await page.route(BOOTSTRAP_GLOB, async (route) => {
-        // An initial source-publication event can still revalidate the hydrated bootstrap.
+        // An initial source-publication event can still ask for the bootstrap again.
         // This failure belongs only to the refresh triggered by the rejected frontier.
         if (!failureDelivered) {
           await route.continue();
@@ -432,19 +425,19 @@ for (const outcome of ['mismatched response', 'expired revision'] as const) {
         const unavailable: ReportRevisionBootstrapResult = {
           error: { message: 'Report data is unavailable.', reason: 'store-busy', tag: 'RevisionUnavailable' },
           ok: false,
-          requestFingerprint: 'report-bootstrap:v1:{}',
+          requestFingerprint: 'report-manifest:v1:{}',
         };
-        await route.fulfill({ body: encodeRpcResponseBody(unavailable), contentType: 'application/json', status: 200 });
+        await route.fulfill({ body: JSON.stringify(unavailable), contentType: 'application/json', status: 200 });
       });
     }
-    await page.route('**/rpc/session/page**', async (route) => {
+    await page.route(`**${pathOf('session/page')}`, async (route) => {
       failedRequests++;
       const response = await route.fetch();
-      const decoded = decodeRpcResponseBody(await response.text());
+      const decoded = JSON.parse(await response.text());
       if (!isRecord(decoded)) {
         throw new Error('Expected a campaign page');
       }
-      const failure =
+      const answer =
         outcome === 'expired revision'
           ? {
               ok: false,
@@ -460,7 +453,7 @@ for (const outcome of ['mismatched response', 'expired revision'] as const) {
       failureReady = true;
       await release.promise;
       failureDelivered = true;
-      await route.fulfill({ response, body: encodeRpcResponseBody(failure) });
+      await route.fulfill({ response, body: JSON.stringify(answer) });
     });
     try {
       for (let index = 0; index < 20 && failedRequests === 0; index++) {
@@ -485,9 +478,9 @@ for (const outcome of ['mismatched response', 'expired revision'] as const) {
       // An intentional quiescence interval detects automatic retry loops after the rejected frontier.
       await page.waitForTimeout(1200);
       expect(failedRequests).toBe(1);
-      await page.unroute('**/rpc/session/page**');
+      await page.unroute(`**${pathOf('session/page')}`);
       await page.unroute(BOOTSTRAP_GLOB);
-      await page.route('**/rpc/session/page**', async (route) => {
+      await page.route(`**${pathOf('session/page')}`, async (route) => {
         const response = await route.fetch();
         recoveryReady = true;
         if (outcome === 'expired revision') {
@@ -541,7 +534,7 @@ test('keeps a late page out of new search results', async ({ page }) => {
   const release = Promise.withResolvers<void>();
   const completed = Promise.withResolvers<void>();
   let intercepted = false;
-  await page.route('**/rpc/session/page**', async (route) => {
+  await page.route(`**${pathOf('session/page')}`, async (route) => {
     if (intercepted) {
       await route.continue();
       return;
@@ -600,7 +593,8 @@ test('keeps the timeline axis fixed while campaigns append and avoids loading hi
   expect(observations.filter((entry) => entry.pathname === CHILDREN_PATH && entry.startedAt >= hiddenAt)).toHaveLength(
     0,
   );
-  expect(observations.filter((entry) => entry.pathname === CHILDREN_PATH).length).toBeLessThanOrEqual(1);
+  // The campaign was open until then: its first children, and perhaps those that follow.
+  expect(observations.filter((entry) => entry.pathname === CHILDREN_PATH).length).toBeLessThanOrEqual(2);
   await saveMeasurements(testInfo, 'campaign-timeline-continuity.json', { ...result, observations });
   await page.screenshot({ path: testInfo.outputPath('campaign-timeline-continuity.png') });
 });
@@ -655,9 +649,9 @@ test('uses one mobile exploration viewport and preserves a measured session thro
 });
 
 test('pins deep exploration through a real publication and explicitly restores it in the new revision', async ({
+  machine,
   page,
   request,
-  baseURL,
 }, testInfo) => {
   await openCampaigns(page);
   const list = page.locator('[data-campaign-scroll="list"]');
@@ -684,7 +678,7 @@ test('pins deep exploration through a real publication and explicitly restores i
   const revision = await report.getAttribute('data-report-revision');
   const scene = page.locator('[data-ridgeline-scene]');
   await expect(scene).toHaveAttribute('data-activity-revision', revision!);
-  await publishContinuityRevision(request, baseURL!);
+  await publishContinuityRevision(request, machine);
   const refresh = page.getByRole('button', { name: REFRESH_PATTERN });
   await expect(refresh).toBeVisible();
   await expect(report).toHaveAttribute('data-report-revision', revision!);
@@ -705,7 +699,7 @@ test('pins deep exploration through a real publication and explicitly restores i
   await expect(scene).toHaveAttribute('data-activity-revision', revision!);
   const release = Promise.withResolvers<void>();
   await page.route(
-    '**/rpc/session/page**',
+    `**${pathOf('session/page')}`,
     async (route) => {
       await release.promise;
       await route.continue();
@@ -740,13 +734,13 @@ test('pins deep exploration through a real publication and explicitly restores i
   await saveMeasurements(testInfo, 'campaign-revision-session-anchors.json', { sessionAnchor, restoredSession });
   expect(restoredSession.key).toBe(sessionAnchor.key);
   expect(Math.abs(restoredSession.offset - sessionAnchor.offset)).toBeLessThanOrEqual(2);
-  await freezeSessionScrollCollectionSources(request, baseURL!);
+  await freezeSessionScrollCollectionSources(request, machine.origin);
 });
 
 test('restores a far matching session through publication without replaying the full hierarchy', async ({
+  machine,
   page,
   request,
-  baseURL,
 }, testInfo) => {
   // This non-modal desktop path keeps the publication action beside the wide reader.
   await page.setViewportSize({ width: 1920, height: 1080 });
@@ -762,7 +756,7 @@ test('restores a far matching session through publication without replaying the 
   expect(selectedSession).toBeTruthy();
   const report = page.locator('main[data-route-shell="campaigns"]');
   const originalRevision = await report.getAttribute('data-report-revision');
-  await publishContinuityRevision(request, baseURL!, 'matching-refresh');
+  await publishContinuityRevision(request, machine, 'matching-refresh');
   const refresh = page.getByRole('button', { name: REFRESH_PATTERN });
   await expect(refresh).toBeVisible();
   await expect(report).toHaveAttribute('data-report-revision', originalRevision!);
@@ -797,5 +791,5 @@ test('restores a far matching session through publication without replaying the 
   expect(restoredPages.some((entry) => entry.identities.length === 1 && entry.identities[0] === selectedSession)).toBe(
     true,
   );
-  await freezeSessionScrollCollectionSources(request, baseURL!);
+  await freezeSessionScrollCollectionSources(request, machine.origin);
 });

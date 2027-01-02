@@ -1,8 +1,8 @@
-import { readFile } from 'node:fs/promises';
 import { isRecord } from '@ai-usage/report-core/datasets';
-import { parseSourceControlCommandResponse } from '@ai-usage/report-core/source-control';
 import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext, Locator, Page, Request, Response } from '@playwright/test';
+import { afterAnimationFrame, sessionSurface } from '../../../e2e/session-scroll-driver';
+import { pathOf, textsOf } from './api';
 import {
   expect,
   openHydratedReport,
@@ -10,17 +10,18 @@ import {
   waitForFocusedReportSettled,
   waitForHydratedNavigation,
 } from './browser-test';
+import { collectNow, freezeSessionScrollCollectionSources } from './collection-sources';
 import {
   addCampaignContinuityRevision,
   CONTINUITY_CHILD_COUNT,
-  CONTINUITY_HOME_RECORD_ENV,
   CONTINUITY_ROOT_TITLE,
   DETAIL_EXPLORATION_COUNT,
   DETAIL_EXPLORATION_TITLE,
-} from './campaign-continuity-fixture';
-import { decodeRpcResponseBody, rpcStringFieldValues } from './rpc-test-transport';
-import { afterAnimationFrame, sessionSurface } from './session-scroll-driver';
-import { enableOnlyCollectionSource, freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+} from './long-campaign';
+import type { CollectedMachine } from './machine';
+
+/** The campaigns are dated in this time zone. */
+test.use({ profile: 'long-campaign', timezoneId: 'UTC' });
 
 const SESSIONS = '/?tab=sessions&range=all&origin=%5B%5D';
 const DEEP_SESSIONS = `${SESSIONS}&q=${encodeURIComponent(DETAIL_EXPLORATION_TITLE)}`;
@@ -37,15 +38,16 @@ const MEMBERS = /^Members/;
 const EXPLORATION_TITLE = /Detail exploration \d{4}/;
 const FILTER_PROJECT = /^Filter project:/;
 const FILTER_MODEL = /^Filter model:/;
-const DETAIL_PATH = '/rpc/session/detail';
+const SCRIPT = /\.js$/;
+const DETAIL_PATH = pathOf('session/detail');
 /**
  * Every collection source is disabled while these tests run (`freezeSessionScrollCollectionSources`),
  * so the settled header pill truthfully says "No active source", never "Up to date".
  */
 const FROZEN_SUMMARY_PHASE = 'inactive';
-const LOOKUP_PATH = '/rpc/session/lookup';
-const PAGE_PATH = '/rpc/session/page';
-const CHILDREN_PATH = '/rpc/session/campaignChildren';
+const LOOKUP_PATH = pathOf('session/lookup');
+const PAGE_PATH = pathOf('session/page');
+const CHILDREN_PATH = pathOf('session/campaignChildren');
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 /**
  * The browser's own attempts at a failed lazy chunk: Vite's `<link rel=modulepreload>`, then the
@@ -112,7 +114,7 @@ const detailResponse = (page: Page): Promise<Response> =>
 
 const expectResponseRevision = async (response: Response, revision: string): Promise<void> => {
   expect(response.ok()).toBe(true);
-  expect(new Set(rpcStringFieldValues(await response.text(), 'revision'))).toEqual(new Set([revision]));
+  expect(new Set(textsOf(await response.text(), 'revision'))).toEqual(new Set([revision]));
 };
 
 const wheel = async (page: Page, surface: Locator, delta = 4000): Promise<void> => {
@@ -160,7 +162,7 @@ const captureSessionTraffic = (page: Page) => {
   const requests: Request[] = [];
   const responses: Promise<{ pathname: string; body: string }>[] = [];
   const observeRequest = (request: Request): void => {
-    if (new URL(request.url()).pathname.startsWith('/rpc/session/')) {
+    if (new URL(request.url()).pathname.startsWith('/api/v1/session/')) {
       requests.push(request);
     }
   };
@@ -172,7 +174,7 @@ const captureSessionTraffic = (page: Page) => {
       return;
     }
     const pathname = new URL(response.url()).pathname;
-    if (pathname.startsWith('/rpc/session/')) {
+    if (pathname.startsWith('/api/v1/session/')) {
       responses.push(response.text().then((body) => ({ pathname, body })));
     }
   };
@@ -189,7 +191,7 @@ const captureSessionTraffic = (page: Page) => {
           continue;
         }
         expect(new TextEncoder().encode(body).byteLength).toBeLessThanOrEqual(MAX_RESPONSE_BYTES);
-        const result = decodeRpcResponseBody(body);
+        const result = JSON.parse(body);
         if (!(isRecord(result) && isRecord(result.data))) {
           throw new Error('A successful Session acquisition must expose its bounded result');
         }
@@ -221,22 +223,9 @@ const discoverFarSession = async (page: Page): Promise<string> => {
 const directSessionUrl = (rowId: string): string =>
   `/sessions/${encodeURIComponent(rowId)}?tab=sessions&range=all&origin=%5B%5D`;
 
-const publishRevision = async (request: APIRequestContext, origin: string, batch: string): Promise<void> => {
-  const recordPath = process.env[CONTINUITY_HOME_RECORD_ENV];
-  if (!recordPath) {
-    throw new Error('The continuity runner must provide its isolated fixture HOME');
-  }
-  const record: unknown = JSON.parse(await readFile(recordPath, 'utf8'));
-  if (!(isRecord(record) && typeof record.home === 'string')) {
-    throw new Error('Invalid continuity fixture HOME record');
-  }
-  await addCampaignContinuityRevision(record.home, batch);
-  await enableOnlyCollectionSource(request, origin, 'codex.sessions');
-  const response = await request.post('/api/source-control/command', {
-    data: { command: 'run-now', sourceId: 'codex.sessions' },
-    headers: { origin },
-  });
-  expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
+const publishRevision = async (request: APIRequestContext, machine: CollectedMachine, batch: string): Promise<void> => {
+  await addCampaignContinuityRevision(machine.home, batch);
+  await collectNow(request, machine.origin, 'codex.sessions');
 };
 
 test.beforeEach(async ({ request, baseURL }) => {
@@ -251,13 +240,11 @@ test('explains freshness from first paint while the collection connection is del
   });
   try {
     await page.setViewportSize({ width: 390, height: 844 });
-    const response = await openHydratedReport(page, '/?range=all');
-    expect(await response?.text()).toContain('Checking…');
+    await openHydratedReport(page, '/?range=all');
     const freshness = page.getByRole('region', { name: 'Report freshness' });
-    await expect(page.locator('[data-workspace-topbar] [data-source-summary]')).toHaveAttribute(
-      'data-source-summary-phase',
-      'checking',
-    );
+    const summary = page.locator('[data-workspace-topbar] [data-source-summary]');
+    await expect(summary).toHaveAttribute('data-source-summary-phase', 'checking');
+    await expect(summary).toContainText('Checking…');
     await expect(page.locator('[data-report-overview]')).toBeVisible();
     await expect(page.locator('[data-report-freshness]')).toHaveCount(1);
     release.resolve();
@@ -275,9 +262,9 @@ test('explains freshness from first paint while the collection connection is del
 });
 
 test('updates Overview automatically and resumes after closing a preserved detail', async ({
+  machine,
   page,
   request,
-  baseURL,
 }) => {
   await openHydratedReport(page, '/?range=all');
   const freshness = page.getByRole('region', { name: 'Report freshness' });
@@ -286,7 +273,7 @@ test('updates Overview automatically and resumes after closing a preserved detai
     'data-source-summary-phase',
     FROZEN_SUMMARY_PHASE,
   );
-  // Nothing is announced on the first render or at hydration.
+  // Nothing is announced when the report is first shown.
   await expect(updateAnnouncement).toBeEmpty();
   // Every sentence written into the region, in order: two updates whose time shows the same minute
   // must still each change the region, or the second one is not announced.
@@ -305,13 +292,13 @@ test('updates Overview automatically and resumes after closing a preserved detai
       () => (window as unknown as { reportUpdateAnnouncements: string[] }).reportUpdateAnnouncements.length,
     );
   const originalRevision = await reportRevision(page);
-  await publishRevision(request, baseURL!, 'freshness-overview-auto');
+  await publishRevision(request, machine, 'freshness-overview-auto');
   await expect.poll(() => reportRevision(page)).not.toBe(originalRevision);
   await expect(freshness).toHaveAttribute('data-freshness-revision', await reportRevision(page));
   await expect(updateAnnouncement).toContainText('Report updated');
   await expect.poll(announcementsWritten).toBe(1);
   await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
-  await freezeSessionScrollCollectionSources(request, baseURL!);
+  await freezeSessionScrollCollectionSources(request, machine.origin);
   await expect(page.locator('[data-source-summary]')).toHaveAttribute(
     'data-source-summary-phase',
     FROZEN_SUMMARY_PHASE,
@@ -320,7 +307,7 @@ test('updates Overview automatically and resumes after closing a preserved detai
   await expect(drawerFor(page)).toBeVisible();
   const inspectedRevision = await reportRevision(page);
   const displayedTime = await freshness.locator('time').getAttribute('datetime');
-  await publishRevision(request, baseURL!, 'freshness-overview-inspection');
+  await publishRevision(request, machine, 'freshness-overview-inspection');
   await expect(page.locator('[data-session-revision-update]')).toBeVisible();
   expect(await reportRevision(page)).toBe(inspectedRevision);
   await expect(freshness.locator('time')).toHaveAttribute('datetime', displayedTime!);
@@ -424,7 +411,8 @@ test('keeps a deeply acquired Sessions surface and anchor through Rounds, Back a
   await expectRounds(page, DETAIL_EXPLORATION_TITLE);
   await page.keyboard.press('Escape');
   await expect(drawerFor(page)).toBeHidden();
-  expect(traffic.count(PAGE_PATH)).toBe(2);
+  // Three pages hold the list, and none was read again.
+  expect(traffic.count(PAGE_PATH)).toBe(3);
   await traffic.finish();
   await expect(
     page.getByText(
@@ -501,9 +489,7 @@ test('returns from Timeline Rounds with the same campaign, axis and exact revisi
   expect(await reportRevision(page)).toBe(revision);
 });
 
-test('loads and reloads a far Session URL from SSR without duplicate lookup or unrelated keyboard navigation', async ({
-  page,
-}) => {
+test('loads and reloads a far Session URL with one lookup and no unrelated keyboard navigation', async ({ page }) => {
   const rowId = await discoverFarSession(page);
   await openHydratedReport(page, DEEP_SESSIONS);
   const precedingUrl = page.url();
@@ -511,12 +497,8 @@ test('loads and reloads a far Session URL from SSR without duplicate lookup or u
     const traffic = captureSessionTraffic(page);
     const response = load === 'direct' ? await page.goto(directSessionUrl(rowId)) : await page.reload();
     expect(response?.ok()).toBe(true);
-    const html = await response!.text();
-    expect(html).toContain('data-route-shell="report"');
-    expect(html).toContain('session-lookup');
-    expect(html).toContain(rowId);
-    expect(html).not.toContain('Synthetic demonstration');
     await expectRounds(page, FAR_CHILD);
+    await expect(page.getByText('Synthetic demonstration')).toHaveCount(0);
     const revision = await reportRevision(page);
     await expect(sessionSurface(page, 'desktop')).toBeVisible();
     await expect(sessionSurface(page, 'desktop').locator(`[data-session-row-id="${rowId}"]`)).toHaveCount(0);
@@ -528,13 +510,13 @@ test('loads and reloads a far Session URL from SSR without duplicate lookup or u
     await page.keyboard.press('k');
     await expect(page).toHaveURL(selectedUrl);
     await expectRounds(page, FAR_CHILD);
-    // The first Sessions page comes from SSR; an address outside it must not page through history.
-    expect(traffic.count(PAGE_PATH)).toBe(0);
-    expect(traffic.count(LOOKUP_PATH)).toBe(0);
+    // The address is outside the first page of Sessions, and the page must not go through the history to find it.
+    expect(traffic.count(PAGE_PATH)).toBe(1);
+    expect(traffic.count(LOOKUP_PATH)).toBe(1);
     expect(traffic.count(DETAIL_PATH)).toBe(1);
     const responses = await traffic.finish();
     for (const captured of responses.filter(({ pathname }) => [LOOKUP_PATH, DETAIL_PATH].includes(pathname))) {
-      expect(new Set(rpcStringFieldValues(captured.body, 'revision'))).toEqual(new Set([revision]));
+      expect(new Set(textsOf(captured.body, 'revision'))).toEqual(new Set([revision]));
     }
   }
   await page.keyboard.press('Escape');
@@ -546,7 +528,7 @@ test('loads and reloads a far Session URL from SSR without duplicate lookup or u
   await expect(drawerFor(page)).toBeHidden();
 });
 
-test('hydrates a directly addressed campaign outside the acquired report filters without a browser lookup', async ({
+test('shows a directly addressed campaign that the filters of the report leave out, without a lookup', async ({
   page,
 }) => {
   await discoverFarSession(page);
@@ -557,18 +539,15 @@ test('hydrates a directly addressed campaign outside the acquired report filters
     const traffic = captureSessionTraffic(page);
     const response = load === 'direct' ? await page.goto(directUrl) : await page.reload();
     expect(response?.ok()).toBe(true);
-    const html = await response!.text();
-    expect(html).toContain('session-page');
-    expect(html).toContain(campaignKey!);
-    expect(html).not.toContain('"prompt-1"');
     await expectRounds(page, CONTINUITY_ROOT_TITLE);
     const revision = await reportRevision(page);
-    expect(traffic.count(PAGE_PATH)).toBe(0);
+    // One for the filters, and one for the campaign.
+    expect(traffic.count(PAGE_PATH)).toBe(2);
     expect(traffic.count(LOOKUP_PATH)).toBe(0);
     expect(traffic.count(DETAIL_PATH)).toBe(1);
     for (const captured of await traffic.finish()) {
       if (captured.pathname === DETAIL_PATH) {
-        expect(new Set(rpcStringFieldValues(captured.body, 'revision'))).toEqual(new Set([revision]));
+        expect(new Set(textsOf(captured.body, 'revision'))).toEqual(new Set([revision]));
       }
     }
   }
@@ -579,16 +558,18 @@ test('recovers one failed Session details chunk in place through Retry at the sa
   browserFailureGate,
   baseURL,
 }) => {
-  const manifest: unknown = JSON.parse(
-    await readFile(new URL('../.svelte-kit/build/output/client/.vite/manifest.json', import.meta.url), 'utf8'),
+  const openFirstSession = () =>
+    sessionSurface(page, 'desktop').locator('[data-session-row-id]').first().locator('td').first().click();
+  // The pages load the details with the first Session that is opened. The file is known by what it draws.
+  await openHydratedReport(page, DEEP_SESSIONS);
+  const chunk = page.waitForResponse(
+    async (response) =>
+      SCRIPT.test(new URL(response.url()).pathname) && (await response.text()).includes('data-session-drawer-header'),
   );
-  const drawerChunk = isRecord(manifest)
-    ? manifest['src/lib/features/sessions/detail/session-detail-members-query-slot.svelte']
-    : undefined;
-  if (!(isRecord(drawerChunk) && typeof drawerChunk.file === 'string')) {
-    throw new Error('The built manifest must identify the lazy Session details chunk');
-  }
-  const pathname = `/${drawerChunk.file}`;
+  await openFirstSession();
+  const { pathname } = new URL((await chunk).url());
+  await expectRounds(page, DETAIL_EXPLORATION_TITLE);
+  await page.goto('about:blank');
   const verifyExpectedFailures = browserFailureGate.allowScriptResponses({
     url: new URL(pathname, baseURL).href,
     status: 503,
@@ -616,7 +597,7 @@ test('recovers one failed Session details chunk in place through Retry at the sa
     const main = await page.locator('main[data-route-shell="report"]').elementHandle();
     const documentsBeforeOpen = documentRequests;
     const revision = await reportRevision(page);
-    await sessionSurface(page, 'desktop').locator('[data-session-row-id]').first().locator('td').first().click();
+    await openFirstSession();
     const retry = page.getByRole('button', { name: 'Retry session details', exact: true });
     await expect(retry).toBeVisible();
     await expect.poll(() => new URL(page.url()).pathname).not.toBe('/');
@@ -657,12 +638,12 @@ test('keeps Session B selected when the detail for previously selected A arrives
   const release = Promise.withResolvers<void>();
   const delivered = Promise.withResolvers<void>();
   let held = false;
-  await page.route('**/rpc/session/detail**', async (route) => {
-    const input = route.request().postData() ?? new URL(route.request().url()).searchParams.get('data');
+  await page.route(`**${pathOf('session/detail')}`, async (route) => {
+    const input = route.request().postData();
     if (input === null) {
       throw new Error('Session detail must identify its requested row');
     }
-    if (!rpcStringFieldValues(input, 'rowId').includes(rowId)) {
+    if (!textsOf(input, 'rowId').includes(rowId)) {
       await route.continue();
       return;
     }
@@ -692,9 +673,9 @@ test('keeps Session B selected when the detail for previously selected A arrives
 });
 
 test('pins Sessions Rounds through a real publication until Close and Apply new data', async ({
+  machine,
   page,
   request,
-  baseURL,
 }) => {
   await openHydratedReport(page, DEEP_SESSIONS);
   const explorationUrl = page.url();
@@ -712,7 +693,7 @@ test('pins Sessions Rounds through a real publication until Close and Apply new 
   const originalRevision = await reportRevision(page);
   const prompt = await drawerFor(page).locator('[data-session-round-prompt]').elementHandle();
   try {
-    await publishRevision(request, baseURL!, 'detail-integration');
+    await publishRevision(request, machine, 'detail-integration');
     const apply = page.getByRole('button', { name: 'Apply new session data', exact: true });
     await expect(apply).toBeVisible();
     await expect(apply).toBeDisabled();
@@ -757,7 +738,7 @@ test('pins Sessions Rounds through a real publication until Close and Apply new 
     await expectResponseRevision(await refreshed, revision);
     await expect.poll(() => new URL(page.url()).pathname).toBe(selectedPath);
   } finally {
-    await freezeSessionScrollCollectionSources(request, baseURL!);
+    await freezeSessionScrollCollectionSources(request, machine.origin);
   }
 });
 
@@ -869,11 +850,8 @@ test('restores visible focus after closing a directly addressed Campaign Session
     `/campaigns?range=all&selectedCampaign=${encodeURIComponent(campaignKey)}&selectedSession=${encodeURIComponent(rowId)}`,
   );
   expect(response?.ok()).toBe(true);
-  const html = await response!.text();
-  expect(html).toContain('session-lookup');
-  expect(html).toContain(rowId);
   await expectRounds(page, FAR_CHILD);
-  expect(traffic.count(LOOKUP_PATH)).toBe(0);
+  expect(traffic.count(LOOKUP_PATH)).toBe(1);
   expect(traffic.count(DETAIL_PATH)).toBe(1);
   await expect(drawerFor(page)).toHaveAttribute('aria-modal', 'true');
   const mapVisible = await page.locator('[data-campaign-scroll="map"]').isVisible();

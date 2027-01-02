@@ -2,23 +2,22 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import type { APIRequestContext, CDPSession, Page, Request, Response } from '@playwright/test';
-import { measureInitialStaticClosureBytes } from '../bundle/initial-closure';
-import { expect, test } from './browser-test';
-import { rpcStringFieldValues } from './rpc-test-transport';
 import {
   afterAnimationFrame,
   moveSessionSurface,
   readExpandedCampaignChildIdentity,
   type SessionSurfaceMode,
   sessionSurface,
-} from './session-scroll-driver';
+} from '../../../e2e/session-scroll-driver';
+import { pathOf, textsOf } from './api';
+import { expect, test } from './browser-test';
+import { freezeSessionScrollCollectionSources } from './collection-sources';
 import {
   SESSION_SCROLL_CHILD_LABEL,
   SESSION_SCROLL_EXPECTED_CAMPAIGN_COUNT,
   SESSION_SCROLL_EXPECTED_COUNT,
   SESSION_SCROLL_FILTER_QUERY,
 } from './session-scroll-fixture';
-import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
 
 interface SessionQueryPerfPhaseStats {
   count: number;
@@ -53,61 +52,28 @@ const parsePhaseStats = (value: unknown, label: string): SessionQueryPerfPhaseSt
   };
 };
 
-const parsePerfSnapshot = (
-  value: unknown,
-): {
-  hydration: {
-    families: Record<string, { bytes: number; queryCount: number }>;
-    totalBytes: number;
-  };
-  sqlite: { phases: Record<string, SessionQueryPerfPhaseStats> };
-} => {
-  if (!(isRecord(value) && isRecord(value.hydration) && isRecord(value.sqlite))) {
-    throw new Error('Expected the Session performance snapshot to contain hydration and SQLite data');
+/** How long the web server took for each part of its reads, since it was last told to begin again. */
+const parsePhases = (value: unknown): Record<string, SessionQueryPerfPhaseStats> => {
+  if (!(isRecord(value) && isRecord(value.sqlite) && isRecord(value.sqlite.phases))) {
+    throw new Error('Expected a Session query perf snapshot');
   }
-  if (!(isRecord(value.hydration.families) && isRecord(value.sqlite.phases))) {
-    throw new Error('Expected the Session performance snapshot to contain family and phase records');
-  }
-  const families: Record<string, { bytes: number; queryCount: number }> = {};
-  for (const [family, candidate] of Object.entries(value.hydration.families)) {
-    if (!isRecord(candidate)) {
-      throw new Error(`Expected hydration family ${family} to be an object`);
-    }
-    families[family] = {
-      bytes: requireNonNegativeNumber(candidate.bytes, `hydration.${family}.bytes`),
-      queryCount: requireNonNegativeInteger(candidate.queryCount, `hydration.${family}.queryCount`),
-    };
-  }
-  const phases: Record<string, SessionQueryPerfPhaseStats> = {};
-  for (const [phase, candidate] of Object.entries(value.sqlite.phases)) {
-    phases[phase] = parsePhaseStats(candidate, `sqlite.${phase}`);
-  }
-  return {
-    hydration: {
-      families,
-      totalBytes: requireNonNegativeNumber(value.hydration.totalBytes, 'hydration.totalBytes'),
-    },
-    sqlite: { phases },
-  };
+  return Object.fromEntries(
+    Object.entries(value.sqlite.phases).map(([phase, stats]) => [phase, parsePhaseStats(stats, `sqlite.${phase}`)]),
+  );
 };
 
 interface SessionScrollSample {
-  browserSessionRpcCount: number;
   cumulativeSessionResponseBytes: number;
   desktopFullTraversalMs: number;
   desktopMaximumRenderedItems: number;
   desktopMaximumSessionDomNodes: number;
   desktopSessionPageCount: number;
-  desktopSessionRpcCount: number;
   desktopSettledRenderedItems: number;
   desktopSettledSessionDomNodes: number;
   duplicateIdentityCount: number;
   filterMs: number;
   firstSessionIdentity: string | null;
   heapDeltaBytes: number | null;
-  hydrationFamilyBytes: Record<string, { bytes: number; queryCount: number }>;
-  hydrationTotalBytes: number;
-  initialHtmlBytes: number;
   initialMs: number;
   lastSessionIdentity: string | null;
   maximumPageBytes: number;
@@ -118,6 +84,7 @@ interface SessionScrollSample {
   mobileSettledRenderedItems: number;
   mobileSettledSessionDomNodes: number;
   sessionPageCount: number;
+  sessionRequestCount: number;
   sortMs: number;
   sqlitePhases: Record<string, SessionQueryPerfPhaseStats>;
   uniqueIdentityCount: number;
@@ -125,7 +92,7 @@ interface SessionScrollSample {
 
 const LAST_CAMPAIGN_INDEX = SESSION_SCROLL_EXPECTED_CAMPAIGN_COUNT - 1;
 const SESSION_QUERY_FINGERPRINT_PATTERN = /^session-query-v1:/;
-const SESSION_PAGE_RPC_PATH = '/rpc/session/page';
+const SESSION_PAGE_PATH = pathOf('session/page');
 const SESSION_PERF_PATH = '/__ai-usage/perf/session-query';
 const MAXIMUM_SESSION_SCROLL_STEPS = SESSION_SCROLL_EXPECTED_CAMPAIGN_COUNT;
 const MAXIMUM_SESSION_PAGE_ITEMS = 200;
@@ -133,10 +100,8 @@ const MAXIMUM_SESSION_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAXIMUM_DESKTOP_RENDERED_ITEMS = 300;
 const MAXIMUM_MOBILE_RENDERED_ITEMS = 600;
 const EXPECTED_TOTAL_SESSION_PAGES = Math.ceil(SESSION_SCROLL_EXPECTED_CAMPAIGN_COUNT / MAXIMUM_SESSION_PAGE_ITEMS);
-const EXPECTED_DESKTOP_SESSION_RPCS = EXPECTED_TOTAL_SESSION_PAGES - 1;
 const DESKTOP_VIEWPORT = { height: 900, width: 1024 } as const;
 const MOBILE_VIEWPORT = { height: 844, width: 390 } as const;
-const BASE_URL = 'http://127.0.0.1:4177';
 const samples: SessionScrollSample[] = [];
 
 const maximumValidCampaignIndex = (indices: readonly number[]): number => {
@@ -148,10 +113,11 @@ const maximumValidCampaignIndex = (indices: readonly number[]): number => {
   return Math.max(...indices, -1);
 };
 
+test.use({ profile: 'many-sessions' });
 test.describe.configure({ mode: 'serial' });
 
-test.beforeAll(async ({ request }) => {
-  await freezeSessionScrollCollectionSources(request, BASE_URL);
+test.beforeAll(async ({ machine, request }) => {
+  await freezeSessionScrollCollectionSources(request, machine.origin);
 });
 
 const readHeapBytes = async (client: CDPSession): Promise<number | null> => {
@@ -164,24 +130,15 @@ const readHeapBytes = async (client: CDPSession): Promise<number | null> => {
   }
 };
 
-const resetPerfSnapshot = async (request: APIRequestContext): Promise<void> => {
-  // SvelteKit 3 refuses a production DELETE without a content type unless its Origin is the listener.
-  const response = await request.delete(`${BASE_URL}${SESSION_PERF_PATH}`, { headers: { origin: BASE_URL } });
+const resetPhases = async (request: APIRequestContext, origin: string): Promise<void> => {
+  const response = await request.delete(SESSION_PERF_PATH, { headers: { origin } });
   expect(response.status()).toBe(204);
 };
 
-const readPerfSnapshot = async (
-  request: APIRequestContext,
-): Promise<{
-  hydration: {
-    families: Record<string, { bytes: number; queryCount: number }>;
-    totalBytes: number;
-  };
-  sqlite: { phases: Record<string, SessionQueryPerfPhaseStats> };
-}> => {
-  const response = await request.get(`${BASE_URL}${SESSION_PERF_PATH}`);
+const readPhases = async (request: APIRequestContext): Promise<Record<string, SessionQueryPerfPhaseStats>> => {
+  const response = await request.get(SESSION_PERF_PATH);
   expect(response.ok()).toBe(true);
-  return parsePerfSnapshot(await response.json());
+  return parsePhases(await response.json());
 };
 
 const waitForAllRows = async (
@@ -363,26 +320,26 @@ const readCapturedSessionPage = async (
     const responseBody = body.toString('utf8');
     return {
       bytes: body.byteLength,
-      rowIds: rpcStringFieldValues(responseBody, 'rowId'),
+      rowIds: textsOf(responseBody, 'rowId'),
     };
   } catch {
     // An unreadable response body is not a captured session page.
   }
 };
 
-const runSample = async (page: Page, request: APIRequestContext): Promise<SessionScrollSample> => {
-  await resetPerfSnapshot(request);
+const runSample = async (page: Page, request: APIRequestContext, origin: string): Promise<SessionScrollSample> => {
+  await resetPhases(request, origin);
 
   const pendingPages: Promise<{ bytes: number; rowIds: string[] } | undefined>[] = [];
-  let browserSessionRpcCount = 0;
+  let sessionRequestCount = 0;
 
   const onRequest = (pending: Request): void => {
-    if (new URL(pending.url()).pathname === SESSION_PAGE_RPC_PATH) {
-      browserSessionRpcCount += 1;
+    if (new URL(pending.url()).pathname === SESSION_PAGE_PATH) {
+      sessionRequestCount += 1;
     }
   };
   const onResponse = (response: Response): void => {
-    if (new URL(response.url()).pathname === SESSION_PAGE_RPC_PATH) {
+    if (new URL(response.url()).pathname === SESSION_PAGE_PATH) {
       pendingPages.push(readCapturedSessionPage(response));
     }
   };
@@ -392,12 +349,7 @@ const runSample = async (page: Page, request: APIRequestContext): Promise<Sessio
   try {
     await page.setViewportSize(DESKTOP_VIEWPORT);
     const initialStartedAt = performance.now();
-    const navigation = await page.goto('/?origin=%5B%5D&tab=sessions');
-    if (!navigation) {
-      throw new Error('Benchmark navigation did not return a document response');
-    }
-    const initialHtml = await navigation.body();
-    const initialHtmlBytes = initialHtml.byteLength;
+    await page.goto('/?origin=%5B%5D&tab=sessions');
     const report = page.locator('main[data-hydrated="true"]');
     await expect(report).toBeVisible();
     const surface = page.locator('[data-session-surface="desktop"]');
@@ -406,13 +358,12 @@ const runSample = async (page: Page, request: APIRequestContext): Promise<Sessio
     await expect(report).toHaveAttribute('data-request-fingerprint', SESSION_QUERY_FINGERPRINT_PATTERN);
     await afterAnimationFrame(page);
     const initialMs = performance.now() - initialStartedAt;
-    // Hydration must not issue a session-page business refetch before ordinary scrolling begins.
-    expect(browserSessionRpcCount).toBe(0);
+    // The page must not read a second page of Sessions before anybody scrolls.
+    expect(sessionRequestCount).toBe(1);
 
-    const hydrationSnapshot = await readPerfSnapshot(request);
-    const hydrationIdentityCount = hydrationSnapshot.sqlite.phases.identity?.count ?? 0;
-    expect(hydrationIdentityCount).toBeGreaterThanOrEqual(1);
-    expect(hydrationIdentityCount).toBeLessThanOrEqual(3);
+    const initialIdentityCount = (await readPhases(request)).identity?.count ?? 0;
+    expect(initialIdentityCount).toBeGreaterThanOrEqual(1);
+    expect(initialIdentityCount).toBeLessThanOrEqual(3);
 
     const client = await page.context().newCDPSession(page);
     await client.send('Performance.enable');
@@ -424,9 +375,8 @@ const runSample = async (page: Page, request: APIRequestContext): Promise<Sessio
     const desktopCapturedPages = (await Promise.all(pendingPages.slice())).flatMap((pageCapture) =>
       pageCapture === undefined ? [] : [pageCapture],
     );
-    expect(browserSessionRpcCount).toBe(EXPECTED_DESKTOP_SESSION_RPCS);
-    expect(desktopCapturedPages).toHaveLength(EXPECTED_DESKTOP_SESSION_RPCS);
-    expect(desktopCapturedPages.length + 1).toBe(EXPECTED_TOTAL_SESSION_PAGES);
+    expect(sessionRequestCount).toBe(EXPECTED_TOTAL_SESSION_PAGES);
+    expect(desktopCapturedPages).toHaveLength(EXPECTED_TOTAL_SESSION_PAGES);
     const desktopIdentitySweep = await verifyEveryVirtualizedCampaign(page, 'desktop');
     expect(desktopTraversal.firstIdentity).toBe(desktopIdentitySweep.firstIdentity);
     expect(desktopTraversal.lastIdentity).toBe(desktopIdentitySweep.lastIdentity);
@@ -498,33 +448,29 @@ const runSample = async (page: Page, request: APIRequestContext): Promise<Sessio
     expect(desktopTraversal.lastIdentity).not.toBeNull();
     expect(desktopTraversal.firstIdentity).not.toBe(desktopTraversal.lastIdentity);
 
-    const sqliteSnapshot = await readPerfSnapshot(request);
-    const finalIdentityCount = sqliteSnapshot.sqlite.phases.identity?.count ?? 0;
-    const postHydrationIdentityCount = finalIdentityCount - hydrationIdentityCount;
-    const expectedInteractionIdentityCount = EXPECTED_DESKTOP_SESSION_RPCS + 2;
+    const sqlitePhases = await readPhases(request);
+    const laterIdentityCount = (sqlitePhases.identity?.count ?? 0) - initialIdentityCount;
+    // Every page after the first one, the sort and the filter.
+    const expectedInteractionIdentityCount = EXPECTED_TOTAL_SESSION_PAGES - 1 + 2;
     // Publication settling can add at most two server-owned identity probes. Browser paging remains
     // pinned exactly above, so this cap detects extra client work without depending on host timing.
-    expect(postHydrationIdentityCount).toBeGreaterThanOrEqual(expectedInteractionIdentityCount);
-    expect(postHydrationIdentityCount).toBeLessThanOrEqual(expectedInteractionIdentityCount + 2);
+    expect(laterIdentityCount).toBeGreaterThanOrEqual(expectedInteractionIdentityCount);
+    expect(laterIdentityCount).toBeLessThanOrEqual(expectedInteractionIdentityCount + 2);
 
     await client.detach();
     return {
-      browserSessionRpcCount,
+      sessionRequestCount,
       cumulativeSessionResponseBytes: measuredPageBytes.reduce((sum, value) => sum + value, 0),
       desktopFullTraversalMs: Number(desktopTraversal.elapsedMs.toFixed(3)),
       desktopMaximumRenderedItems: desktopTraversal.maximumItems,
       desktopMaximumSessionDomNodes: desktopTraversal.maximumNodes,
       desktopSettledRenderedItems: desktopTraversal.settledItems,
       desktopSettledSessionDomNodes: desktopTraversal.settledNodes,
-      desktopSessionPageCount: desktopCapturedPages.length + 1,
-      desktopSessionRpcCount: desktopCapturedPages.length,
+      desktopSessionPageCount: desktopCapturedPages.length,
       duplicateIdentityCount,
       filterMs: Number(filterMs.toFixed(3)),
       firstSessionIdentity: observedSessionIdentities[0] ?? null,
       heapDeltaBytes: heapBefore === null || heapAfter === null ? null : Math.max(0, heapAfter - heapBefore),
-      hydrationFamilyBytes: hydrationSnapshot.hydration.families,
-      hydrationTotalBytes: hydrationSnapshot.hydration.totalBytes,
-      initialHtmlBytes,
       initialMs: Number(initialMs.toFixed(3)),
       lastSessionIdentity: observedSessionIdentities.at(-1) ?? null,
       maximumPageBytes: Math.max(...measuredPageBytes, 0),
@@ -536,13 +482,13 @@ const runSample = async (page: Page, request: APIRequestContext): Promise<Sessio
       mobileSettledSessionDomNodes: mobileTraversal.settledNodes,
       sessionPageCount: capturedPages.length,
       sortMs: Number(sortMs.toFixed(3)),
-      sqlitePhases: sqliteSnapshot.sqlite.phases,
+      sqlitePhases,
       uniqueIdentityCount: uniqueSessionIdentities.size,
     };
   } finally {
     page.off('request', onRequest);
     page.off('response', onResponse);
-    await resetPerfSnapshot(request).catch(() => undefined);
+    await resetPhases(request, origin).catch(() => undefined);
   }
 };
 
@@ -551,13 +497,13 @@ const median = (values: number[]): number => {
   return sorted[Math.floor(sorted.length / 2)] ?? 0;
 };
 
-test('warms the production fixture without recording a sample', async ({ page, request }) => {
-  await runSample(page, request);
+test('warms the programs without recording a sample', async ({ machine, page, request }) => {
+  await runSample(page, request, machine.origin);
 });
 
 for (let sampleIndex = 1; sampleIndex <= 3; sampleIndex += 1) {
-  test(`records production sample ${sampleIndex}`, async ({ page, request }) => {
-    samples.push(await runSample(page, request));
+  test(`records sample ${sampleIndex}`, async ({ machine, page, request }) => {
+    samples.push(await runSample(page, request, machine.origin));
   });
 }
 
@@ -565,22 +511,17 @@ test.afterAll(() => {
   const supportedHeapDeltas = samples.flatMap((sample) =>
     sample.heapDeltaBytes === null ? [] : [sample.heapDeltaBytes],
   );
-  const initialStaticClosure = measureInitialStaticClosureBytes();
   const output = {
     fixture: { campaigns: SESSION_SCROLL_EXPECTED_CAMPAIGN_COUNT, sessions: SESSION_SCROLL_EXPECTED_COUNT },
-    initialStaticClosure,
     medians: {
-      browserSessionRpcCount: median(samples.map((sample) => sample.browserSessionRpcCount)),
+      sessionRequestCount: median(samples.map((sample) => sample.sessionRequestCount)),
       cumulativeSessionResponseBytes: median(samples.map((sample) => sample.cumulativeSessionResponseBytes)),
       desktopFullTraversalMs: median(samples.map((sample) => sample.desktopFullTraversalMs)),
       desktopMaximumRenderedItems: median(samples.map((sample) => sample.desktopMaximumRenderedItems)),
       desktopMaximumSessionDomNodes: median(samples.map((sample) => sample.desktopMaximumSessionDomNodes)),
       desktopSessionPageCount: median(samples.map((sample) => sample.desktopSessionPageCount)),
-      desktopSessionRpcCount: median(samples.map((sample) => sample.desktopSessionRpcCount)),
       filterMs: median(samples.map((sample) => sample.filterMs)),
       heapDeltaBytes: supportedHeapDeltas.length > 0 ? median(supportedHeapDeltas) : null,
-      hydrationTotalBytes: median(samples.map((sample) => sample.hydrationTotalBytes)),
-      initialHtmlBytes: median(samples.map((sample) => sample.initialHtmlBytes)),
       initialMs: median(samples.map((sample) => sample.initialMs)),
       maximumPageBytes: median(samples.map((sample) => sample.maximumPageBytes)),
       mobileFullTraversalMs: median(samples.map((sample) => sample.mobileFullTraversalMs)),

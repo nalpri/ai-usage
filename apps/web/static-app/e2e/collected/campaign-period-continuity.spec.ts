@@ -9,27 +9,30 @@ import {
   type SessionQueryRequest,
 } from '@ai-usage/report-core/session-query';
 import type { Locator, Page, Request } from '@playwright/test';
-import { campaignMapFixtureRows } from '../src/lib/foundation/campaign-map-fixture';
+import { campaignMapFixtureRows } from '../../../src/lib/foundation/campaign-map-fixture';
+import { pathOf } from './api';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
-import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+import { freezeSessionScrollCollectionSources } from './collection-sources';
+
+/** The campaigns are dated in this time zone. */
+test.use({ profile: 'long-campaign', timezoneId: 'UTC' });
 
 const DAY_MS = 86_400_000;
 const FIRST_DAY = '2026-10-04T12:00:00.000Z';
 const NEXT_DAY = '2026-10-05T12:00:00.000Z';
 const FIRST_REVISION = 'period-continuity-r1';
 const NEXT_REVISION = 'period-continuity-r2';
-const BOOTSTRAP_GLOB = '**/rpc/report/revisionBootstrap**';
+const BOOTSTRAP_GLOB = `**${pathOf('report/revisionBootstrap')}`;
 const CAMPAIGNS = 'main[data-route-shell="campaigns"]';
 const TIMELINE = '[data-project-timeline]';
 const OLDER_CAMPAIGN = '[data-timeline-campaign][data-campaign-key*="period-older-"]';
 
 const requestInput = (request: Request): unknown => {
-  const serialized = request.postData() ?? new URL(request.url()).searchParams.get('data');
+  const serialized = request.postData();
   if (serialized === null) {
-    throw new Error('A Campaign RPC request must contain its exact query');
+    throw new Error('A request for campaigns must contain its exact query');
   }
-  return decodeRpcResponseBody(serialized);
+  return JSON.parse(serialized);
 };
 
 const periodRows = (generatedAt: string, older = true): SerializedRow[] => {
@@ -84,7 +87,7 @@ const installPeriodFixture = async (page: Page, initial: FixtureRevision) => {
     bootstrapCalls += 1;
     const fixture = current;
     const response = await route.fetch();
-    const original = decodeRpcResponseBody(await response.text());
+    const original = JSON.parse(await response.text());
     if (
       !(
         isRecord(original) &&
@@ -106,7 +109,7 @@ const installPeriodFixture = async (page: Page, initial: FixtureRevision) => {
         support: { ...original.bootstrap.support, generatedAt: fixture.generatedAt },
       },
     };
-    await route.fulfill({ response, body: encodeRpcResponseBody(body) });
+    await route.fulfill({ response, body: JSON.stringify(body) });
   });
   const rowsFor = (revision: string): SerializedRow[] => {
     const fixture = revisions.get(revision);
@@ -115,7 +118,7 @@ const installPeriodFixture = async (page: Page, initial: FixtureRevision) => {
     }
     return fixture.rows;
   };
-  await page.route('**/rpc/session/page**', async (route) => {
+  await page.route(`**${pathOf('session/page')}`, async (route) => {
     const query = parseSessionQueryRequest(requestInput(route.request()));
     acquisitions.push(query);
     if (query.revision === pausedRevision) {
@@ -123,7 +126,7 @@ const installPeriodFixture = async (page: Page, initial: FixtureRevision) => {
     }
     const data = projectSessionPage(rowsFor(query.revision), query);
     await route.fulfill({
-      body: encodeRpcResponseBody({
+      body: JSON.stringify({
         data,
         ok: true,
         requestFingerprint: data.requestFingerprint,
@@ -132,11 +135,11 @@ const installPeriodFixture = async (page: Page, initial: FixtureRevision) => {
       contentType: 'application/json',
     });
   });
-  await page.route('**/rpc/session/campaignChildren**', async (route) => {
+  await page.route(`**${pathOf('session/campaignChildren')}`, async (route) => {
     const query = parseSessionCampaignChildrenRequest(requestInput(route.request()));
     const data = projectSessionCampaignChildren(rowsFor(query.query.revision), query);
     await route.fulfill({
-      body: encodeRpcResponseBody({
+      body: JSON.stringify({
         data,
         ok: true,
         requestFingerprint: data.requestFingerprint,

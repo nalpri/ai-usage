@@ -4,7 +4,7 @@ import {
   type SourcePublicationView,
 } from '@ai-usage/report-core/source-control';
 import { expect, test } from '@playwright/test';
-import { type SourceControlPort, settleCollectionSourcePolicies } from './session-scroll-source-control';
+import { type SourceControlPort, settleCollectionSourcePolicies } from './collection-sources';
 
 type CollectionSourceId = (typeof collectionSourceDefinitions)[number]['id'];
 type EngineStep = (view: SourceControlView) => SourceControlView;

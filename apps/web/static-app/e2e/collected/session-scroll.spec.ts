@@ -1,26 +1,25 @@
 import { createHash } from 'node:crypto';
 import type { APIRequestContext, Locator, Page, Response, TestInfo } from '@playwright/test';
-import { expect, test } from './browser-test';
-import { rpcStringFieldValues } from './rpc-test-transport';
 import {
   afterAnimationFrame,
   moveSessionSurface,
   readExpandedCampaignChildIdentity,
   type SessionSurfaceMode,
   sessionSurface,
-} from './session-scroll-driver';
+} from '../../../e2e/session-scroll-driver';
+import { pathOf, textsOf } from './api';
+import { expect, test } from './browser-test';
+import { freezeSessionScrollCollectionSources } from './collection-sources';
 import {
   SESSION_SCROLL_CHILD_LABEL,
   SESSION_SCROLL_EXPECTED_CAMPAIGN_COUNT,
   SESSION_SCROLL_EXPECTED_COUNT,
   SESSION_SCROLL_FILTER_QUERY,
 } from './session-scroll-fixture';
-import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
 
 const SESSION_ROUTE = '/?origin=%5B%5D&range=%7B%22mode%22%3A%22all%22%7D&tab=sessions';
-const SESSION_PAGE_RPC_PATH = '/rpc/session/page';
+const SESSION_PAGE_PATH = pathOf('session/page');
 const SESSION_QUERY_FINGERPRINT_PATTERN = /^session-query-v1:[0-9a-f]{16}$/;
-const SESSION_ROW_ID_PATTERN = /session-row-v1:[0-9a-f]{16}/g;
 const NON_EMPTY_ATTRIBUTE_PATTERN = /.+/;
 const LOAD_MORE_SESSION_BUTTON_PATTERN = /load more sessions/i;
 const LOAD_MORE_SESSION_TEXT_PATTERN = /^Load more sessions/;
@@ -37,11 +36,6 @@ interface CapturedSessionPage {
   revisions: string[];
   rowIds: string[];
   url: string;
-}
-
-interface CapturedSessionTraffic {
-  documentRowIds: string[];
-  pages: CapturedSessionPage[];
 }
 
 interface RenderedSessionRow {
@@ -83,6 +77,7 @@ const viewportCases: ViewportCase[] = [
 
 let desktopResult: ScrollResult | undefined;
 
+test.use({ profile: 'many-sessions' });
 test.describe.configure({ mode: 'serial' });
 
 const readCapturedSessionPage = async (response: Response): Promise<CapturedSessionPage | undefined> => {
@@ -91,9 +86,9 @@ const readCapturedSessionPage = async (response: Response): Promise<CapturedSess
     return;
   }
   const responseBody = body.toString('utf8');
-  const fingerprints = rpcStringFieldValues(responseBody, 'requestFingerprint');
-  const revisions = rpcStringFieldValues(responseBody, 'revision');
-  const rowIds = rpcStringFieldValues(responseBody, 'rowId');
+  const fingerprints = textsOf(responseBody, 'requestFingerprint');
+  const revisions = textsOf(responseBody, 'revision');
+  const rowIds = textsOf(responseBody, 'rowId');
   return {
     bytes: body.byteLength,
     fingerprints,
@@ -103,18 +98,10 @@ const readCapturedSessionPage = async (response: Response): Promise<CapturedSess
   };
 };
 
-const captureSessionPages = (page: Page): { finish: () => Promise<CapturedSessionTraffic> } => {
+const captureSessionPages = (page: Page): { finish: () => Promise<CapturedSessionPage[]> } => {
   const pendingPages: Promise<CapturedSessionPage | undefined>[] = [];
-  const pendingDocuments: Promise<string[]>[] = [];
   const onResponse = (response: Response): void => {
-    const pathname = new URL(response.url()).pathname;
-    if (response.request().resourceType() === 'document' && pathname === '/') {
-      pendingDocuments.push(
-        response.body().then((body) => [...new Set(body.toString('utf8').match(SESSION_ROW_ID_PATTERN) ?? [])]),
-      );
-      return;
-    }
-    if (pathname !== SESSION_PAGE_RPC_PATH) {
+    if (new URL(response.url()).pathname !== SESSION_PAGE_PATH) {
       return;
     }
     pendingPages.push(readCapturedSessionPage(response));
@@ -123,12 +110,9 @@ const captureSessionPages = (page: Page): { finish: () => Promise<CapturedSessio
   return {
     finish: async () => {
       page.off('response', onResponse);
-      return {
-        documentRowIds: (await Promise.all(pendingDocuments)).flat(),
-        pages: (await Promise.all(pendingPages)).filter(
-          (capturedPage): capturedPage is CapturedSessionPage => capturedPage !== undefined,
-        ),
-      };
+      return (await Promise.all(pendingPages)).filter(
+        (capturedPage): capturedPage is CapturedSessionPage => capturedPage !== undefined,
+      );
     },
   };
 };
@@ -165,12 +149,12 @@ const readSurfaceSnapshot = (surface: Locator): Promise<SessionSurfaceSnapshot> 
   });
 
 const assertPageBudgets = (
-  capturedTraffic: CapturedSessionTraffic,
+  capturedPages: readonly CapturedSessionPage[],
   orderedRowIds: string[],
   requestFingerprint: string,
   reportRevision: string,
 ): { maximumBytes: number; pageCount: number } => {
-  const revisionPages = capturedTraffic.pages.filter(
+  const revisionPages = capturedPages.filter(
     ({ fingerprints, revisions, rowIds }) =>
       rowIds.length > 0 && fingerprints.includes(requestFingerprint) && revisions.includes(reportRevision),
   );
@@ -179,9 +163,7 @@ const assertPageBudgets = (
     'At least one focused Session page for the completed report revision must cross the production wire',
   ).toBeGreaterThan(0);
   const expectedRowIds = new Set(orderedRowIds);
-  const documentRowIds = new Set(capturedTraffic.documentRowIds.filter((rowId) => expectedRowIds.has(rowId)));
-  expect(documentRowIds.size, 'The initial document must hydrate a bounded Session page').toBeGreaterThan(0);
-  const rpcRowIds = new Set<string>();
+  const askedRowIds = new Set<string>();
   let maximumBytes = 0;
   for (const capturedPage of revisionPages) {
     maximumBytes = Math.max(maximumBytes, capturedPage.bytes);
@@ -215,18 +197,14 @@ const assertPageBudgets = (
       expect(fingerprint).toBe(requestFingerprint);
     }
     for (const rowId of uniquePageRowIds) {
-      if (rpcRowIds.has(rowId)) {
+      if (askedRowIds.has(rowId)) {
         throw new Error(`Session row ID ${rowId} crossed the production wire more than once`);
       }
-      rpcRowIds.add(rowId);
+      askedRowIds.add(rowId);
     }
   }
-  expect(new Set([...documentRowIds, ...rpcRowIds])).toEqual(expectedRowIds);
-  expect(
-    orderedRowIds.some((rowId) => !rpcRowIds.has(rowId)),
-    'At least one focused Session page must be delivered by the initial document',
-  ).toBe(true);
-  return { maximumBytes, pageCount: revisionPages.length + 1 };
+  expect(askedRowIds).toEqual(expectedRowIds);
+  return { maximumBytes, pageCount: revisionPages.length };
 };
 
 const inspectAllSessions = async (
@@ -286,7 +264,6 @@ const inspectAllSessions = async (
   const indexToRowId = new Map<number, string>();
   const rowIdToIndex = new Map<string, number>();
   let maximumRenderedItems = 0;
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   const recordSnapshot = (snapshot: SessionSurfaceSnapshot): void => {
     maximumRenderedItems = Math.max(maximumRenderedItems, snapshot.rows.length);
     if (snapshot.rows.length > viewportCase.maximumRenderedItems) {
