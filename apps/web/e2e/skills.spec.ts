@@ -1,24 +1,18 @@
 import type { Locator, Page } from '@playwright/test';
 import { syntheticRepairSnapshot } from '../src/lib/features/skills/shell/synthetic-fixture.test-helper';
 import { expect, openHydratedSkills, test, waitForHydratedSkills } from './browser-test';
-import {
-  decodeRpcResponseBody,
-  encodeRpcResponseBody,
-  rpcRouteFulfillmentForClientResult,
-  SKILLS_SAVE_RPC_PATH,
-} from './rpc-test-transport';
+import { answered, apiRoute, type Fulfillment, refused } from './web-api';
 
 const ALPHA_SKILL_CONTENT = '# alpha-skill\n\nDeterministic Playwright fixture.\n';
 const BETA_SKILL_CONTENT = '# beta-skill\n\nDeterministic Playwright fixture.\n';
 const ALPHA_SKILL_URL = /\/skills\/global\/alpha-skill$/;
 const BETA_SKILL_URL = /\/skills\/global\/beta-skill$/;
 const SKILLS_WORKTABLE_URL = /\/skills$/;
+/** Another project has a directory of the same name, so the address names the whole one. */
+const PROJECT_PATH = '/skills/projects/%2Ffixture%2Fprojects%2Fopaque-project-source';
 const STATE_COLUMN_PATTERN = /State/;
 const DESKTOP_WORKSPACE_VIEWPORT = { height: 900, width: 1280 } as const;
 const MOBILE_VIEWPORT = { height: 844, width: 390 } as const;
-const SAVE_MANAGED_MARKDOWN_RPC_ROUTE = `**${SKILLS_SAVE_RPC_PATH}`;
-const SKILLS_OBSERVATIONS_RPC_ROUTE = '**/rpc/skills/observations?*';
-const SKILLS_REFRESH_RPC_ROUTE = '**/rpc/skills/refreshSnapshot';
 const SUCCESS_NOTICE_DISMISS_DELAY_MS = 5000;
 const WHITESPACE_PATTERN = /\s+/g;
 const CURSOR_COVERAGE_TEXT = 'Cursor — not observable';
@@ -51,19 +45,13 @@ const skillDrawer = (page: Page, name: string): Locator => page.getByRole('dialo
 
 const worktableRow = (page: Page, name: string): Locator => page.locator(`[data-worktable-row="${name}"]`);
 
-const interceptSaveResultForDraft = async (page: Page, draftMarker: string, result: unknown): Promise<void> => {
-  await page.route(SAVE_MANAGED_MARKDOWN_RPC_ROUTE, async (route) => {
+const interceptSaveResultForDraft = async (page: Page, draftMarker: string, result: Fulfillment): Promise<void> => {
+  await page.route(apiRoute('skills/saveManagedMarkdown'), async (route) => {
     if (!route.request().postData()?.includes(draftMarker)) {
       await route.continue();
       return;
     }
-    const fulfillment = rpcRouteFulfillmentForClientResult(result);
-    await route.fulfill({
-      body: fulfillment.body,
-      contentType: 'application/json',
-      headers: fulfillment.headers,
-      status: fulfillment.status,
-    });
+    await route.fulfill(result);
   });
 };
 
@@ -82,7 +70,7 @@ test('renders one worktable whose groups are the decisions, with no tree, inspec
 });
 
 test('redirects the retired scope and matrix URLs onto the worktable', async ({ page }) => {
-  for (const path of ['/skills/matrix', '/skills/global', '/skills/projects/project%2Fopaque']) {
+  for (const path of ['/skills/matrix', '/skills/global', PROJECT_PATH]) {
     await openHydratedSkills(page, path);
     await expect(page).toHaveURL(SKILLS_WORKTABLE_URL);
     await expect(page.getByRole('region', { name: 'Skills worktable' })).toBeVisible();
@@ -146,8 +134,8 @@ test('spells every count out in words for assistive technology', async ({ page }
 
 test('shows the seventh issue in the worktable and the skill drawer', async ({ page }) => {
   const names = Array.from({ length: 7 }, (_, index) => `broken-${index + 1}`);
-  await page.route(SKILLS_REFRESH_RPC_ROUTE, (route) =>
-    route.fulfill({ body: encodeRpcResponseBody(syntheticRepairSnapshot(names)), contentType: 'application/json' }),
+  await page.route(apiRoute('skills/refreshSnapshot'), (route) =>
+    route.fulfill(answered(syntheticRepairSnapshot(names))),
   );
   await openHydratedSkills(page, '/skills');
   await page.getByRole('button', { name: 'Refresh skills' }).click();
@@ -281,7 +269,7 @@ test('renders skill observations with their tier and never as an unobservable ze
   );
 
   // A project-local skill, which is the majority of what a real machine holds.
-  await openHydratedSkills(page, '/skills/projects/project%2Fopaque/skill-name');
+  await openHydratedSkills(page, `${PROJECT_PATH}/skill-name`);
   const projectDetail = skillDrawer(page, 'skill-name').getByRole('region', { name: 'Skill observations' });
   await expect(projectDetail.getByRole('definition').filter({ hasText: 'declared 1' })).toBeVisible();
   await expect(projectDetail.getByRole('definition').filter({ hasText: 'inferred 1' })).toBeVisible();
@@ -403,7 +391,7 @@ test('wraps long SKILL.md prose without changing the source value', async ({ pag
 
 test('preserves the exact local draft when SKILL.md changed on disk', async ({ page }) => {
   const draft = '# Browser conflict draft\n\nKeep this exact text.\n';
-  await interceptSaveResultForDraft(page, 'Browser conflict draft', { data: { reason: 'conflict' }, ok: true });
+  await interceptSaveResultForDraft(page, 'Browser conflict draft', answered({ reason: 'conflict' }));
   await openHydratedSkills(page, '/skills/global/alpha-skill');
 
   const drawer = skillDrawer(page, 'alpha-skill');
@@ -420,10 +408,11 @@ test('preserves the exact local draft when SKILL.md changed on disk', async ({ p
 
 test('preserves the exact local draft after another save failure', async ({ page }) => {
   const draft = '# Browser failed-save draft\n\nKeep this too.\n';
-  await interceptSaveResultForDraft(page, 'Browser failed-save draft', {
-    error: { message: 'Storage unavailable', tag: 'E2ESaveFailure' },
-    ok: false,
-  });
+  await interceptSaveResultForDraft(
+    page,
+    'Browser failed-save draft',
+    refused('skills/saveManagedMarkdown', { code: 'Unavailable', message: 'Storage unavailable' }),
+  );
   await openHydratedSkills(page, '/skills/global/alpha-skill');
 
   const drawer = skillDrawer(page, 'alpha-skill');
@@ -513,12 +502,11 @@ test('shows the refresh confirmation again for a second refresh after the first 
 test('marks the header refresh busy while the snapshot is in flight', async ({ page }) => {
   const responsePrepared = Promise.withResolvers<void>();
   const releaseResponse = Promise.withResolvers<void>();
-  await page.route(SKILLS_REFRESH_RPC_ROUTE, async (route) => {
+  await page.route(apiRoute('skills/refreshSnapshot'), async (route) => {
     const response = await route.fetch();
-    const body = decodeRpcResponseBody(await response.text());
     responsePrepared.resolve();
     await releaseResponse.promise;
-    await route.fulfill({ response, body: encodeRpcResponseBody(body) });
+    await route.fulfill({ response });
   });
   await openHydratedSkills(page, '/skills');
 
@@ -544,7 +532,7 @@ test('keeps retained observation evidence visible while observations refetch', a
 
   const responsePrepared = Promise.withResolvers<void>();
   const releaseResponse = Promise.withResolvers<void>();
-  await page.route(SKILLS_OBSERVATIONS_RPC_ROUTE, async (route) => {
+  await page.route(apiRoute('skills/observations'), async (route) => {
     const response = await route.fetch();
     responsePrepared.resolve();
     await releaseResponse.promise;
@@ -579,10 +567,9 @@ test('keeps positive evidence visible when the refreshed producer proof is expir
   await expect(declaredEvidence).toContainText('3');
   await expect(inferredEvidence).toContainText('~1');
 
-  await page.route(SKILLS_OBSERVATIONS_RPC_ROUTE, async (route) => {
+  await page.route(apiRoute('skills/observations'), async (route) => {
     const response = await route.fetch();
-    const observations = withExpiredProducerProof(decodeRpcResponseBody(await response.text()));
-    await route.fulfill({ response, body: encodeRpcResponseBody(observations) });
+    await route.fulfill(answered(withExpiredProducerProof(await response.json())));
   });
 
   await page.getByRole('button', { name: 'Reconcile links…' }).click();

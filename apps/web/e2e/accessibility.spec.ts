@@ -11,7 +11,7 @@ import {
   waitForHydratedReport,
   waitForHydratedSkills,
 } from './browser-test';
-import { encodeRpcResponseBody } from './rpc-test-transport';
+import { answered, apiRoute } from './web-api';
 
 const RGB_COMPONENT_PATTERN = /[\d.]+/g;
 const ALL_FILTER_PATTERN = /^All —/;
@@ -189,8 +189,6 @@ for (const route of routes) {
   test(`${route.heading} exposes shared navigation without narrow overflow`, async ({ browser, page }) => {
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(route.path);
-    // Both rails are server-rendered, so their presence no longer implies a live router: the Manage
-    // popover asserted below is driven by client state and stays inert until the navigation hydrates.
     await waitForHydratedNavigation(page);
     if (route.path === '/') {
       await waitForHydratedReport(page);
@@ -207,16 +205,17 @@ for (const route of routes) {
       await expect(syncShell).toHaveCSS('padding-top', '32px');
       await expect(syncShell).toHaveCSS('padding-bottom', '32px');
 
-      const ssrContext = await browser.newContext({
+      const connectingContext = await browser.newContext({
         baseURL: new URL(page.url()).origin,
-        javaScriptEnabled: false,
         viewport: { height: 900, width: 1024 },
       });
       try {
-        const ssrPage = await ssrContext.newPage();
-        await ssrPage.goto('/sync');
-        const notice = ssrPage.getByRole('status').filter({ hasText: 'Connecting to the usage engine.' });
-        const fleet = ssrPage.getByRole('heading', { level: 2, name: 'Machine fleet' }).locator('..');
+        const connectingPage = await connectingContext.newPage();
+        // The notice stays for as long as the engine has said nothing, so here it never does.
+        await connectingPage.route('**/api/source-control', () => undefined);
+        await connectingPage.goto('/sync');
+        const notice = connectingPage.getByRole('status').filter({ hasText: 'Connecting to the usage engine.' });
+        const fleet = connectingPage.getByRole('heading', { level: 2, name: 'Machine fleet' }).locator('..');
         await expect(notice).toHaveCSS('display', 'grid');
         await expect(notice).toHaveCSS('padding', '10px 12px');
         await expect(notice).toHaveCSS('border-top-width', '1px');
@@ -230,7 +229,7 @@ for (const route of routes) {
         expect(noticeBox?.width).toBe(fleetBox?.width);
         expect(fleetBox?.y).toBe((noticeBox?.y ?? 0) + (noticeBox?.height ?? 0) + 16);
       } finally {
-        await ssrContext.close();
+        await connectingContext.close();
       }
     }
 
@@ -1121,7 +1120,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 }
 
 test('a reused project SKILL.md preview tracks whether the current document is scrollable', async ({ page }) => {
-  await openHydratedSkills(page, '/skills/projects/project%2Fopaque/skill-name');
+  await openHydratedSkills(page, '/skills/projects/%2Ffixture%2Fprojects%2Fopaque-project-source/skill-name');
 
   // Hold the preview box at one size across client-side navigation. Its intrinsic content changes,
   // while a stable scrollbar gutter keeps its observed content box unchanged.
@@ -1138,17 +1137,15 @@ test('a reused project SKILL.md preview tracks whether the current document is s
     { length: 120 },
     (_, index) => `Preview line ${index + 1}: deterministic content.`,
   ).join(' ');
-  await page.route('**/rpc/skills/projectMarkdown?*', async (route) => {
-    await route.fulfill({
-      body: encodeRpcResponseBody({
+  await page.route(apiRoute('skills/projectMarkdown'), async (route) => {
+    await route.fulfill(
+      answered({
         content: `# twin-skill\n\n${longProjectMarkdown}\n`,
         path: '/fixture/work/opaque-project-source/.agents/skills/twin-skill/SKILL.md',
         skillName: 'twin-skill',
         truncated: false,
       }),
-      contentType: 'application/json',
-      status: 200,
-    });
+    );
   });
   // The tree is gone: a project is a worktable row that expands in place, and its skills link into
   // the same drawer this preview lives in.
