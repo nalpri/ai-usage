@@ -93,6 +93,8 @@ fn create_missing(directory: &Path) -> io::Result<()> {
 }
 
 fn sync_directory(directory: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    tests::tell_synced(directory)?;
     File::open(directory)?.sync_all()
 }
 
@@ -142,6 +144,8 @@ fn write_synced(path: &Path, text: &str) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     file.set_permissions(Permissions::from_mode(0o600))?;
     file.write_all(text.as_bytes())?;
+    #[cfg(test)]
+    tests::tell_synced(path)?;
     file.sync_all()
 }
 
@@ -225,9 +229,83 @@ fn require_private(path: &Path, metadata: &Metadata) -> Result<(), ConfigFault> 
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use tempfile::TempDir;
 
     use super::*;
+
+    type Write = fn(&Path);
+    type Sync = Box<dyn FnMut(&Path) -> io::Result<()>>;
+
+    thread_local! {
+        static SYNC: RefCell<Option<Sync>> = const { RefCell::new(None) };
+    }
+
+    /// Nothing else shows a sync that is missing, but for a power loss.
+    pub(super) fn tell_synced(path: &Path) -> io::Result<()> {
+        SYNC.with_borrow_mut(|sync| sync.as_mut().map_or(Ok(()), |sync| sync(path)))
+    }
+
+    /// What `work` syncs on this thread, each with what `target` holds at that moment.
+    fn synced_by(target: &Path, work: impl FnOnce()) -> Vec<(PathBuf, Option<String>)> {
+        let synced = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (told, target) = (synced.clone(), target.to_path_buf());
+        SYNC.set(Some(Box::new(move |path| {
+            told.borrow_mut()
+                .push((path.to_path_buf(), std::fs::read_to_string(&target).ok()));
+            Ok(())
+        })));
+        work();
+        SYNC.set(None);
+        synced.take()
+    }
+
+    /// A rename can reach the disk before the text does, and then the file would be empty after a power loss.
+    #[test]
+    fn a_new_text_is_on_the_disk_before_it_takes_the_place_of_the_old_one() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path().to_path_buf();
+        let path = root.join("config/ai-usage/machine.json");
+        let store = path.parent().unwrap().to_path_buf();
+        let made = synced_by(&path, || ensure_private_directory(&store).unwrap());
+        // The entry of each directory that was made is in the one above.
+        assert_eq!(made, [(root.join("config"), None), (root, None)]);
+
+        let writes: [(&str, Write); 2] = [
+            ("old", |path| assert!(create(path, "old").unwrap())),
+            ("new", |path| replace(path, "new").unwrap()),
+        ];
+        let mut before: Option<String> = None;
+        for (text, write) in writes {
+            let synced = synced_by(&path, || write(&path));
+            let [(file, at_file), (named, at_named)] = <[_; 2]>::try_from(synced).unwrap();
+            assert_eq!(file.extension().unwrap(), "tmp");
+            assert_eq!(at_file, before);
+            assert_eq!((named, at_named.as_deref()), (store.clone(), Some(text)));
+            before = at_named;
+        }
+    }
+
+    #[test]
+    fn a_text_that_could_not_be_synced_leaves_the_old_one() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("machine.json");
+        for before in [None, Some("old")] {
+            SYNC.set(Some(Box::new(|_| Err(io::Error::other("the disk is gone")))));
+            let (created, replaced) = (create(&path, "new"), replace(&path, "new"));
+            SYNC.set(None);
+            for refused in [created.map(drop), replaced] {
+                assert!(matches!(refused, Err(ConfigFault::Io(_))));
+            }
+            assert_eq!(read_text(&path).unwrap().as_deref(), before);
+            let count = std::fs::read_dir(directory.path()).unwrap().count();
+            assert_eq!(count, usize::from(before.is_some()));
+            if before.is_none() {
+                create(&path, "old").unwrap();
+            }
+        }
+    }
 
     #[test]
     fn a_file_that_is_there_is_never_replaced() {
