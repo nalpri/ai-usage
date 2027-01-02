@@ -4,7 +4,7 @@ import { workThreadsListInputSchema } from '@ai-usage/web-contract/work-threads'
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './browser-test';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
+import { answered, apiRoute, askedIn, refused } from './web-api';
 
 // A list request the contract refuses fails the journey loudly.
 const parseListInput = ownedParser(workThreadsListInputSchema, 'Work threads list request');
@@ -197,17 +197,14 @@ test('the Timeline lens draws project lanes and answers the keyboard', async ({ 
 
 test('the Timeline states the history entries its pages could not read, as the list does', async ({ page }) => {
   // The synthetic store reads every entry it wrote: its served pages are made to count some it could not.
-  await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+  await page.route(apiRoute('workThreads/list'), async (route) => {
+    const input = parseListInput(askedIn(route.request()));
     const response = await route.fetch();
-    const served = decodeRpcResponseBody(await response.text());
+    const served = await response.json();
     if (!isRecord(served)) {
       throw new Error('Expected a served task page.');
     }
-    await route.fulfill({
-      body: encodeRpcResponseBody({ ...served, skippedEvents: input.tab === 'open' ? 2 : 1 }),
-      response,
-    });
+    await route.fulfill(answered({ ...served, skippedEvents: input.tab === 'open' ? 2 : 1 }));
   });
   await openWork(page, '?view=timeline');
   await expect(timeline(page)).toBeVisible();
@@ -235,21 +232,12 @@ test("one search's failed timeline is not shown while another search is read", a
   const nextHeld = new Promise<void>((resolve) => {
     releaseNext = resolve;
   });
-  await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+  await page.route(apiRoute('workThreads/list'), async (route) => {
+    const input = parseListInput(askedIn(route.request()));
     if (input.search === 'refused search') {
-      await route.fulfill({
-        body: encodeRpcResponseBody({
-          code: 'Unavailable',
-          data: {},
-          defined: true,
-          message: 'Tasks could not be read from the usage store.',
-          status: 500,
-        }),
-        contentType: 'application/json',
-        headers: { 'x-ai-usage-expected-error': 'shell-route' },
-        status: 500,
-      });
+      await route.fulfill(
+        refused('workThreads/list', { code: 'Unavailable', message: 'Tasks could not be read from the usage store.' }),
+      );
       return;
     }
     if (input.search === 'payment') {
@@ -443,11 +431,10 @@ for (const width of [1024, 480]) {
 }
 
 test('the Disk and Timeline lenses do not read the lanes page they do not show', async ({ page }) => {
-  // The lanes list asks for pages of 50; Pilot, Disk and Timeline read pages of 100 themselves. The
-  // first page of a visit is read on the server, so the journey moves between lenses in the browser.
+  // The lanes list asks for pages of 50; Pilot, Disk and Timeline read pages of 100 themselves.
   const lanesPages: string[] = [];
-  await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+  await page.route(apiRoute('workThreads/list'), async (route) => {
+    const input = parseListInput(askedIn(route.request()));
     if (input.limit === 50) {
       lanesPages.push(new URL(page.url()).search);
     }
@@ -504,18 +491,10 @@ test('a Disk Retry asks the pages the lens reads now: a page its chain dropped i
   // The open tab's first page names a second page; the done tab fails throughout, so the failure and its
   // Retry stay on screen. The Retry's answer for the first page names another second page: the chain is
   // rewritten while the Retry runs, and the page it dropped must not be asked again.
-  const unavailable = {
-    body: encodeRpcResponseBody({
-      code: 'Unavailable',
-      data: {},
-      defined: true,
-      message: 'Checkouts could not be read from the usage store.',
-      status: 500,
-    }),
-    contentType: 'application/json',
-    headers: { 'x-ai-usage-expected-error': 'shell-route' },
-    status: 500,
-  };
+  const unavailable = refused('workThreads/list', {
+    code: 'Unavailable',
+    message: 'Checkouts could not be read from the usage store.',
+  });
   const dropped = 'disk-dropped-page';
   const current = 'disk-current-page';
   let retried = false;
@@ -524,8 +503,8 @@ test('a Disk Retry asks the pages the lens reads now: a page its chain dropped i
   const currentRequested = new Promise<void>((resolve) => {
     currentAsked = resolve;
   });
-  await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+  await page.route(apiRoute('workThreads/list'), async (route) => {
+    const input = parseListInput(askedIn(route.request()));
     if (input.limit !== 100) {
       await route.continue();
       return;
@@ -544,20 +523,15 @@ test('a Disk Retry asks the pages the lens reads now: a page its chain dropped i
       await route.fulfill(unavailable).catch(() => undefined);
       return;
     }
-    const firstPage = await route.fetch({
-      postData: encodeRpcResponseBody({ ...input, cursor: null }),
-    });
-    const answer = decodeRpcResponseBody(await firstPage.text()) as Record<string, unknown>;
+    const firstPage = await route.fetch({ postData: { ...input, cursor: null } });
+    const answer: Record<string, unknown> = await firstPage.json();
     if (input.cursor === current) {
       asked.current += 1;
       currentAsked?.();
-      await route.fulfill({ body: encodeRpcResponseBody({ ...answer, nextCursor: null }), response: firstPage });
+      await route.fulfill(answered({ ...answer, nextCursor: null }));
       return;
     }
-    await route.fulfill({
-      body: encodeRpcResponseBody({ ...answer, nextCursor: retried ? current : dropped }),
-      response: firstPage,
-    });
+    await route.fulfill(answered({ ...answer, nextCursor: retried ? current : dropped }));
   });
   await openWork(page, '?view=disk');
   const failure = page.getByRole('main').locator('[data-work-read-failure]');
@@ -579,24 +553,16 @@ test('a Disk Retry asks the pages the lens reads now: a page its chain dropped i
 
 // A Retry that held focus hands it to the page that holds what came back when its failure leaves.
 test.describe('focus after a lens read failure leaves', () => {
-  const listUnavailable = {
-    body: encodeRpcResponseBody({
-      code: 'Unavailable',
-      data: {},
-      defined: true,
-      message: 'Tasks could not be read from the usage store.',
-      status: 500,
-    }),
-    contentType: 'application/json',
-    headers: { 'x-ai-usage-expected-error': 'shell-route' },
-    status: 500,
-  };
+  const listUnavailable = refused('workThreads/list', {
+    code: 'Unavailable',
+    message: 'Tasks could not be read from the usage store.',
+  });
   const threadsMain = (page: Page): Locator => page.locator('main[data-work-threads]');
 
   test('a Disk read that answers on Retry puts focus on the page', async ({ page }) => {
     let failing = true;
-    await page.route('**/rpc/workThreads/list', async (route) => {
-      const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    await page.route(apiRoute('workThreads/list'), async (route) => {
+      const input = parseListInput(askedIn(route.request()));
       // The lens reads every page of both tabs (100 tasks a page); the lanes page is not its read.
       if (failing && input.limit === 100) {
         await route.fulfill(listUnavailable);
@@ -619,8 +585,8 @@ test.describe('focus after a lens read failure leaves', () => {
     await openWork(page, '?view=timeline');
     await expect(timeline(page)).toBeVisible();
     let failing = true;
-    await page.route('**/rpc/workThreads/list', async (route) => {
-      const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    await page.route(apiRoute('workThreads/list'), async (route) => {
+      const input = parseListInput(askedIn(route.request()));
       if (failing && input.search === 'refused search') {
         await route.fulfill(listUnavailable);
         return;

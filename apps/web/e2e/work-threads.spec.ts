@@ -7,7 +7,7 @@ import {
 import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { type BrowserFailureGate, expect, test } from './browser-test';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
+import { answered, apiPath, apiRoute, askedIn, refused } from './web-api';
 
 // These are the process fixture's stable seeds. Mutating journeys create their own tasks through
 // the real command endpoint; browser gestures then change the same server state across tabs.
@@ -28,25 +28,25 @@ const FOLLOWING_TAB = /^Following /;
 const TIMED_SESSION_MARK = /^\d{2}:\d{2} · Claude Code · Compare retry approaches$/;
 const PR_OPENED_DAY_PATTERN = /\d+ sessions?, PR #1487 opened/;
 const MERGED_DAY_PATTERN = /PR #1479 merged\. Show activity\.$/;
-const commandPath = '/rpc/workThreads/command';
-const detailPath = '/rpc/workThreads/detail';
+const commandPath = apiPath('workThreads/command');
+const detailPath = apiPath('workThreads/detail');
 const prKey = 'github.example/synthetic/example-shop#1487';
 
 const command = async (request: APIRequestContext, input: WorkThreadsCommandInput) => {
   const response = await request.post(commandPath, {
-    data: encodeRpcResponseBody(input),
+    data: input,
     headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
   });
   expect(response.status()).toBe(200);
-  return parseWorkThreadsCommandOutput(decodeRpcResponseBody(await response.text()));
+  return parseWorkThreadsCommandOutput(await response.json());
 };
 const detail = async (request: APIRequestContext, threadId: string) => {
   const response = await request.post(detailPath, {
-    data: encodeRpcResponseBody({ threadId }),
+    data: { threadId },
     headers: { 'content-type': 'application/json' },
   });
   expect(response.status()).toBe(200);
-  const output = parseWorkThreadsDetailOutput(decodeRpcResponseBody(await response.text()));
+  const output = parseWorkThreadsDetailOutput(await response.json());
   if (output === null) {
     throw new Error(`Task ${threadId} was not found.`);
   }
@@ -161,12 +161,9 @@ test('My work keeps delegation results and human acceptance reachable through se
   let acceptance: unknown = null;
   // The fixture runtime has no engine writer. Exercise the browser command contract explicitly;
   // engine persistence and operator attribution are covered by the delegation integration tests.
-  await page.route('**/rpc/delegation/recordAcceptance', async (route) => {
-    acceptance = decodeRpcResponseBody(route.request().postData() ?? '{}');
-    await route.fulfill({
-      contentType: 'application/json',
-      body: encodeRpcResponseBody({ evaluationId: '55555555-5555-4555-8555-555555555555' }),
-    });
+  await page.route(apiRoute('delegation/recordAcceptance'), async (route) => {
+    acceptance = askedIn(route.request());
+    await route.fulfill(answered({ evaluationId: '55555555-5555-4555-8555-555555555555' }));
   });
   await open(page);
   await expect(page.locator('[data-work-thread]')).not.toHaveCount(0);
@@ -405,22 +402,11 @@ test('a failed task read names its cause, and its Retry keeps focus until the ta
   const retryHeld = new Promise<void>((resolve) => {
     releaseRetry = resolve;
   });
-  await page.route('**/rpc/workThreads/detail', async (route) => {
+  await page.route(apiRoute('workThreads/detail'), async (route) => {
     if (failing) {
       failing = false;
       // The procedure's defined error, as the server answers a store it cannot read.
-      await route.fulfill({
-        body: encodeRpcResponseBody({
-          code: 'Unavailable',
-          data: {},
-          defined: true,
-          message: 'Tasks could not be read from the usage store.',
-          status: 500,
-        }),
-        contentType: 'application/json',
-        headers: { 'x-ai-usage-expected-error': 'shell-route' },
-        status: 500,
-      });
+      await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
       return;
     }
     await retryHeld;
@@ -443,12 +429,7 @@ test('a failed task read names its cause, and its Retry keeps focus until the ta
   await expect(alertsOutsideToast(detailPane)).toHaveCount(0);
 });
 
-const detailUnavailable = (message: string) => ({
-  body: encodeRpcResponseBody({ code: 'Unavailable', data: {}, defined: true, message, status: 500 }),
-  contentType: 'application/json',
-  headers: { 'x-ai-usage-expected-error': 'shell-route' },
-  status: 500,
-});
+const detailUnavailable = (message: string) => refused('workThreads/detail', { code: 'Unavailable', message });
 
 test('a failed task Retry says nothing while it runs, then exactly once what it settled on', async ({ page }) => {
   await open(page);
@@ -458,7 +439,7 @@ test('a failed task Retry says nothing while it runs, then exactly once what it 
   let held: Promise<void> = Promise.resolve();
   let release: (() => void) | undefined;
   let requested: (() => void) | undefined;
-  await page.route('**/rpc/workThreads/detail', async (route) => {
+  await page.route(apiRoute('workThreads/detail'), async (route) => {
     if (first) {
       first = false;
       await route.fulfill(detailUnavailable(unreadable));
@@ -476,8 +457,8 @@ test('a failed task Retry says nothing while it runs, then exactly once what it 
   const failure = pane(page).locator('[data-work-read-failure]');
   const alert = failure.getByRole('alert');
   await expect(alert).toContainText(unreadable);
-  const refused = (await alert.textContent())?.trim() ?? '';
-  const refusedAgain = `${refused} Retry failed.`;
+  const failed = (await alert.textContent())?.trim() ?? '';
+  const failedAgain = `${failed} Retry failed.`;
   await failure.evaluate((element) => element.setAttribute('data-test-mounted', 'before-retry'));
 
   // A reader of a live region is given its text whenever it changes while it is not busy (the region or
@@ -512,9 +493,9 @@ test('a failed task Retry says nothing while it runs, then exactly once what it 
   await retry.focus();
 
   const steps = [
-    { answer: 'fail', settled: [refused, refusedAgain] },
-    { answer: 'fail', settled: [refused, refusedAgain, refusedAgain] },
-    { answer: 'answer', settled: [refused, refusedAgain, refusedAgain, 'gone'] },
+    { answer: 'fail', settled: [failed, failedAgain] },
+    { answer: 'fail', settled: [failed, failedAgain, failedAgain] },
+    { answer: 'answer', settled: [failed, failedAgain, failedAgain, 'gone'] },
   ] as const;
   for (const [index, step] of steps.entries()) {
     answer = step.answer;
@@ -534,7 +515,7 @@ test('a failed task Retry says nothing while it runs, then exactly once what it 
     release?.();
     if (step.answer === 'fail') {
       await expect(retry, `Retry ${index + 1} settled`).toHaveAttribute('aria-disabled', 'false');
-      await expect(alert).toHaveText(refusedAgain);
+      await expect(alert).toHaveText(failedAgain);
       await expect(retry).toBeFocused();
       await expect(failure).toHaveAttribute('data-test-mounted', 'before-retry');
     } else {
@@ -553,7 +534,7 @@ test("one task's failed read is not shown while another task is read", async ({ 
   const nextHeld = new Promise<void>((resolve) => {
     releaseNext = resolve;
   });
-  await page.route('**/rpc/workThreads/detail', async (route) => {
+  await page.route(apiRoute('workThreads/detail'), async (route) => {
     if (failing) {
       failing = false;
       await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
@@ -582,7 +563,7 @@ test('a task whose refresh fails keeps its last answer and says it may be out of
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
   let failing = true;
-  await page.route('**/rpc/workThreads/detail', async (route) => {
+  await page.route(apiRoute('workThreads/detail'), async (route) => {
     if (failing) {
       await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
       return;
@@ -608,8 +589,8 @@ test("one search's failed task list is not shown while another search is read", 
   const nextHeld = new Promise<void>((resolve) => {
     releaseNext = resolve;
   });
-  await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = decodeRpcResponseBody(route.request().postData() ?? '{}');
+  await page.route(apiRoute('workThreads/list'), async (route) => {
+    const input = askedIn(route.request());
     const search = typeof input === 'object' && input !== null && 'search' in input ? input.search : null;
     if (search === 'refused search') {
       await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
@@ -881,7 +862,7 @@ test('a second tab receives a revision conflict and reloads without overwriting 
   const conflicted = other.waitForResponse((candidate) => new URL(candidate.url()).pathname === commandPath);
   await other.getByRole('button', { name: 'Wait', exact: true }).click();
   const response = await conflicted;
-  expect(parseWorkThreadsCommandOutput(decodeRpcResponseBody(await response.text()))).toMatchObject({
+  expect(parseWorkThreadsCommandOutput(await response.json())).toMatchObject({
     ok: false,
     failure: 'revision-conflict',
     currentRevision: 2,
@@ -1019,7 +1000,7 @@ test('session intake creates a task through the inline form and opens its linked
   await session.getByRole('button', { name: 'Create task', exact: true }).click();
   const response = await createdResponse;
   expect(response.status()).toBe(200);
-  const created = parseWorkThreadsCommandOutput(decodeRpcResponseBody(await response.text()));
+  const created = parseWorkThreadsCommandOutput(await response.json());
   if (!created.ok || created.threadId === null) {
     throw new Error(created.ok ? 'Task creation answered without its task.' : created.message);
   }
@@ -1230,15 +1211,15 @@ const holdCommands = async (
   const released = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route(`**${commandPath}`, async (route) => {
-    const input = parseWorkThreadCommand(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+  await page.route(apiRoute('workThreads/command'), async (route) => {
+    const input = parseWorkThreadCommand(askedIn(route.request()));
     if (input === null) {
       throw new Error('The page sent a Work command the contract does not accept.');
     }
     sent.push(input);
     await released;
     if (answer) {
-      await route.fulfill({ body: encodeRpcResponseBody(answer(input)), contentType: 'application/json' });
+      await route.fulfill(answered(answer(input)));
     } else {
       await route.continue();
     }
@@ -1284,7 +1265,7 @@ test('an action on a task keeps the pane busy until its command and the task rea
   const commands = await holdCommands(page);
   const heldReads: (() => Promise<void>)[] = [];
   let holdReads = false;
-  await page.route(`**${detailPath}`, async (route) => {
+  await page.route(apiRoute('workThreads/detail'), async (route) => {
     if (!holdReads) {
       await route.continue();
       return;
@@ -1424,8 +1405,8 @@ const failFirstCommand = async (
 ): Promise<{ readonly releaseAbort: () => void; readonly sent: readonly WorkThreadsCommandInput[] }> => {
   const sent: WorkThreadsCommandInput[] = [];
   const releaseAbort = browserFailureGate.allowRequestAbortOnce({ pathname: commandPath, resourceType: 'fetch' });
-  await page.route(`**${commandPath}`, async (route) => {
-    const input = parseWorkThreadCommand(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+  await page.route(apiRoute('workThreads/command'), async (route) => {
+    const input = parseWorkThreadCommand(askedIn(route.request()));
     if (input === null) {
       throw new Error('The page sent a Work command the contract does not accept.');
     }
@@ -1433,7 +1414,7 @@ const failFirstCommand = async (
     if (sent.length === 1) {
       await route.abort('aborted');
     } else if (answer) {
-      await route.fulfill({ body: encodeRpcResponseBody(answer(input)), contentType: 'application/json' });
+      await route.fulfill(answered(answer(input)));
     } else {
       await route.continue();
     }
@@ -1561,7 +1542,7 @@ test('a second task action in the same task as the first says the first is still
   expect(ending.sent[0]).toMatchObject({ op: 'set-follow-state', to: 'done' });
 
   // The follow-up restore and a task command share the pane: one refuses the other.
-  await page.unroute(`**${commandPath}`);
+  await page.unroute(apiRoute('workThreads/command'));
   const restoring = await holdCommands(page);
   await clickInOneTask(
     ended.getByRole('button', { name: 'Undo', exact: true }),
@@ -1672,7 +1653,7 @@ test('a second Undo of a dismissed Jira ticket says a choice is still being reco
   const undo = dismissed.getByRole('button', { name: 'Undo', exact: true });
   await expect(undo).toBeEnabled();
 
-  await page.unroute(`**${commandPath}`);
+  await page.unroute(apiRoute('workThreads/command'));
   const restoring = await holdCommands(page, answer);
   await clickInOneTask(undo, undo);
   await expect(dismissed).toContainText(BUSY);
@@ -1731,7 +1712,7 @@ test.describe('focus after a task read failure leaves', () => {
     const held = new Promise<void>((resolve) => {
       releaseHeld = resolve;
     });
-    await page.route('**/rpc/workThreads/detail', async (route) => {
+    await page.route(apiRoute('workThreads/detail'), async (route) => {
       if (failing) {
         failing = false;
         await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
@@ -1777,7 +1758,7 @@ test.describe('focus after a task read failure leaves', () => {
     const main = threadsMain(page);
     await expect(main.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
     let failing = true;
-    await page.route('**/rpc/workThreads/detail', async (route) => {
+    await page.route(apiRoute('workThreads/detail'), async (route) => {
       if (failing) {
         await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
         return;
@@ -1798,8 +1779,8 @@ test.describe('focus after a task read failure leaves', () => {
   test('a task list that answers on Retry puts focus on the page', async ({ page }) => {
     await open(page);
     let failing = true;
-    await page.route('**/rpc/workThreads/list', async (route) => {
-      const input = decodeRpcResponseBody(route.request().postData() ?? '{}');
+    await page.route(apiRoute('workThreads/list'), async (route) => {
+      const input = askedIn(route.request());
       const search = typeof input === 'object' && input !== null && 'search' in input ? input.search : null;
       if (failing && search === 'refused search') {
         await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
@@ -1873,14 +1854,14 @@ test('a task shows the API value of its sessions, names those without token coun
   await page.setViewportSize({ width: 1440, height: 1000 });
 
   // The same task read with bounded evidence: its value becomes a lower bound and a marker names the gap.
-  await page.route('**/rpc/workThreads/detail', async (route) => {
+  await page.route(apiRoute('workThreads/detail'), async (route) => {
     const response = await route.fetch();
-    const output = parseWorkThreadsDetailOutput(decodeRpcResponseBody(await response.text()));
+    const output = parseWorkThreadsDetailOutput(await response.json());
     if (output === null) {
       throw new Error('The payments task was not found.');
     }
     const bounded = { ...output, row: { ...output.row, volume: { ...output.row.volume, incomplete: true } } };
-    await route.fulfill({ response, body: encodeRpcResponseBody(bounded) });
+    await route.fulfill(answered(bounded));
   });
   await row(page, ids.payments).locator(':is(.wt-task-title, .wt-row-title)').first().click();
   const detailPane = pane(page);
