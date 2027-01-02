@@ -1,6 +1,18 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -57,6 +69,14 @@ describe('a fixture', () => {
     expect((await stat(file)).mtime.toISOString()).toBe(modifiedAt);
   });
 
+  test('says who may read a file, and which places are links', async () => {
+    const links = { 'home/again': { sameFileAs: 'home/a' }, 'home/deep/link': { to: '/work/home/nowhere' } };
+    await installFixture(world, decodeFixture(fixture({ files: { 'home/a': { content: '', mode: '640' } }, links })));
+    const [file, again] = await Promise.all(['home/a', 'home/again'].map((name) => lstat(path.join(world.work, name))));
+    expect([file?.mode.toString(8), again?.ino]).toEqual(['100640', file?.ino]);
+    expect(await readlink(path.join(world.work, 'home/deep/link'))).toBe('/work/home/nowhere');
+  });
+
   test('holds bytes that are no text', async () => {
     const bytes = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xff]);
     const content = bytes.toString('base64');
@@ -71,6 +91,11 @@ describe('a fixture', () => {
     ['a host tool', { tools: { claude: { kind: 'host' } } }, 'provider.real-forbidden'],
     ['a local time', { files: { a: { content: '', modifiedAt: '2026-07-15 10:00' } } }, 'fixture.invalid-instant'],
     ['an unknown property', { mounts: [] }, 'fixture.invalid'],
+    ['a mode that is none', { files: { a: { content: '', mode: '0640' } } }, 'fixture.invalid'],
+    ['a link outside of it', { links: { '../a': { to: 'b' } } }, 'fixture.path-escape'],
+    ['another name of a file that is not there', { links: { a: { sameFileAs: 'b' } } }, 'fixture.invalid'],
+    ['a file below a link', { files: { 'a/b/c': { content: '' } }, links: { a: { to: '/' } } }, 'fixture.path-escape'],
+    ['a link below a link', { links: { 'a/': { to: '/' }, 'b/../a//b': { to: 'c' } } }, 'fixture.path-escape'],
     [
       'an addition to a file that is not there',
       { files: { a: { appended: true, content: '' } } },
@@ -188,6 +213,12 @@ describe('a manifest', () => {
     expect(unread.get('b/large')).toBe('file 600 unread 1099511627776');
     // Nobody knows that it stayed the same.
     expect(manifestChanges(unread, unread)).toEqual([{ change: 'modified', path: 'b/large' }]);
+  });
+
+  test('does not take where a link leads for what a file holds', async () => {
+    await symlink('notes unread', path.join(world.work, 'link'));
+    const before = await captureManifest(world.work);
+    expect(manifestChanges(before, before)).toEqual([]);
   });
 
   test('names each added, modified and removed file', async () => {

@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { byCodeUnit, type JsonValue, sha256 } from '../digest';
@@ -53,6 +54,8 @@ export interface FileRecord {
   readonly content?: JsonValue;
   /** What it is now. Absent for a file that is gone. */
   readonly kind?: string;
+  /** What a symbolic link says, whether or not anything is there. */
+  readonly leadsTo?: string;
   readonly mode?: string;
   readonly path: string;
 }
@@ -77,6 +80,12 @@ export const contentOf = (text: string): JsonValue =>
   text.length > MAX_CONTENT_LENGTH
     ? { length: text.length, sha256: sha256(text), start: text.slice(0, SHOWN_LENGTH) }
     : readWire(text);
+
+/** Two files of bytes that are no text may read as the same one, so the digest of these is told as well. */
+const contentOfBytes = (bytes: Buffer): JsonValue => {
+  const text = contentOf(bytes.toString('utf8'));
+  return isUtf8(bytes) ? text : { sha256: sha256(bytes), text };
+};
 
 /** The application's own log of what it did. Written on every invocation, whatever was asked. */
 export const isLog = (file: FileRecord): boolean => file.path === '<logs>' || file.path.startsWith('<logs>/');
@@ -111,6 +120,10 @@ const describe = async (work: string, change: FileChange, placed: string, after:
   if (kind === undefined) {
     return { change: change.change, path: placed };
   }
+  if (kind === 'symlink') {
+    const leadsTo = after.get(change.path)?.slice('symlink '.length) ?? '';
+    return { change: change.change, kind, leadsTo, path: placed };
+  }
   const file = { change: change.change, kind, ...(mode === undefined ? {} : { mode }), path: placed };
   if (unread !== undefined) {
     return { ...file, content: { unread: Number(unread) } };
@@ -122,7 +135,7 @@ const describe = async (work: string, change: FileChange, placed: string, after:
   const location = path.join(work, change.path);
   return isIndexOfLog(placed)
     ? { ...file, content: { length: (await stat(location)).size } }
-    : { ...file, content: contentOf(await readFile(location, 'utf8')) };
+    : { ...file, content: contentOfBytes(await readFile(location)) };
 };
 
 interface States {
