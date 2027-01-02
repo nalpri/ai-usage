@@ -176,7 +176,9 @@ describe('the application from its sources', () => {
     child.kill('SIGTERM');
     expect(await child.exited).toBe(143);
     expect(started.filter(isAlive)).toEqual([]);
-    expect(await readFile(path.join(root, 'told'), 'utf8')).toBe('');
+    expect(await readFile(path.join(root, 'told'), 'utf8')).toBe(
+      `The pages are at http://127.0.0.1:4321/. The web server at port ${web?.port} only answers them.\n`,
+    );
   }, 20_000);
 
   test('starts only the program again whose file changed, where the pages ask for it', async () => {

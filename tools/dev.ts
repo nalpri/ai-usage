@@ -258,6 +258,8 @@ export const runDevelopment = async (
     await Promise.all([prepared, programs.build()]);
     if (isServed) {
       const address = { ...environment, AI_USAGE_DEVELOPMENT_API: `http://${LOOPBACK_HOST}:${api}` };
+      // That web server says itself that it listens and has no pages.
+      tell(`The pages are at http://${LOOPBACK_HOST}:${port}/. The web server at port ${api} only answers them.`);
       pages = startPages(root, address, port);
     }
     const ended = pages?.exited ?? new Promise<never>(() => undefined);
