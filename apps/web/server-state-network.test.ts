@@ -19,6 +19,13 @@ describe('browser server-state network characterization', () => {
     );
   });
 
+  test('names an operation of the web API as the contract does and rejects drift', () => {
+    expect(rpcOperationForPathname('/api/v1/session/campaignChildren')).toBe('session.campaignChildren');
+    expect(rpcOperationForPathname('/api/v1/workThreads/list')).toBe('workThreads.list');
+    expect(rpcOperationForPathname('/api/source-control')).toBeUndefined();
+    expect(() => rpcOperationForPathname('/api/v1/session/campaign-children')).toThrow('no operation at');
+  });
+
   test('counts route data, procedures, and request owners without conflating them', () => {
     const records: ServerStateRequestRecord[] = [
       {
