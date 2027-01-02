@@ -106,19 +106,23 @@ const setUp = async ({
   await chmod(path.join(tools, 'bun'), 0o755);
   await writeFile(path.join(tools, 'preload.ts'), isReplaced ? REPLACED_BEFORE_THE_COPY : '');
   const out = chosen ?? path.join(directory, 'candidate');
-  const build = async (...options: readonly string[]) => {
-    const command = [process.execPath, '--preload', path.join(tools, 'preload.ts'), 'tools/build-candidate.ts'];
-    const child = Bun.spawn([...command, '--out', out, ...options], {
+  const start = (...command: readonly string[]) =>
+    Bun.spawn([process.execPath, '--preload', path.join(tools, 'preload.ts'), ...command], {
       cwd: checkout,
       env: fixtureEnvironment({ PATH: `${tools}:${process.env.PATH ?? ''}` }),
       stderr: 'pipe',
       stdout: 'ignore',
     });
+  const run = async (...command: readonly string[]) => {
+    const child = start(...command);
     const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     return { exitCode, stderr };
   };
   return {
-    build,
+    build: async (...options: readonly string[]) => await run('tools/build-candidate.ts', '--out', out, ...options),
+    buildApplication: async () => await run('tools/build-candidate.ts', '--application'),
+    run,
+    start,
     cargoArguments: () => readFile(path.join(tools, 'arguments'), 'utf8'),
     directory,
     manifest: async (): Promise<unknown> => JSON.parse(await readFile(path.join(out, 'candidate.json'), 'utf8')),
@@ -155,6 +159,10 @@ const printedBy = async (command: readonly string[], input: unknown): Promise<un
   }
   return JSON.parse(output);
 };
+
+/** Where a build of this checkout is, as the one before it and whatever is left of others. */
+const buildsOf = async (checkout: string): Promise<readonly string[]> =>
+  (await readdir(path.join(checkout, '.output-build'))).sort();
 
 const COMMIT_OR_NULL = /^(?:null|[0-9a-f]{40})$/;
 const PRODUCTION_PROGRAMS = ['ai-usage', 'ai-usage-engine', 'ai-usage-mcp', 'ai-usage-web'];
@@ -301,6 +309,8 @@ describe('the build of the candidate', () => {
 
   test.each([
     [[]],
+    [['--application', '--verification']],
+    [['--application', '--out', '/a']],
     [['--out']],
     [['--out', 'relative']],
     [['--verification']],
@@ -308,5 +318,79 @@ describe('the build of the candidate', () => {
     [['--out', '/a', '--debug']],
   ])('refuses the arguments %j', (args) => {
     expect(() => parseCandidateArguments(args)).toThrow('Usage:');
+  });
+});
+
+describe('the build of this checkout', () => {
+  test('replaces the last one as a whole, and keeps that one until the next', async () => {
+    const checkout = await createCheckout();
+    const app = path.join(checkout, '.output-build/app');
+    const first = await setUp({ checkout, contents: 'first' });
+    expect(await first.buildApplication()).toMatchObject({ exitCode: 0 });
+    expect((await readdir(app)).sort()).toEqual(['bin', 'candidate.json', 'web', 'web-demo']);
+    expect((await readdir(path.join(app, 'bin'))).sort()).toEqual(PRODUCTION_PROGRAMS);
+    await writeFile(path.join(app, 'web/of-the-first'), '');
+
+    const second = await setUp({ checkout, contents: 'second' });
+    expect(await second.buildApplication()).toMatchObject({ exitCode: 0 });
+    expect(await readdir(path.join(app, 'web'))).toEqual(['shell.html']);
+    expect(await readFile(path.join(app, 'bin/ai-usage-engine'), 'utf8')).toBe('program ai-usage-engine second');
+    expect(await buildsOf(checkout)).toEqual(['app', 'app.previous']);
+    expect(await readFile(path.join(`${app}.previous`, 'bin/ai-usage-engine'), 'utf8')).toEndWith('first');
+
+    expect(await second.buildApplication()).toMatchObject({ exitCode: 0 });
+    expect(await buildsOf(checkout)).toEqual(['app', 'app.previous']);
+    expect(await readFile(path.join(`${app}.previous`, 'bin/ai-usage-engine'), 'utf8')).toEndWith('second');
+  });
+
+  test.each([
+    ['cargo fails', { during: 'exit 101' }, 'cargo build exited 101.'],
+    ['the pages fail', { pages: 'exit 3' }, 'The build of the pages exited 3.'],
+  ])('leaves the last one as it was when %s', async (_name, failing, reason) => {
+    const checkout = await createCheckout();
+    const good = await setUp({ checkout, contents: 'good' });
+    expect(await good.buildApplication()).toMatchObject({ exitCode: 0 });
+
+    const { exitCode, stderr } = await (await setUp({ checkout, contents: 'bad', ...failing })).buildApplication();
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain(reason);
+    expect(await buildsOf(checkout)).toEqual(['app']);
+    const engine = path.join(checkout, '.output-build/app/bin/ai-usage-engine');
+    expect(await readFile(engine, 'utf8')).toBe('program ai-usage-engine good');
+  });
+
+  test('compiles nothing when the pages cannot be built, as during another build of them', async () => {
+    const { buildApplication, cargoArguments } = await setUp({ checkout: await createCheckout(), pages: 'exit 3' });
+    expect((await buildApplication()).stderr).toContain('The build of the pages exited 3.');
+    await expect(cargoArguments()).rejects.toThrow('ENOENT');
+  });
+
+  test('leaves nothing of a build that is interrupted', async () => {
+    const checkout = await createCheckout();
+    const stopped = path.join(checkout, 'the-pages-have-begun');
+    const { start } = await setUp({ checkout, pages: `touch '${stopped}'; exec sleep 5` });
+    const child = start('tools/build-candidate.ts', '--application');
+    const deadline = Date.now() + 5000;
+    while (!(await Bun.file(stopped).exists()) && Date.now() < deadline) {
+      await Bun.sleep(10);
+    }
+    expect(await buildsOf(checkout)).toHaveLength(1);
+
+    child.kill('SIGINT');
+    expect(await child.exited).toBe(130);
+    expect(await buildsOf(checkout)).toEqual([]);
+  });
+
+  test('makes no more than the demo needs, in a place of its own', async () => {
+    const checkout = await createCheckout();
+    const { cargoArguments, run } = await setUp({ checkout });
+    const command = "import { buildDemo } from './tools/build-candidate.ts'; await buildDemo(process.cwd());";
+    expect(await run('--eval', command)).toMatchObject({ exitCode: 0 });
+
+    expect(await buildsOf(checkout)).toEqual(['demo']);
+    const demo = path.join(checkout, '.output-build/demo');
+    expect((await readdir(demo)).sort()).toEqual(['bin', 'candidate.json', 'web-demo']);
+    expect(await readdir(path.join(demo, 'bin'))).toEqual(['ai-usage-web']);
+    expect(await cargoArguments()).not.toContain('ai-usage-engine');
   });
 });

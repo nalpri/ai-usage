@@ -11,8 +11,10 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "turbo run build",
+    "build": "bun tools/build-candidate.ts --application",
+    "build:pages": "bun run --cwd apps/web build:static",
     "build:rust": "bun tools/build-candidate.ts",
+    "build:typescript": "turbo run build",
     "check": "bun tools/check-workspace-root.ts && ultracite check",
     "check:api": "bun tools/api-client/check.ts",
     "check:effect": "bun --bun x --no-install effect-tsgo tsc@7.0.2 --project tsconfig.effect.json --noEmit",
@@ -48,7 +50,7 @@
     "typecheck": "bun tools/check-workspace-root.ts && turbo run check && bun tools/check-typescript-coverage.ts && bun x --no-install --package @typescript/native tsc -p tsconfig.tools.json --noEmit && bun run check:effect",
     "update": "bun update --interactive --recursive",
     "verification": "bun --no-env-file tools/verification/main.ts",
-    "verify": "bun run check && bun run lint && bun run typecheck && bun run test && bun run build && bun run test:web-client-manifest && bun run test:web-bundle",
+    "verify": "bun run check && bun run lint && bun run typecheck && bun run test && bun run build:typescript && bun run test:web-client-manifest && bun run test:web-bundle",
     "verify:rust": "bun run check:rust && bun run test:rust"
   },
   "dependencies": {},
