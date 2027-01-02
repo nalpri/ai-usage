@@ -24,6 +24,9 @@ pub(super) struct Layout {
     /// What a person asked, and nothing that OpenCode wrote in their name.
     pub(super) requests: &'static str,
     pub(super) tools: &'static str,
+    /// The calls of the tool that loads a Skill, at most as many as are asked for. What is sorted is held in memory, so they
+    /// come without the text that the Skill gives to the model.
+    pub(super) skills: &'static str,
 }
 
 /// The layouts that a database holds, the first one before the current one: of a message that is in both, the first is
@@ -74,6 +77,13 @@ const FIRST: Layout = Layout {
     tools: "SELECT session_id, message_id, count(*) FROM part
         WHERE json_valid(data) AND json_extract(data, '$.type') = 'tool'
         GROUP BY session_id, message_id",
+    // JSON that was written as bytes, or that has a zero byte and more behind it, is JSON to SQLite. To the TypeScript
+    // application it is no call.
+    skills: "SELECT message_id, session_id, time_created,
+            CASE WHEN typeof(data) = 'text' AND instr(data, char(0)) = 0 THEN json_remove(data, '$.state.output') END, id
+        FROM part
+        WHERE json_valid(data) AND json_extract(data, '$.type') = 'tool' AND json_extract(data, '$.tool') = 'skill'
+        ORDER BY session_id, time_created, id LIMIT ?1",
 };
 
 /// Whether a compaction says what it cost: it was a call of a model of its own then. The type is asked for first, since
@@ -125,4 +135,29 @@ const CURRENT: Layout = Layout {
         WHERE sm.type = 'assistant' AND json_valid(sm.data) AND json_type(sm.data, '$.content') = 'array'
             AND c.type = 'object' AND json_extract(c.value, '$.type') = 'tool'
         GROUP BY sm.session_id, sm.id",
+    // The text that the Skill gives is in `content` here. An `output` goes as well, as in the first layout.
+    skills: "SELECT sm.id, sm.session_id, sm.time_created,
+            json_remove(c.value, '$.state.output', '$.state.content'), NULL
+        FROM session_message sm, json_each(sm.data, '$.content') c
+        WHERE sm.type = 'assistant' AND json_valid(sm.data) AND json_type(sm.data, '$.content') = 'array'
+            AND c.type = 'object' AND json_extract(c.value, '$.type') = 'tool'
+            AND json_extract(c.value, '$.name') = 'skill'
+        ORDER BY sm.session_id, sm.time_created, sm.id, c.key LIMIT ?1",
 };
+
+/// Keep the same metric columns (including their positions) for a single Session.
+pub(super) const DETAIL_MESSAGES: &str = concat!(
+    "SELECT id,json_extract(data,'$.role'),",
+    metrics!(),
+    ",json_extract(data,'$.parentID'),coalesce(json_extract(data,'$.variant'),json_extract(data,'$.model.variant'))
+ FROM message WHERE session_id=?1 AND json_valid(data) ORDER BY time_created,id LIMIT 2049"
+);
+pub(super) const CURRENT_MESSAGES: &str = concat!(
+    "SELECT id,type,",
+    metrics!(),
+    ",NULL,coalesce(json_extract(data,'$.variant'),json_extract(data,'$.model.variant'))
+ FROM session_message WHERE session_id=?1 AND type IN ('user','assistant','compaction') AND json_valid(data)
+ AND (type!='compaction' OR (",
+    is_measured!(),
+    ")) ORDER BY seq,time_created,id LIMIT 2049"
+);

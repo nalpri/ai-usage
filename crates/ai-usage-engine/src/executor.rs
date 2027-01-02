@@ -1,49 +1,56 @@
-//! What each command does. Those of parts that this engine does not have yet fail, and say so.
+//! What each command does.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
+use ai_usage_config::update::Section;
 use ai_usage_control::bounds;
-use ai_usage_control::command::{Command, FileInput, fresh_report_sources};
+use ai_usage_control::command::{Command, FileInput, ReviewAction, fresh_report_sources};
+use ai_usage_control::error::ErrorCode;
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
 use ai_usage_control::source_control::SourceEntry;
 use ai_usage_control::status::Status;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::work_command::{WorkThreadCommand, WorkThreadResult};
 use ai_usage_platform::clock::Clock;
-use ai_usage_platform::event_log::{EventLog, Execution, Note};
+use ai_usage_platform::event_log::{Cause, EventLog, Execution, Note};
 use ai_usage_store_writer::work;
 use futures_util::FutureExt as _;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
-use crate::events;
+use crate::delegations::{self, Change, Delegations, Judgment};
 use crate::handed_files::HandedFiles;
 use crate::kept_exports::{Kept, KeptExports};
 use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
+use crate::reviews::Reviews;
 use crate::schedule::{Demand, Ended, Schedule, Unanswered};
 use crate::store::{Store, WriteError};
+use crate::{events, report};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
     pub(crate) clock: Clock,
     pub(crate) configuration: ConfigurationWriter,
+    pub(crate) delegations: Arc<Delegations>,
     pub(crate) exports: KeptExports,
     pub(crate) files: Arc<HandedFiles>,
     pub(crate) machine: OwnMachine,
     pub(crate) merges: Merges,
     pub(crate) log: EventLog,
+    pub(crate) reviews: Arc<Reviews>,
     pub(crate) schedule: Schedule,
     pub(crate) store: Store,
     /// Ends the schedule.
     pub(crate) halting: CancellationToken,
 }
 
-type Outcome = Result<Output, CommandFailure>;
+pub(crate) type Outcome = Result<Output, CommandFailure>;
 
 impl Executor {
     /// Runs the commands of a queue one after the other, until the engine takes no more.
@@ -146,6 +153,32 @@ impl Executor {
                 let uncollected = ended.iter().find_map(|ended| ended.uncollected);
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
+            Command::ReplaceProjectAliases { project_aliases } => {
+                let aliases = json!(project_aliases);
+                self.configuration.replace(Section::ProjectAliases, aliases).await?;
+                self.publish_projects().await
+            }
+            Command::ReplaceProjectGroups { project_groups } => {
+                let groups = json!(project_groups);
+                self.configuration.replace(Section::ProjectGroups, groups).await?;
+                self.publish_projects().await
+            }
+            Command::ReplaceProjectGroupsByReference {
+                project_groups,
+                revision,
+            } => {
+                let replacing = self
+                    .configuration
+                    .replace_groups_of_page(project_groups, revision, &self.store);
+                replacing.await?;
+                self.publish_projects().await
+            }
+            Command::SetCampaignLabelOverride { campaign_key, label } => {
+                let naming = self.configuration.set_campaign_label(campaign_key, label.as_deref());
+                naming.await?;
+                // Readers take the names of Campaigns from the configuration, and no report has them.
+                Ok(Output::None)
+            }
             Command::SetMachineLabel { label } => {
                 let renaming = self.configuration.rename_machine(&self.machine, label, &self.store);
                 let machine = renaming.await?;
@@ -166,20 +199,73 @@ impl Executor {
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
             Command::WorkThread { input } => self.change_task(input).await,
-            Command::CancelDelegation { .. }
-            | Command::QualifyDelegation { .. }
-            | Command::QualifyReviewRouting { .. }
-            | Command::RecordDelegationEvaluation { .. }
-            | Command::ReleaseReviewReservation { .. }
-            | Command::ReplaceProjectAliases { .. }
-            | Command::ReplaceProjectGroups { .. }
-            | Command::ReplaceProjectGroupsByReference { .. }
-            | Command::SetCampaignLabelOverride { .. }
-            | Command::StartDelegation { .. }
-            | Command::StartReviewAttempt { .. }
-            | Command::StopReviewAttempt { .. }
-            | Command::UpdateDelegationConfig { .. } => Err(CommandFailure::NotPorted),
+            Command::StartReviewAttempt {
+                action: ReviewAction::ReadOnlyReview,
+                candidate_id,
+                target,
+            } => self.reviews.start(candidate_id, target).await,
+            Command::StopReviewAttempt { attempt_id } => self.reviews.stop(attempt_id).await,
+            Command::ReleaseReviewReservation { attempt_id } => self.reviews.release(attempt_id).await,
+            Command::QualifyReviewRouting { target } => {
+                let since = Instant::from(self.clock.now());
+                let source = self.look_at_the_clients().await?;
+                self.delegations.recommend(target, source.as_ref(), since).await
+            }
+            Command::QualifyDelegation { purpose, request } => {
+                let source = self.look_at_the_clients().await?;
+                self.delegations.qualify(*purpose, request, source.as_ref()).await
+            }
+            Command::StartDelegation {
+                idempotency_key,
+                request,
+                selection,
+            } => self.delegations.start(idempotency_key, request, selection).await,
+            Command::CancelDelegation { job_id } => self.delegations.cancel(job_id).await,
+            Command::RecordDelegationEvaluation {
+                author,
+                author_label,
+                evaluation,
+                job_id,
+            } => {
+                let judgment = Judgment {
+                    author: *author,
+                    author_label: author_label.as_deref(),
+                    evaluation,
+                    job_id,
+                };
+                delegations::evaluate(judgment, &self.store, self.clock, report::line).await
+            }
+            Command::UpdateDelegationConfig {
+                delegation,
+                executors,
+                expected_revision,
+                review_targets,
+            } => {
+                let change = Change {
+                    delegation: delegation.clone().map(Value::Object),
+                    executors: executors.clone(),
+                    expected_revision: expected_revision.clone(),
+                    review_targets: review_targets.clone(),
+                };
+                let machine = self.machine.current().id;
+                delegations::change_rules(change, &self.store, &self.configuration, machine, report::line).await
+            }
         }
+    }
+
+    /// Asks the clients that could take work how they are, so that a qualification rests on what is true now. How that
+    /// ended is part of the answer: one that failed does not keep the qualification from being made.
+    async fn look_at_the_clients(&self) -> Result<Option<SourceEntry>, CommandFailure> {
+        let ended = self.collect(vec![SourceId::ExecutorsCapabilities]).await?;
+        Ok(ended
+            .into_iter()
+            .find(|source| source.id == SourceId::ExecutorsCapabilities))
+    }
+
+    /// Tells readers which Sessions belong together by now. The configuration keeps that, also when there is no new report.
+    async fn publish_projects(&self) -> Outcome {
+        self.schedule.ask(Demand::Publish).await?;
+        Ok(Output::None)
     }
 
     /// Does what the operator asks of a task. That it cannot be done is an answer too, but one with too many words is none
@@ -256,6 +342,9 @@ impl From<ConfigurationError> for CommandFailure {
         match error {
             ConfigurationError::Refused(_) => Self::ConfigurationRefused(events::policy_refused()),
             ConfigurationError::NameRefused(_) => Self::ConfigurationRefused(events::name_refused()),
+            ConfigurationError::NotChanged(error) => Self::ConfigurationRefused(events::of_configuration(&error)),
+            ConfigurationError::GroupsChanged => Self::MergeRefused(ErrorCode::ProjectGroupsStale),
+            ConfigurationError::Unusable => Self::ConfigurationRefused(Cause::new("Error")),
             ConfigurationError::Store(error) => Self::from(error),
             ConfigurationError::Unwritten => Self::Panicked,
             ConfigurationError::Inconsistent => Self::Inconsistent,

@@ -14,6 +14,7 @@ use super::Reading;
 use super::fields::{instant_of_seconds, is_name, some_text};
 use super::origin::{Subagent, reviewed_session};
 use super::session::{CodexSession, SubagentKind, UNNAMED_MODEL};
+use crate::foreign_database::beside;
 use crate::input::{HistoryError, HistoryFault, database_path, go_on};
 use crate::session_label::{derived_label, is_usable};
 
@@ -103,8 +104,12 @@ fn open(path: &Path) -> Result<Connection, HistoryFault> {
     if !path.symlink_metadata()?.is_file() {
         return Err(HistoryFault::NotAFile);
     }
+    let path = database_path(path)?;
+    for ending in ["-wal", "-journal"] {
+        beside(&path, ending)?;
+    }
     let connection = Connection::open_with_flags(
-        database_path(path)?,
+        path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
@@ -211,4 +216,106 @@ impl Thread {
             session.model = model;
         }
     }
+}
+
+/// One snapshot for the target, its ancestors and its children. A failed query invalidates later lookups.
+pub(super) enum Metadata {
+    Missing,
+    Failed,
+    Open(Connection),
+}
+
+impl Metadata {
+    pub(super) fn read(databases: &[PathBuf], cancel: &CancellationToken) -> Self {
+        let Some(path) = databases.iter().find(|p| p.exists()) else {
+            return Self::Missing;
+        };
+        let Ok(mut connection) = open(path) else {
+            return Self::Failed;
+        };
+        let token = cancel.clone();
+        if connection
+            .progress_handler(1000, Some(move || token.is_cancelled()))
+            .is_err()
+        {
+            return Self::Failed;
+        }
+        if connection.execute_batch("BEGIN").is_err() {
+            return Self::Failed;
+        }
+        Self::Open(connection)
+    }
+
+    pub(super) fn merge(&mut self, session: &mut CodexSession) {
+        if let Self::Open(db) = self
+            && let Some(id) = &session.id
+        {
+            match lookup(db, id, session, true) {
+                Ok(Some(thread)) => thread.complete(session),
+                Ok(None) => {}
+                Err(_) => *self = Self::Failed,
+            }
+        }
+        if session.parent == session.id {
+            session.parent = None;
+        }
+    }
+}
+
+fn lookup(db: &Connection, id: &str, session: &CodexSession, parent: bool) -> rusqlite::Result<Option<Thread>> {
+    let mut statement = db.prepare_cached(&format!("{THREADS} WHERE id = ? LIMIT 2"))?;
+    let mut rows = statement.query([id])?;
+    let Some(row) = rows.next()? else { return Ok(None) };
+    let mut thread = Thread::read(row, None, session)?;
+    if rows.next()?.is_some() {
+        return Ok(None);
+    }
+    if parent {
+        let mut edges = db.prepare_cached(
+            "SELECT DISTINCT parent_thread_id FROM thread_spawn_edges WHERE child_thread_id = ? LIMIT 2",
+        )?;
+        let mut parents = edges.query([id])?;
+        while let Some(row) = parents.next()? {
+            if let Some(id) = text_of(row, 0)?
+                && thread.parent.replace(id.clone()).is_some_and(|prior| prior != id)
+            {
+                thread.parent = None;
+                break;
+            }
+        }
+    }
+    Ok(Some(thread))
+}
+
+pub(super) fn children(db: &Connection, id: &str) -> Result<Vec<(String, Option<String>)>, HistoryFault> {
+    let mut query =
+        db.prepare("SELECT DISTINCT child_thread_id FROM thread_spawn_edges WHERE parent_thread_id = ? LIMIT 513")?;
+    let mut rows = query.query([id])?;
+    let mut nicknames = HashMap::new();
+    let mut children = Vec::new();
+    while let Some(row) = rows.next()? {
+        let ValueRef::Text(raw) = row.get_ref(0)? else { continue };
+        let raw = String::from_utf8_lossy(raw);
+        // Thread lookups use the recorded key. Links are deduplicated after trimming.
+        if !raw.is_empty() && nicknames.len() < 512 && !nicknames.contains_key(raw.as_ref()) {
+            let name = lookup(db, &raw, &CodexSession::default(), false)?.and_then(|thread| thread.agent_name);
+            nicknames.insert(raw.to_string(), name);
+        }
+        if let Some(key) = some_text(&raw)
+            && key != id
+            && !children.iter().any(|seen| seen == key)
+        {
+            children.push(key.to_owned());
+        }
+    }
+    let mut links: Vec<_> = children
+        .into_iter()
+        .map(|key| {
+            let label = nicknames.remove(&key).flatten();
+            (key, label)
+        })
+        .collect();
+    let order = ai_usage_domain::text_order::TextOrder::new()?;
+    links.sort_by(|a, b| order.compare(&a.0, &b.0));
+    Ok(links)
 }

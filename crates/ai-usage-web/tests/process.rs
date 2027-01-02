@@ -9,20 +9,28 @@ mod support;
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
-use std::net::{Ipv4Addr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::LazyLock;
-use std::thread::sleep;
+use std::sync::{LazyLock, mpsc};
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
+use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
-use rusqlite::Connection;
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, params_from_iter};
 use serde_json::{Value, json};
 use support::free_port;
 use tempfile::TempDir;
+
+/// Longer than a test ever waits for something that comes.
+const LONGEST: Duration = Duration::from_secs(60);
+/// How long a change of the Skills waits for a lock that another program has.
+const OF_A_LOCK: Duration = Duration::from_secs(10);
 
 /// The program and its pages, as a candidate has them.
 static CANDIDATE: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -34,7 +42,7 @@ static CANDIDATE: LazyLock<PathBuf> = LazyLock::new(|| {
     }
     fs::write(
         root.join("web/shell.json"),
-        r#"{"contentSecurityPolicy":"script-src 'self'","documentRoutes":["/"]}"#,
+        r#"{"contentSecurityPolicy":"script-src 'self'","demo":null,"documentRoutes":["/"]}"#,
     )
     .unwrap();
     let program = root.join("bin/ai-usage-web");
@@ -176,6 +184,19 @@ fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
     assert_eq!((events.lines().count(), files.count()), (1, 0), "{events}");
 }
 
+/// A client of the network writes any `Host` that it likes, so what keeps it out is that nobody listens there. Linux has
+/// more addresses on its loopback than the one of the server, and no other program listens on a port of these tests.
+#[test]
+fn it_listens_on_no_other_address() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let _running = Running::start(&home, port);
+    let reached = |address: IpAddr| TcpStream::connect_timeout(&(address, port).into(), Duration::from_secs(5)).is_ok();
+    assert!(reached(Ipv4Addr::LOCALHOST.into()));
+    assert!(!reached(Ipv4Addr::new(127, 0, 0, 2).into()));
+    assert!(!reached(Ipv6Addr::LOCALHOST.into()));
+}
+
 #[test]
 fn it_says_that_it_has_no_pages_and_answers_the_api() {
     let home = TempDir::new().unwrap();
@@ -231,13 +252,18 @@ fn ask(port: u16, path: &str, question: &str) -> String {
     answer
 }
 
-/// Asks for what only the engine does. None comes, so the server waits.
-fn ask_for_an_engine(port: u16) -> TcpStream {
-    let mut connection = asking(port, "/api/v1/sync/setMachineLabel", r#"{"label":"Study desk"}"#);
+/// Asks for what does not come.
+fn ask_in_vain(port: u16, path: &str, question: &str) -> TcpStream {
+    let mut connection = asking(port, path, question);
     connection.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
     let waited = connection.read(&mut [0; 512]).unwrap_err();
     assert_eq!(waited.kind(), ErrorKind::WouldBlock);
     connection
+}
+
+/// Asks for what only the engine does. None comes, so the server waits.
+fn ask_for_an_engine(port: u16) -> TcpStream {
+    ask_in_vain(port, "/api/v1/sync/setMachineLabel", r#"{"label":"Study desk"}"#)
 }
 
 /// Waits until a server listens whose output nobody here reads.
@@ -502,6 +528,133 @@ fn it_says_which_part_of_the_tasks_no_page_can_show_and_not_what_it_holds() {
     );
 }
 
+/// A home with the report of the golden answers about histories, which lasts longer than a test, and with these files.
+fn home_with_histories(golden: &Value, names: &[&str]) -> TempDir {
+    let home = TempDir::new().unwrap();
+    for name in names {
+        let file = home.path().join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, golden["files"][name][0][1].as_str().unwrap()).unwrap();
+    }
+    let database = home.path().join(".config/ai-usage/usage-store.sqlite");
+    StoreWriter::open(&database, &Clock::from_environment().unwrap())
+        .unwrap()
+        .quiesce()
+        .unwrap();
+    let store = Connection::open(&database).unwrap();
+    store
+        .execute_batch("BEGIN; PRAGMA defer_foreign_keys = ON; DELETE FROM usage_store_metadata")
+        .unwrap();
+    for row in golden["rows"].as_array().unwrap() {
+        let columns: Vec<&str> = row["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(Value::as_str)
+            .collect();
+        let values = row["row"].as_array().unwrap().iter().zip(&columns);
+        let values = values.map(|(value, column)| match value {
+            Value::String(text) => SqlValue::Text(text.clone()),
+            // JSON has no word for the cost that comes after every other.
+            Value::Null if column.starts_with("sort_") => SqlValue::Real(f64::NEG_INFINITY),
+            Value::Null => SqlValue::Null,
+            Value::Number(number) => SqlValue::Real(number.as_f64().unwrap()),
+            Value::Bool(_) | Value::Array(_) | Value::Object(_) => panic!("{column} holds no {value}"),
+        });
+        let places = vec!["?"; columns.len()].join(", ");
+        let insert = format!(
+            "INSERT INTO {} ({}) VALUES ({places})",
+            row["table"].as_str().unwrap(),
+            columns.join(", ")
+        );
+        store.execute(&insert, params_from_iter(values)).unwrap();
+    }
+    store
+        .execute_batch("UPDATE served_report_revisions SET expires_at = 1e15; COMMIT")
+        .unwrap();
+    home
+}
+
+/// What a page sends to ask for the history of the Session with this name.
+fn question_about(golden: &Value, name: &str) -> String {
+    let exchanges = golden["exchanges"].as_array().unwrap();
+    let exchange = exchanges.iter().find(|exchange| exchange["name"] == name).unwrap();
+    exchange["input"].to_string()
+}
+
+/// SQLite is what holds up the thread that reads this one, and nobody waits for that thread.
+#[test]
+fn it_stops_in_the_middle_of_a_history_that_does_not_end() {
+    let golden: Value = serde_json::from_str(include_str!("golden/session-detail.json")).unwrap();
+    let home = home_with_histories(&golden, &[".codex/sessions/rollout-codex-same.jsonl"]);
+    Connection::open(home.path().join(".codex/state_5.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE VIEW threads AS
+               WITH RECURSIVE endless(n) AS (SELECT 1 UNION ALL SELECT n FROM endless)
+               SELECT n AS id, n AS cwd, n AS first_user_message, n AS source, n AS thread_source, n AS model,
+                 n AS created_at, n AS updated_at FROM endless WHERE random() IS NULL",
+        )
+        .unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let question = question_about(&golden, "codex-same");
+    let mut connection = ask_in_vain(port, "/api/v1/session/detail", &question);
+
+    running.terminate();
+    assert_eq!(running.end().code(), Some(0));
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 500 "), "{answer}");
+}
+
+/// What a history holds, and where it is, is for the page that asks for it and for nobody else.
+#[test]
+fn it_tells_what_a_history_holds_only_to_the_page() {
+    let golden: Value = serde_json::from_str(include_str!("golden/session-detail.json")).unwrap();
+    let histories = [
+        ".codex/sessions/rollout-codex-same.jsonl",
+        ".codex/sessions/rollout-codex-broken.jsonl",
+    ];
+    let home = home_with_histories(&golden, &histories);
+    let port = free_port();
+    // The histories are those of the home that the engine has, and never those of whoever starts the server.
+    let elsewhere = TempDir::new().unwrap();
+    let mut server = server(&home, &port.to_string());
+    server.env("AI_USAGE_HOME", home.path()).env("HOME", elsewhere.path());
+    let mut running = Running::spawn(server, port);
+    for (name, told) in [
+        ("codex-same", "Run the checks"),
+        ("codex-broken", "The local Codex history could not be read safely."),
+        (
+            "codex-gone",
+            "The local Codex history for this session is no longer available.",
+        ),
+    ] {
+        let answer = ask(port, "/api/v1/session/detail", &question_about(&golden, name));
+        assert!(
+            answer.starts_with("HTTP/1.1 200 OK\r\n") && answer.contains(told),
+            "{answer}"
+        );
+        assert!(!answer.contains(home.path().to_str().unwrap()), "{answer}");
+    }
+
+    running.terminate();
+    assert!(running.end().success());
+    let events = events(&home);
+    assert_eq!(events.len(), 3);
+    let said = format!("{} {}", said_by(&mut running), json!(events));
+    for private in [
+        "Run the checks",
+        "mmmm",
+        "codex-",
+        "rollout",
+        home.path().to_str().unwrap(),
+    ] {
+        assert!(!said.contains(private), "{private}: {said}");
+    }
+}
+
 /// The log has the failure too, but only by its kind.
 #[test]
 fn it_says_why_when_it_cannot_send_what_it_read() {
@@ -683,19 +836,41 @@ fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
     let port = free_port();
     let mut demo = server(&home, &port.to_string());
     demo.env("VITE_AI_USAGE_DEMO", "1");
-    let running = Running::spawn(demo, port);
-    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    let head = "POST /api/v1/quota/announcements HTTP/1.1\r\nhost: localhost\r\nconnection: close";
-    write!(
-        connection,
-        "{head}\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{{}}"
-    )
-    .unwrap();
-    let mut answer = String::new();
-    connection.read_to_string(&mut answer).unwrap();
+    // No server of a store starts with any of these.
+    demo.env("AI_USAGE_HOME", "home")
+        .env("AI_USAGE_DATABASE_PATH", "store.sqlite")
+        .env("AI_USAGE_ENGINE_STATE_DIR", "state");
+    demo.env("LOG_LEVEL", "debug");
+    let mut running = Running::spawn(demo, port);
+    let ask = |operation: &str, question: &str| {
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let head = format!("POST /api/v1/{operation} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nconnection: close");
+        let own = format!("origin: http://127.0.0.1:{port}\r\ncontent-type: application/json");
+        let length = question.len();
+        write!(
+            connection,
+            "{head}\r\n{own}\r\ncontent-length: {length}\r\n\r\n{question}"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let answer = ask("quota/announcements", "{}");
     assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
     assert!(answer.ends_with("\r\n\r\n"), "{answer}");
-    drop(running);
+    let everything = r#"{"cursor":null,"limit":1,"project":null,"search":null,"tab":"open"}"#;
+    let answer = ask("workThreads/list", everything);
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    // It tells of this event nowhere. A log would be in the home.
+    running.terminate();
+    assert!(running.end().success());
+    let said = said_by(&mut running);
+    assert!(
+        said.starts_with("There are no pages in ") && said.lines().count() == 1,
+        "{said}"
+    );
+    assert_eq!(home.path().read_dir().unwrap().count(), 0);
 
     let output = server(&home, "3000").env("VITE_AI_USAGE_E2E", "1").output().unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -713,18 +888,21 @@ fn it_measures_only_for_a_benchmark_that_asks_clearly() {
         let mut server = server(&home, &port.to_string());
         server.env("AI_USAGE_PERF", flag);
         let _running = Running::spawn(server, port);
+        let told = ask(port, "/api/v1/runtime/reportPerfEnabled", "{}");
         let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         let head = "GET /__ai-usage/perf/session-query HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
         connection.write_all(head.as_bytes()).unwrap();
         let mut answer = String::new();
         connection.read_to_string(&mut answer).unwrap();
-        answer
+        (told, answer)
     };
-    let answer = measured("true");
+    let (told, answer) = measured("true");
+    assert!(told.ends_with("\r\n\r\ntrue"), "{told}");
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
     assert!(answer.contains(r#""identityChecks":0"#), "{answer}");
     // Otherwise it is a page that does not exist.
-    let answer = measured("0");
+    let (told, answer) = measured("0");
+    assert!(told.ends_with("\r\n\r\nfalse"), "{told}");
     assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
 
     let output = server(&home, "3000").env("AI_USAGE_PERF", "yes").output().unwrap();
@@ -745,4 +923,98 @@ fn it_does_not_start_on_a_port_that_is_none() {
         String::from_utf8(output.stderr).unwrap(),
         "PORT must be a canonical integer between 1 and 65535.\n"
     );
+}
+
+/// A library with one Skill that belongs into two directories. In the place of the lock of the second one is a named pipe,
+/// which nobody can take away as abandoned.
+fn plant_skills(home: &Path) -> PathBuf {
+    let targets = ["first", "second"].map(|name| home.join(name));
+    let locks = home.join(".config/ai-usage/skills-projection-locks");
+    let skill = home.join("library/skills/write-notes");
+    for directory in targets.iter().chain([&locks, &skill]) {
+        fs::create_dir_all(directory).unwrap();
+    }
+    fs::set_permissions(&locks, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: write-notes\ndescription: To write notes\n---\n",
+    )
+    .unwrap();
+    let target = |path: &Path| json!({ "enabled": true, "kind": "native", "path": path, "scope": "system" });
+    let [first, second] = &targets;
+    let skills = json!({
+        "sourceRepoPath": home.join("library"),
+        "targets": { "first": target(first), "second": target(second) },
+    });
+    let settings = json!({ "skills": skills }).to_string();
+    fs::write(home.join(".config/ai-usage/config.json"), settings).unwrap();
+    let lock = locks.join(format!("{}.lock", sha256_hex(second.to_str().unwrap())));
+    assert!(Command::new("mkfifo").arg(&lock).status().unwrap().success());
+    lock
+}
+
+/// Comes back once somebody who wants the lock looks at the pipe in its place. Only then can it be opened to write.
+fn wait_for_a_look(pipe: &Path, longest: Duration) {
+    let (says_so, is_seen) = mpsc::channel();
+    let pipe = pipe.to_owned();
+    // Nobody waits for the thread, as nobody may ever look.
+    thread::spawn(move || says_so.send(fs::File::options().write(true).open(pipe).map(drop)));
+    is_seen.recv_timeout(longest).unwrap().unwrap();
+}
+
+/// Tries this, which has a lock for a while. On a slow machine that may be longer than the server waits for it. A failure
+/// after that time says nothing of the server, and then it is tried again, also when something was waited for in vain
+/// meanwhile.
+fn in_time(attempt: impl Fn()) {
+    let begun = Instant::now();
+    loop {
+        let tried = Instant::now();
+        let Err(failure) = catch_unwind(AssertUnwindSafe(&attempt)) else {
+            return;
+        };
+        if tried.elapsed() < OF_A_LOCK || begun.elapsed() > 3 * LONGEST {
+            resume_unwind(failure);
+        }
+    }
+}
+
+fn wait_until(mut is_so: impl FnMut() -> bool) {
+    let asked = Instant::now();
+    while !is_so() {
+        assert!(asked.elapsed() < LONGEST, "it does not come");
+        sleep(Duration::from_millis(10));
+    }
+}
+
+/// The links of a Skill are half made when the server is told to stop, and its page has left.
+#[test]
+fn it_ends_a_change_of_the_skills_before_it_stops() {
+    in_time(stop_during_a_change);
+}
+
+fn stop_during_a_change() {
+    let directory = TempDir::new().unwrap();
+    let home = directory.path().canonicalize().unwrap();
+    let lock = plant_skills(&home);
+    let are_there = || {
+        let link = |target| home.join(target).join("write-notes").symlink_metadata().is_ok();
+        [link("first"), link("second")]
+    };
+    let port = free_port();
+    let mut running = Running::start(&directory, port);
+    let page = asking(port, "/api/v1/skills/reconcileAll", "{}");
+    wait_for_a_look(&lock, LONGEST);
+    drop(page);
+    running.terminate();
+    wait_until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+    // It answers nobody any more, and has nothing else to wait for. A server that left the change would be gone by then.
+    for _ in 0..20 {
+        wait_for_a_look(&lock, OF_A_LOCK);
+    }
+    assert_eq!(are_there(), [true, false]);
+    fs::remove_file(&lock).unwrap();
+    wait_until(|| running.0.try_wait().unwrap().is_some());
+    assert_eq!(running.end().code(), Some(0));
+    assert_eq!(are_there(), [true, true]);
+    assert_eq!(fs::read_dir(lock.parent().unwrap()).unwrap().count(), 0);
 }

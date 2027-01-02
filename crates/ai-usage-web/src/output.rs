@@ -35,6 +35,11 @@ pub(crate) fn tell_failure(operation: &str, cause: &str) {
     ERRORS.line(format_args!("Operation {operation} failed: {cause}"));
 }
 
+/// Says where the read of a history met a defect. What it met there is private.
+pub(crate) fn tell_defect(place: &str) {
+    ERRORS.line(format_args!("The read of a local history failed at {place}"));
+}
+
 /// Waits a moment for what was said to be written, before the process ends. The log of events has waited for its copies.
 pub(crate) fn finish() {
     ERRORS.finish();

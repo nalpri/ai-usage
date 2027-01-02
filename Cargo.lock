@@ -160,6 +160,7 @@ dependencies = [
  "ai-usage-store-writer",
  "ai-usage-work",
  "jiff",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -208,6 +209,8 @@ dependencies = [
 name = "ai-usage-seams"
 version = "0.1.0"
 dependencies = [
+ "ai-usage-config",
+ "ai-usage-control",
  "ai-usage-domain",
  "ai-usage-platform",
  "ai-usage-store",
@@ -220,13 +223,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-usage-session-detail"
+version = "0.1.0"
+dependencies = [
+ "ai-usage-contract",
+ "ai-usage-domain",
+ "ai-usage-platform",
+ "ai-usage-sources",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio-util",
+]
+
+[[package]]
 name = "ai-usage-skills"
 version = "0.1.0"
 dependencies = [
  "ai-usage-domain",
  "ai-usage-platform",
+ "base64",
  "hex",
- "regex",
+ "indexmap",
+ "jiff",
  "rustix",
  "serde",
  "serde_json",
@@ -311,6 +332,7 @@ dependencies = [
  "ai-usage-domain",
  "ai-usage-platform",
  "ai-usage-reports",
+ "ai-usage-session-detail",
  "ai-usage-skills",
  "ai-usage-store",
  "ai-usage-store-writer",

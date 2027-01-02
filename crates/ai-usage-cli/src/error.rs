@@ -30,6 +30,10 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Day(#[from] NoSuchDay),
     #[error(transparent)]
+    Delegation(#[from] crate::delegation::DelegationError),
+    #[error("{0}")]
+    Work(String),
+    #[error(transparent)]
     Engine(#[from] EngineError),
     #[error(transparent)]
     Export(#[from] ExportError),
@@ -65,6 +69,17 @@ pub(crate) enum CliError {
     StoreFailure(#[from] StoreFailure),
     #[error("The read of the usage store stopped before its end.")]
     UnfinishedRead,
+}
+
+impl CliError {
+    /// This instead, where the reference tells a person who stopped the command that it was stopped.
+    pub(crate) fn or_if_interrupted(self, told: impl Into<Self>) -> Self {
+        if matches!(self, Self::Interrupted) {
+            told.into()
+        } else {
+            self
+        }
+    }
 }
 
 /// A document that its reader did not get whole.

@@ -160,6 +160,32 @@ fn a_campaign_gets_a_name_another_one_and_none() {
     }
 }
 
+/// As the TypeScript application writes them, also for a change that finds nothing to take back.
+#[test]
+fn a_name_that_somebody_wrote_by_hand_gets_its_key_first() {
+    let home = home_with(
+        r#"{"campaignLabelOverrides":[{"label":"One","campaignKey":"one"},{"label":"\udc00 cut","campaignKey":"two"}],"later":1}"#,
+    );
+    update(home.path(), |draft| draft.set_campaign_label("absent", None).unwrap()).unwrap();
+    let expected = [
+        "{",
+        r#"  "campaignLabelOverrides": ["#,
+        "    {",
+        r#"      "campaignKey": "one","#,
+        r#"      "label": "One""#,
+        "    },",
+        "    {",
+        r#"      "campaignKey": "two","#,
+        r#"      "label": "\udc00 cut""#,
+        "    }",
+        "  ],",
+        r#"  "later": 1"#,
+        "}",
+        "",
+    ];
+    assert_eq!(text(home.path()), expected.join("\n"));
+}
+
 #[test]
 fn a_cut_text_that_a_change_leaves_alone_is_written_as_it_was() {
     let home = home_with(
@@ -189,6 +215,22 @@ fn a_cut_text_that_a_change_leaves_alone_is_written_as_it_was() {
     })
     .unwrap();
     assert!(!text(home.path()).contains("ud83d"));
+}
+
+#[test]
+fn both_sections_restore_names_from_the_file_before_either_change() {
+    let home = home_with(r#"{"routing":{"executors":[{"\ud83d":1}]},"delegation":{"routes":[{"label":"\udfff"}]}}"#);
+    update(home.path(), |draft| {
+        draft.set_routing(Some(vec![json!({"accountScope":"\u{e7ff}"})]), None);
+        // Only the name of the member that was just replaced held this half.
+        draft.replace(Section::Delegation, json!({"routes":[{"\u{e03d}":"\u{e03d}\u{e03e}"}]}));
+        draft.set_campaign_label("one", Some("\u{e03d}")).unwrap();
+    })
+    .unwrap();
+    let written = text(home.path());
+    assert!(written.contains(r#""accountScope": "\udfff""#));
+    assert!(written.contains("\"\\ud83d\": \"\\ud83d\u{e03e}\""));
+    assert!(written.contains("\"label\": \"\u{e03d}\""));
 }
 
 #[test]

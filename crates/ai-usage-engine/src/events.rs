@@ -14,7 +14,7 @@ use ai_usage_store_writer::work::WorkBranches;
 
 use crate::commands::CommandFailure;
 use crate::schedule::Uncollected;
-use crate::sources::{RunFailure, RunResult};
+use crate::sources::{RunFailure, RunReport, RunResult};
 use crate::store::WriteError;
 
 pub(crate) const COMMAND: &str = "engine.command";
@@ -223,15 +223,13 @@ pub(crate) fn end_run(mut event: Execution, result: &RunResult, data_generation:
         event.note("servedProjectionChanged", data_generation.is_some());
     };
     let (outcome, cause) = match result {
-        Ok(report) if report.warnings.is_empty() => {
-            note_end(report.has_stored, LastOutcome::Success);
-            note_counts(&mut event, report.input_count, report.output_count, &[]);
-            (Outcome::Success, None)
-        }
         Ok(report) => {
-            note_end(report.has_stored, LastOutcome::Warning);
+            note_end(report.has_stored, report.outcome());
+            if let Some((code, _)) = report.unavailable {
+                event.note("unavailableCode", code.as_str());
+            }
             note_counts(&mut event, report.input_count, report.output_count, &report.warnings);
-            (Outcome::Degraded, None)
+            (outcome_of(report), None)
         }
         Err(RunFailure::Unavailable(code, _)) => {
             note_end(false, LastOutcome::Skipped);
@@ -266,8 +264,8 @@ pub(crate) fn end_run(mut event: Execution, result: &RunResult, data_generation:
 /// The same run in the event of its own that RTK has. What it counted is in the other one.
 pub(crate) fn end_enrichment(mut event: Execution, result: &RunResult) {
     let (outcome, cause, failure) = match result {
-        Ok(report) if report.warnings.is_empty() => (Outcome::Success, None, None),
-        Ok(_) | Err(RunFailure::Unavailable(..)) => (Outcome::Degraded, None, None),
+        Ok(report) => (outcome_of(report), None, None),
+        Err(RunFailure::Unavailable(..)) => (Outcome::Degraded, None, None),
         Err(RunFailure::Failed(cause)) => (Outcome::Failure, Some(*cause), Some("source-run-error")),
         Err(RunFailure::Misconfigured(cause)) => (Outcome::Failure, Some(*cause), Some("config-invalid")),
         Err(RunFailure::TimedOut) => (Outcome::TimedOut, None, Some("source-timeout")),
@@ -277,6 +275,14 @@ pub(crate) fn end_enrichment(mut event: Execution, result: &RunResult) {
         event.note("failureKind", failure);
     }
     event.end(outcome, cause);
+}
+
+fn outcome_of(report: &RunReport) -> Outcome {
+    if report.outcome() == LastOutcome::Success {
+        Outcome::Success
+    } else {
+        Outcome::Degraded
+    }
 }
 
 fn note_counts(event: &mut Execution, inputs: u64, outputs: u64, warnings: &[Warning]) {
@@ -309,7 +315,6 @@ pub(crate) fn end_command(event: Execution, failure: Option<CommandFailure>) {
 fn of_command(failure: CommandFailure) -> Cause {
     let refused = |code| Cause::new("UsageEngineCommandError").with_code(code);
     match failure {
-        CommandFailure::NotPorted => refused("not-ported"),
         CommandFailure::MergeRefused(code) => refused(code.as_str()),
         CommandFailure::ConfigurationRefused(cause) | CommandFailure::NotStored(cause) => cause,
         CommandFailure::Inconsistent => Cause::new("UsageEngineFatalConsistencyError"),

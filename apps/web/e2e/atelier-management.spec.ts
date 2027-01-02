@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { expect, openHydratedSkills, test } from './browser-test';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
+import { answered, apiRoute } from './web-api';
 
 const confirmImportPattern = /^Confirm import$/;
 
@@ -65,18 +65,15 @@ for (const theme of ['light', 'dark'] as const) {
 
       await openHydratedSkills(page, '/skills');
       if (width === 390) {
-        await page.route('**/rpc/skills/observations?*', async (route) => {
+        await page.route(apiRoute('skills/observations'), async (route) => {
           const response = await route.fetch();
-          const observations = decodeRpcResponseBody(await response.text());
+          const observations: unknown = await response.json();
           if (
             !(typeof observations === 'object' && observations !== null && 'producerProofValidUntil' in observations)
           ) {
             throw new Error('Expected observation producer proof in the Skills fixture.');
           }
-          await route.fulfill({
-            response,
-            body: encodeRpcResponseBody({ ...observations, producerProofValidUntil: '1970-01-01T00:00:00.000Z' }),
-          });
+          await route.fulfill(answered({ ...observations, producerProofValidUntil: '1970-01-01T00:00:00.000Z' }));
         });
         await page.getByRole('button', { name: 'Reconcile links…', exact: true }).click();
         for (const filter of ['to-delete', 'catalogue-only']) {

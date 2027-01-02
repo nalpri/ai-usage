@@ -127,7 +127,8 @@ impl RolloutReader<'_> {
     }
 
     fn count_for_task(&mut self, previous: Option<Counter>, now: Counter, last: Option<Counter>, at: Instant) {
-        let task = self.tasks.position(None).and_then(|task| self.tasks.get_mut(task));
+        let position = self.tasks.position(None);
+        let task = position.and_then(|task| self.tasks.get_mut(task));
         let has_task = task.is_some_and(|task| {
             if task.has_context {
                 task.seen = task.seen.max(at);
@@ -160,7 +161,7 @@ impl RolloutReader<'_> {
         }
         match used {
             Some(used) => {
-                self.record_tokens(used, at, None, None);
+                self.record_tokens(used, at, None, None, position);
             }
             None => self.refuse_counter(at),
         }
@@ -205,7 +206,7 @@ impl RolloutReader<'_> {
         };
         if let Some(task) = own.and_then(|task| self.tasks.get_mut(task)) {
             task.seen = task.seen.max(at);
-            self.record_tokens(used, at, None, None);
+            self.record_tokens(used, at, None, None, own);
         } else if used.total() > 0
             && let Some(pending) = self.child.as_mut().and_then(|child| child.pending.as_mut())
         {
@@ -238,13 +239,13 @@ impl RolloutReader<'_> {
         if !pending.parts.is_empty() {
             self.task_start = Some(self.task_start.map_or(start, |first| first.min(start)));
             self.task_end = self.task_end.max(Some(end));
-            self.intervals.push(Interval { start, end });
+            self.interval(Interval { start, end });
         }
         let current = self.current.clone();
         for (effort, tokens) in pending.parts {
             self.add_model(effort.model.clone());
             self.current = effort;
-            self.record_tokens(tokens, end, Some(start), None);
+            self.record_tokens(tokens, end, Some(start), None, None);
         }
         self.current = current;
     }
@@ -298,7 +299,7 @@ impl RolloutReader<'_> {
         };
         self.compactions.counted.insert(id.to_owned());
         // The counters of the Session go on from where they were.
-        if self.record_tokens(usage.tokens(), seen, Some(seen), Some(&effort)) {
+        if self.record_tokens(usage.tokens(), seen, Some(seen), Some(&effort), position) {
             self.session.has_usage = true;
             if let Some(task) = position.and_then(|task| self.tasks.get_mut(task)) {
                 task.seen = task.seen.max(seen);
@@ -313,11 +314,19 @@ impl RolloutReader<'_> {
         at: Instant,
         start: Option<Instant>,
         compaction: Option<&Effort>,
+        position: Option<usize>,
     ) -> bool {
         let is_counted = self.add_tokens(used, at);
         if is_counted && let Some(phase) = self.phase_at(at, start, compaction) {
             // No more than the Session, which holds them all.
             phase.tokens = phase.tokens.plus(used).unwrap_or(phase.tokens);
+        }
+        if is_counted
+            && let Some(turn) = position
+                .and_then(|i| self.tasks.get_mut(i))
+                .and_then(|task| task.detail.as_mut())
+        {
+            turn.add(&compaction.unwrap_or(&self.current).model, used);
         }
         is_counted
     }

@@ -22,8 +22,9 @@ pub(crate) const IDLE: Duration = Duration::from_secs(45);
 /// answer is awaited, unless that one [holds](ClientConnection::hold) it. A stream of events has to send something more
 /// often than that.
 ///
-/// Nobody looks at a connection whose next request came before the answer to this one. So this ends no work: whatever may
-/// last has an end of its own.
+/// Nobody looks at a connection whose next request came before the answer to this one. So this ends no work, except for the
+/// read of a history that takes longer: it is given up with its connection, as in the other server. Whatever else may last
+/// has an end of its own.
 pub(crate) struct IdleListener {
     pub(crate) limit: Duration,
     pub(crate) listener: TcpListener,
@@ -60,7 +61,8 @@ pub(crate) struct Held(ClientConnection);
 
 impl ClientConnection {
     /// For an answer that waits for the engine. That one does a thing after the other and may be at a long one, so the wait
-    /// has an end of its own, which can come later than the one of an idle connection.
+    /// has an end of its own, which can come later than the one of an idle connection. So has a wait for another program that
+    /// is at the files of a Skill.
     pub(crate) fn hold(&self) -> Held {
         self.holds.fetch_add(1, Ordering::Relaxed);
         Held(self.clone())

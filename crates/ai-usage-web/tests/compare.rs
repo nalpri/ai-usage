@@ -6,7 +6,8 @@
 //!
 //! `compare/stores.js` makes the stores, `compare/compare.js` asks and names the differences that are accepted. The
 //! questions about an operation are in the file of its namespace beside them. `compare/files.js` asks for the file with the
-//! Sessions of a machine, over the stores of `compare/stored-sessions.js`.
+//! Sessions of a machine, over the stores of `compare/stored-sessions.js`, and `compare/histories.js` for the chronology of
+//! Sessions, over the homes that `ai-usage-sources` compares its readers with.
 #![allow(
     clippy::panic,
     clippy::unwrap_used,
@@ -67,6 +68,31 @@ struct Files {
     /// The first differences, for a reader.
     told: Vec<String>,
 }
+
+/// What `histories.js` says.
+#[derive(Deserialize)]
+struct Histories {
+    asked: u64,
+    /// How often each verdict was given.
+    seen: BTreeMap<String, u64>,
+    /// The first differences, for a reader.
+    told: Vec<String>,
+}
+
+/// What there is to say of a Session that a page asks about.
+const VERDICTS: [&str; 11] = [
+    "available cannot-compare",
+    "available differs-from-report",
+    "available matches-report",
+    "unavailable history-unavailable",
+    "unavailable not-found",
+    "unavailable not-found with a date",
+    "unavailable not-local",
+    "unavailable report-provenance-unavailable",
+    "unavailable report-row-not-found",
+    "unavailable revision-expired",
+    "unavailable unsupported",
+];
 
 /// A directory for a run, with a home for each process.
 struct Run {
@@ -147,6 +173,14 @@ impl Run {
         lines[lines.len().saturating_sub(20)..].join("\n")
     }
 
+    /// What a server says of the events that its log had no room for. The comparison misses each of them.
+    fn losses(&self, home: &str) -> Vec<String> {
+        let file = self.root.path().join("homes").join(home).join("errors");
+        let written = fs::read_to_string(file).unwrap();
+        let of_log = written.lines().filter(|line| line.starts_with("[wide-event:file]"));
+        of_log.map(str::to_owned).collect()
+    }
+
     fn script(&self, name: &str, home: &str) -> Command {
         let mut command = self.command(&self.bun, home);
         command
@@ -175,8 +209,13 @@ impl Run {
         let mut reference = self.script("reference.js", typescript);
         let mut candidate = self.command(Path::new(env!("CARGO_BIN_EXE_ai-usage-web")), rust);
         candidate.env("PORT", free_port().to_string());
+        let settings = store.file.with_file_name("config.json");
         let [reference, candidate] = [(&mut reference, typescript), (&mut candidate, rust)].map(|(server, home)| {
             server.env("AI_USAGE_DATABASE_PATH", &store.file);
+            if settings.exists() {
+                let directory = self.root.path().join("homes").join(home).join(".config/ai-usage");
+                fs::copy(&settings, directory.join("config.json")).unwrap();
+            }
             Server::start(server).unwrap_or_else(|| panic!("{home} does not listen: {}", self.errors(home)))
         });
         let output = self
@@ -196,7 +235,11 @@ impl Run {
             self.errors(typescript),
             self.errors(rust)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        let mut report: Report = serde_json::from_slice(&output.stdout).unwrap();
+        if report.different > 0 {
+            report.told.extend(self.losses(rust));
+        }
+        report
     }
 }
 
@@ -346,6 +389,9 @@ fn it_answers_as_the_typescript_application_does() {
         run.count,
         told.join("\n\n")
     );
+    for status in [200, 400, 503] {
+        assert!(answers.contains_key(format!("skills.observations {status}").as_str()));
+    }
     let unseen: Vec<_> = known.iter().filter(|(_, seen)| **seen == 0).collect();
     assert!(
         unseen.is_empty(),
@@ -376,4 +422,29 @@ fn it_gives_the_file_that_the_typescript_application_gives() {
     println!("{asked} files, {sessions} Sessions");
     assert_eq!(asked, run.count);
     assert!(told.is_empty(), "{}", told.join("\n\n"));
+}
+
+#[test]
+#[ignore = "runs the TypeScript application, which needs bun and the installed packages"]
+fn it_tells_a_history_as_the_typescript_application_does() {
+    let run = Run::new();
+    println!("SEED={} COUNT={}", run.seed, run.count);
+    let home = "histories";
+    let output = run
+        .script("histories.js", home)
+        .arg(run.root.path())
+        .arg(env!("CARGO_BIN_EXE_ai-usage-web"))
+        .arg(free_port().to_string())
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the histories were not compared: {}",
+        run.errors(home)
+    );
+    let Histories { asked, seen, told } = serde_json::from_slice(&output.stdout).unwrap();
+    println!("{asked} questions, {seen:#?}");
+    assert!(told.is_empty(), "{}", told.join("\n\n"));
+    assert!(seen.keys().eq(&VERDICTS), "some were never given, or are new");
 }

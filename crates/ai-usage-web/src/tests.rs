@@ -35,21 +35,33 @@ use self::events::Told;
 use crate::announcements::AnnouncementReader;
 use crate::announcements::tests::{page, reader};
 use crate::idle::{ClientConnection, IDLE, IdleListener};
-use crate::listener::application;
+use crate::listener::{application, demo};
 use crate::pages::Pages;
-use crate::pages::tests::directory_of_pages;
+use crate::pages::tests::{directory_of_demo_pages, directory_of_pages};
 use crate::services::{Places, Services};
+use crate::work_threads::Demo;
 
+mod access;
 mod campaign;
+mod demo;
 mod engine;
 mod events;
 mod file_import;
 mod file_transfer;
 mod pages;
 mod report;
+mod review_commands;
 mod revision;
+mod runtime;
 mod session;
+mod session_detail;
+mod session_vcs;
+mod settings_commands;
+mod skills;
 mod sync;
+mod work_attention;
+mod work_commands;
+mod work_routing;
 mod work_threads;
 
 const HISTORY: &str = "/api/v1/quota/history";
@@ -153,10 +165,11 @@ fn no_engine() -> Engine {
     Engine::new(Path::new("/no-engine/rendezvous.json"), target).unwrap()
 }
 
-/// This store, and no inbox.
+/// This store, and neither an inbox nor a home.
 fn places(database: PathBuf) -> Places {
     Places {
         database,
+        home: "/no-home".into(),
         inbox: "/no-engine/inbox".into(),
     }
 }
@@ -202,8 +215,15 @@ impl Default for Parts {
 }
 
 impl Parts {
-    async fn serve(self) -> Server {
+    async fn serve(mut self) -> Server {
         let told = Told::default();
+        let (idle, pages) = (self.idle, self.pages.take());
+        let services = self.services(&told);
+        let server = Server::serving(idle, |port| application(services, pages, port)).await;
+        Server { told, ..server }
+    }
+
+    fn services(self, told: &Told) -> Services {
         let services = Services::new(
             self.places,
             self.configuration,
@@ -216,14 +236,18 @@ impl Parts {
         .unwrap()
         .with_longest_read(self.longest_read)
         .telling(told.log());
-        let services = if self.is_measured {
+        if self.is_measured {
             services.measured()
         } else {
             services
-        };
-        let server = Server::serving(self.idle, |port| application(Some(services), self.pages, port)).await;
-        Server { told, ..server }
+        }
     }
+}
+
+/// A client that shows a redirection as it is.
+fn following_nothing() -> Client {
+    let none = reqwest::redirect::Policy::none();
+    Client::builder().no_proxy().redirect(none).build().unwrap()
 }
 
 /// A server of its own on a port of its own. It ends with the runtime of the test.
@@ -264,18 +288,34 @@ impl Server {
     }
 
     pub(crate) async fn of_demo() -> Self {
-        Self::serving(IDLE, |port| application(None, None, port)).await
+        Self::of_tasks(Demo::new().unwrap(), None).await
+    }
+
+    /// A demo with these tasks.
+    async fn of_tasks(tasks: Demo, pages: Option<Pages>) -> Self {
+        let told = Told::default();
+        let server = Self::serving(IDLE, |port| demo(tasks, told.log(), pages, port)).await;
+        Self { told, ..server }
     }
 
     /// The pages of [`directory_of_pages`], over a store that does not exist.
     async fn of_pages(directory: &TempDir) -> Self {
-        let pages = Pages::open(directory.path()).unwrap();
+        let pages = Pages::open(directory.path(), false).unwrap();
         assert!(pages.is_some());
         let parts = Parts {
             pages,
             ..Parts::default()
         };
         parts.serve().await
+    }
+
+    /// A demo with the pages of [`directory_of_demo_pages`]. A test sees where it leads back to.
+    async fn of_demo_pages(directory: &TempDir) -> Self {
+        let pages = Pages::open(directory.path(), true).unwrap();
+        assert!(pages.is_some());
+        let mut server = Self::of_tasks(Demo::new().unwrap(), pages).await;
+        server.client = following_nothing();
+        server
     }
 
     /// What this home configures, over a store that does not exist.
@@ -303,15 +343,15 @@ impl Server {
         parts.serve().await
     }
 
-    /// The same, which hands its files to the engine there.
-    async fn with_inbox(idle: Duration, inbox: PathBuf, engine: Engine, stopping: CancellationToken) -> Self {
+    /// The same, which hands its files to the engine there and reads what this home configures.
+    async fn with_inbox(idle: Duration, inbox: PathBuf, configuration: ConfigFiles, engine: Engine) -> Self {
         let parts = Parts {
             places: Places {
                 inbox,
                 ..places("/no-store.sqlite".into())
             },
+            configuration,
             engine,
-            stopping,
             idle,
             ..Parts::default()
         };
@@ -604,7 +644,7 @@ async fn no_operation_takes_a_list_for_its_request() {
 }
 
 #[tokio::test]
-async fn a_demo_answers_no_operation() {
+async fn a_demo_answers_no_operation_but_those_of_the_tasks() {
     let server = Server::of_demo().await;
     for path in [HISTORY, ANNOUNCEMENTS, "/api/v1/quota/unknown", "/api/v1", "/api/v1/"] {
         for request in [server.post(path, RANGE), server.request(Method::GET, path)] {

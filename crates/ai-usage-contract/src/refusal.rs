@@ -26,16 +26,36 @@ pub struct Refusal {
 enum Data {
     None,
     Issues(Vec<Issue>),
-    Family { reason: Option<&'static str> },
+    Family(FamilyData),
+}
+
+/// What an operation says besides its words. What it does not say is left out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+struct FamilyData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issues: Option<Vec<PlacedIssue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+}
+
+/// Something wrong with what the client gave, that only the engine could find: its place in there, and never what it is.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct PlacedIssue {
+    pub path: String,
+    pub reason: String,
 }
 
 /// Declares the codes, each with its spelling.
 macro_rules! codes {
-    ($(#[$documentation:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
+    ($(#[$documentation:meta])* $name:ident {
+        $($(#[$variant_documentation:meta])* $variant:ident = $text:literal),+ $(,)?
+    }) => {
         $(#[$documentation])*
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub enum $name {
-            $($variant),+
+            $($(#[$variant_documentation])* $variant),+
         }
 
         impl $name {
@@ -69,13 +89,20 @@ codes!(
 );
 codes!(
     /// Why an operation refuses. A client has to handle each one the operation declares.
+    ///
+    /// Two of them are spelled like another one and have a place for more. An answer may only become narrower, so a place
+    /// that an operation did not declare from the start needs a family of its own.
     Family {
         Conflict = "Conflict",
+        /// A conflict that tells the revision to start from again: [`Refusal::at_revision`].
+        ConflictWithRevision = "Conflict",
         EngineUnavailable = "EngineUnavailable",
         Forbidden = "Forbidden",
         ForbiddenDemo = "ForbiddenDemo",
         IncompatibleStore = "IncompatibleStore",
         InvalidInput = "InvalidInput",
+        /// An input that the engine read and refused, with what is wrong in it: [`Refusal::with_issues`].
+        InvalidInputWithIssues = "InvalidInput",
         RevisionExpired = "RevisionExpired",
         SkillsConflict = "SkillsConflict",
         Unavailable = "Unavailable",
@@ -101,6 +128,8 @@ impl Code {
         let name = match self {
             Self::Listener(ListenerCode::BadRequest) => "BadRequest",
             Self::Listener(ListenerCode::InternalServerError) => "InternalServerError",
+            Self::Family(Family::ConflictWithRevision) => "ConflictWithRevision",
+            Self::Family(Family::InvalidInputWithIssues) => "InvalidInputWithIssues",
             Self::Listener(_) | Self::Family(_) => self.as_str(),
         };
         format!("{name}Refusal")
@@ -129,7 +158,23 @@ impl Code {
             Self::Listener(_) => ObjectBuilder::new().schema_type(Type::Null),
             // The listener says this one too, without data, when it could not run the operation.
             Self::Family(Family::Unavailable) => family_data(SchemaType::from_iter([Type::Object, Type::Null])),
+            Self::Family(Family::ConflictWithRevision) => {
+                family_data(Type::Object.into()).property("revision", text_within(MAX_REVISION_UNITS))
+            }
+            Self::Family(Family::InvalidInputWithIssues) => {
+                family_data(Type::Object.into()).property("issues", PlacedIssue::described_list())
+            }
             Self::Family(_) => family_data(Type::Object.into()),
+        };
+        // The engine says these two, and what it says is longer.
+        let is_of_engine = matches!(
+            self,
+            Self::Family(Family::ConflictWithRevision | Family::InvalidInputWithIssues)
+        );
+        let message_units = if is_of_engine {
+            MAX_ENGINE_UNITS
+        } else {
+            MAX_MESSAGE_UNITS
         };
         ObjectBuilder::new()
             .additional_properties(Some(AdditionalProperties::FreeForm(false)))
@@ -141,16 +186,36 @@ impl Code {
                     .enum_values(Some([self.as_str()])),
             )
             .required("message")
-            .property(
-                "message",
-                ObjectBuilder::new()
-                    .schema_type(Type::String)
-                    .min_length(Some(1))
-                    .max_length(Some(512)),
-            )
+            .property("message", text_within(message_units))
             .required("data")
             .property("data", data)
             .into()
+    }
+}
+
+const MAX_MESSAGE_UNITS: usize = 512;
+/// What the engine says has at most as many bytes.
+const MAX_ENGINE_UNITS: usize = 1024;
+const MAX_REVISION_UNITS: usize = 64;
+const MAX_ISSUES: usize = 256;
+
+/// Describes a text that is not empty.
+fn text_within(units: usize) -> ObjectBuilder {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .min_length(Some(1))
+        .max_length(Some(units))
+}
+
+impl PlacedIssue {
+    fn described_list() -> ArrayBuilder {
+        let issue = ObjectBuilder::new()
+            .additional_properties(Some(AdditionalProperties::FreeForm(false)))
+            .required("path")
+            .property("path", text_within(MAX_ENGINE_UNITS))
+            .required("reason")
+            .property("reason", text_within(MAX_ENGINE_UNITS));
+        ArrayBuilder::new().items(issue).max_items(Some(MAX_ISSUES))
     }
 }
 
@@ -340,6 +405,41 @@ impl Refusal {
         message: impl Into<Cow<'static, str>>,
         reason: Option<&'static str>,
     ) -> Self {
+        let data = FamilyData {
+            reason,
+            ..FamilyData::default()
+        };
+        Self::declared::<O>(family, message.into(), Data::Family(data))
+    }
+
+    /// Tells the revision that the thing has now, for a client that asked about an earlier one.
+    #[must_use]
+    pub fn at_revision(self, revision: String) -> Self {
+        self.telling(Family::ConflictWithRevision, |data| data.revision = Some(revision))
+    }
+
+    /// Tells what is wrong with what the client gave.
+    #[must_use]
+    pub fn with_issues(self, issues: Vec<PlacedIssue>) -> Self {
+        self.telling(Family::InvalidInputWithIssues, |data| data.issues = Some(issues))
+    }
+
+    /// Only one family has a place for it. Said of another one, it is a defect of the operation.
+    fn telling(mut self, place: Family, tell: impl FnOnce(&mut FamilyData)) -> Self {
+        match &mut self.data {
+            Data::Family(data) if self.code == Code::Family(place) => tell(data),
+            Data::Family(_) | Data::Issues(_) | Data::None => return Self::invalid_answer(),
+        }
+        self
+    }
+
+    /// The same for a failure that has nothing but its words. The pages take an error without data for one that nobody
+    /// expected, as in the application.
+    pub fn without_data<O: Operation>(family: Family, message: &'static str) -> Self {
+        Self::declared::<O>(family, message.into(), Data::None)
+    }
+
+    fn declared<O: Operation>(family: Family, message: Cow<'static, str>, data: Data) -> Self {
         let declared = O::FAMILIES.iter().find(|(declared, _)| *declared == family);
         let Some((_, status)) = declared else {
             return Self::invalid_answer();
@@ -347,8 +447,8 @@ impl Refusal {
         Self {
             code: Code::Family(family),
             status: *status,
-            message: message.into(),
-            data: Data::Family { reason },
+            message,
+            data,
         }
     }
 
@@ -362,15 +462,15 @@ impl Refusal {
 
     /// Why, in one word, when the operation says it.
     pub fn reason(&self) -> Option<&'static str> {
-        match self.data {
-            Data::Family { reason } => reason,
+        match &self.data {
+            Data::Family(data) => data.reason,
             Data::Issues(_) | Data::None => None,
         }
     }
 
     /// Whether the operation declares it, or the client is to blame. The rest is a defect of the server.
     pub fn is_expected(&self) -> bool {
-        matches!(self.data, Data::Family { .. }) || self.status < 500
+        matches!(self.data, Data::Family(_)) || self.status < 500
     }
 
     pub fn message(&self) -> &str {
@@ -407,12 +507,52 @@ impl Serialize for Data {
                 data.serialize_field("issues", issues)?;
                 data.end()
             }
-            Self::Family { reason: None } => serializer.serialize_struct("FamilyData", 0)?.end(),
-            Self::Family { reason: Some(reason) } => {
-                let mut data = serializer.serialize_struct("FamilyData", 1)?;
-                data.serialize_field("reason", reason)?;
-                data.end()
-            }
+            Self::Family(data) => data.serialize(serializer),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json, to_value};
+
+    use super::*;
+    use crate::delegation::SaveSettings;
+
+    fn of(family: Family) -> Refusal {
+        Refusal::of_operation::<SaveSettings>(family, "No.", Some("a-reason"))
+    }
+
+    fn data(refusal: &Refusal) -> Value {
+        to_value(refusal).unwrap()["error"]["data"].take()
+    }
+
+    #[test]
+    fn a_refusal_tells_more_only_in_a_family_that_has_a_place_for_it() {
+        let issues = || {
+            vec![PlacedIssue {
+                path: "delegation.rules.0".to_owned(),
+                reason: "names nothing".to_owned(),
+            }]
+        };
+        let [conflict, invalid] = [Family::ConflictWithRevision, Family::InvalidInputWithIssues].map(of);
+        assert_eq!(data(&conflict), json!({ "reason": "a-reason" }));
+        assert_eq!(
+            data(&conflict.clone().at_revision("one".to_owned())),
+            json!({ "reason": "a-reason", "revision": "one" })
+        );
+        assert_eq!(
+            data(&invalid.clone().with_issues(issues())),
+            json!({ "issues": [{ "path": "delegation.rules.0", "reason": "names nothing" }], "reason": "a-reason" })
+        );
+
+        assert_eq!(conflict.with_issues(issues()), Refusal::invalid_answer());
+        assert_eq!(invalid.at_revision("one".to_owned()), Refusal::invalid_answer());
+        assert_eq!(
+            of(Family::Unavailable).at_revision("one".to_owned()),
+            Refusal::invalid_answer()
+        );
+        // The operation does not declare the one that has no place for a revision.
+        assert_eq!(of(Family::Conflict), Refusal::invalid_answer());
     }
 }

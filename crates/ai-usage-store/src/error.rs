@@ -48,15 +48,34 @@ impl StoreErrorReason {
     }
 }
 
-/// A failed operation on a store. Its text is `<operation> <path>: <what went wrong>`.
+/// Column decoders identify a stored field without including the store path or the value.
 #[derive(Debug, thiserror::Error)]
-#[error("{operation} {}: {failure}", path.display())]
+#[error("{operation}{}: {failure}", location(.path, .failure))]
 pub struct StoreError {
     operation: &'static str,
     path: PathBuf,
     reason: StoreErrorReason,
     #[source]
     failure: StoreFailure,
+}
+
+fn location(path: &Path, failure: &StoreFailure) -> String {
+    match failure {
+        StoreFailure::Stated {
+            operation:
+                Some(
+                    "decodeReviewAttempt"
+                    | "decodeDelegationJob"
+                    | "decodeDelegationEvaluation"
+                    | "readDelegationQualification",
+                ),
+            reason: StoreErrorReason::Corrupt,
+            ..
+        } => String::new(),
+        StoreFailure::Sqlite(_) | StoreFailure::PrivateFile(_) | StoreFailure::Stated { .. } => {
+            format!(" {}", path.display())
+        }
+    }
 }
 
 /// What went wrong inside an operation, before the operation and its store are named.
@@ -146,6 +165,44 @@ impl StoreError {
     pub fn operation(&self) -> &'static str {
         self.operation
     }
+
+    /// What SQLite answered, by the name that it has for that: whether the disk is full, or somebody else writes. Its text
+    /// can hold a path or what is stored, and a reason of this version is too coarse to act on.
+    pub fn sqlite_code(&self) -> Option<&'static str> {
+        match &self.failure {
+            StoreFailure::Sqlite(error) => error.sqlite_error_code().map(name_of),
+            StoreFailure::PrivateFile(_) | StoreFailure::Stated { .. } => None,
+        }
+    }
+}
+
+fn name_of(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::InternalMalfunction => "SQLITE_INTERNAL",
+        ErrorCode::PermissionDenied => "SQLITE_PERM",
+        ErrorCode::OperationAborted => "SQLITE_ABORT",
+        ErrorCode::DatabaseBusy => "SQLITE_BUSY",
+        ErrorCode::DatabaseLocked => "SQLITE_LOCKED",
+        ErrorCode::OutOfMemory => "SQLITE_NOMEM",
+        ErrorCode::ReadOnly => "SQLITE_READONLY",
+        ErrorCode::OperationInterrupted => "SQLITE_INTERRUPT",
+        ErrorCode::SystemIoFailure => "SQLITE_IOERR",
+        ErrorCode::DatabaseCorrupt => "SQLITE_CORRUPT",
+        ErrorCode::NotFound => "SQLITE_NOTFOUND",
+        ErrorCode::DiskFull => "SQLITE_FULL",
+        ErrorCode::CannotOpen => "SQLITE_CANTOPEN",
+        ErrorCode::FileLockingProtocolFailed => "SQLITE_PROTOCOL",
+        ErrorCode::SchemaChanged => "SQLITE_SCHEMA",
+        ErrorCode::TooBig => "SQLITE_TOOBIG",
+        ErrorCode::ConstraintViolation => "SQLITE_CONSTRAINT",
+        ErrorCode::TypeMismatch => "SQLITE_MISMATCH",
+        ErrorCode::ApiMisuse => "SQLITE_MISUSE",
+        ErrorCode::NoLargeFileSupport => "SQLITE_NOLFS",
+        ErrorCode::AuthorizationForStatementDenied => "SQLITE_AUTH",
+        ErrorCode::ParameterOutOfRange => "SQLITE_RANGE",
+        ErrorCode::NotADatabase => "SQLITE_NOTADB",
+        ErrorCode::Unknown | _ => "SQLITE_ERROR",
+    }
 }
 
 /// What SQLite says, without the statement that rusqlite adds to it.
@@ -167,4 +224,61 @@ fn is_of_another_type(error: &rusqlite::Error) -> bool {
             | rusqlite::Error::IntegralValueOutOfRange(..)
             | rusqlite::Error::Utf8Error(..)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::{Connection, OpenFlags};
+
+    use super::*;
+
+    #[test]
+    fn what_sqlite_refuses_has_its_name_and_nothing_of_its_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("usage.sqlite");
+        let holds_it = Connection::open(&path).unwrap();
+        holds_it
+            .execute_batch(
+                "CREATE TABLE notes (note TEXT UNIQUE); INSERT INTO notes VALUES ('whisper'); BEGIN IMMEDIATE",
+            )
+            .unwrap();
+        let other = directory.path().join("other.sqlite");
+        std::fs::write(&other, "whisper ".repeat(1000)).unwrap();
+        let says_so = "CREATE TABLE notes (note TEXT UNIQUE); INSERT INTO notes VALUES ('whisper');
+            CREATE TRIGGER refuse BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT, 'whisper'); END;";
+        for (expected, place, prepared, refused) in [
+            ("SQLITE_BUSY", &path, "PRAGMA busy_timeout = 0", "DELETE FROM notes"),
+            ("SQLITE_NOTADB", &other, "", "DELETE FROM notes"),
+            (
+                "SQLITE_FULL",
+                &directory.path().join("full.sqlite"),
+                "CREATE TABLE notes (note TEXT); PRAGMA max_page_count = 2",
+                "INSERT INTO notes VALUES (zeroblob(100000))",
+            ),
+            (
+                "SQLITE_READONLY",
+                &directory.path().join("closed.sqlite"),
+                "CREATE TABLE notes (note TEXT); PRAGMA query_only = 1",
+                "INSERT INTO notes VALUES ('whisper')",
+            ),
+            (
+                "SQLITE_CONSTRAINT",
+                &directory.path().join("told.sqlite"),
+                says_so,
+                "DELETE FROM notes",
+            ),
+        ] {
+            let store = Connection::open(place).unwrap();
+            store.execute_batch(prepared).unwrap();
+            let error = StoreError::writing("writeNotes", place, store.execute_batch(refused).unwrap_err());
+            let told = (error.operation(), error.reason(), error.sqlite_code());
+            assert_eq!(told, ("writeNotes", StoreErrorReason::StorageFailure, Some(expected)));
+        }
+        let missing = directory.path().join("missing.sqlite");
+        let unopened = Connection::open_with_flags(&missing, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_err();
+        let unopened = StoreError::writing("writeNotes", &missing, unopened);
+        assert_eq!(unopened.sqlite_code(), Some("SQLITE_CANTOPEN"));
+        let stated = StoreFailure::stated(StoreErrorReason::StorageFailure, "whisper");
+        assert_eq!(StoreError::writing("writeNotes", &path, stated).sqlite_code(), None);
+    }
 }

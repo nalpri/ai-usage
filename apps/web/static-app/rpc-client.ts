@@ -1,4 +1,6 @@
-import { labelOverrides } from '@ai-usage/api-client/campaign';
+import { labelOverrides, setLabelOverride } from '@ai-usage/api-client/campaign';
+import { cancel, jobs, recordAcceptance, saveSettings, settings, simulate } from '@ai-usage/api-client/delegation';
+import { save } from '@ai-usage/api-client/projectGroup';
 import { announcements, history } from '@ai-usage/api-client/quota';
 import {
   activityRange,
@@ -8,19 +10,39 @@ import {
   revisionBootstrap,
   revisionManifest,
 } from '@ai-usage/api-client/report';
-import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
+import { reportPerfEnabled } from '@ai-usage/api-client/runtime';
+import type { SettingsPart } from '@ai-usage/api-client/schemas';
+import { campaignChildren, lookup, neighbors, page, detail as sessionDetail, vcs } from '@ai-usage/api-client/session';
+import {
+  createTargetDirectory,
+  knownProjectPaths,
+  managedMarkdown,
+  observations,
+  previewReconcileAll,
+  projectInventories,
+  projectMarkdown,
+  reconcileAll,
+  reconcileOne,
+  refreshSnapshot,
+  saveConfig,
+  saveManagedMarkdown,
+  snapshot,
+  toggleProjection,
+} from '@ai-usage/api-client/skills';
 import { fleet, setMachineLabel } from '@ai-usage/api-client/sync';
-import { detail, list } from '@ai-usage/api-client/workThreads';
+import { attention } from '@ai-usage/api-client/work';
+import { list as attempts, release, start, stop } from '@ai-usage/api-client/workAttempts';
+import { context, qualify } from '@ai-usage/api-client/workRouting';
+import { command, detail, list } from '@ai-usage/api-client/workThreads';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-range';
-import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { SessionOrigin } from '@ai-usage/report-core/session-query';
 import type { WebContractClient } from '@ai-usage/web-contract';
-import { PublicErrorData } from '@ai-usage/web-contract/errors';
 import { rpcErrorFamilies } from '@ai-usage/web-contract/rpc-error-families';
+import type { JsonWireValue } from '@ai-usage/web-contract/schema-conventions';
+import type { WorkAttemptGuaranteeWire } from '@ai-usage/web-contract/work-attempts';
 import { type ClientLink, createORPCClient, type InferClientContext, ORPCError } from '@orpc/client';
 import { createORPCSvelteQueryUtils } from '@orpc/svelte-query';
-import { isSuccess } from 'effect/Result';
 
 /**
  * The interface of `src/lib/rpc/client.ts` over the API of the Rust server. The static build puts this module in the
@@ -46,45 +68,113 @@ interface CallOptions {
 
 /**
  * The API names the origins of a Session. The contract writes any text there, and refuses what is none of them. A member
- * that is undefined is not in the JSON of a question, so it is one that is not there.
+ * that is undefined is not in the JSON of a question, so it is one that is not there. A moment is a text. An object whose
+ * members may be any JSON is a part of the settings: the API tells it as deep as they go, and the server takes any.
  */
-type Asked<Value> = {
-  readonly [Key in keyof Value]: Key extends 'origin'
-    ? readonly SessionOrigin[]
-    : Asked<Exclude<Value[Key], undefined>>;
-};
+type Asked<Value> = Value extends CanonicalInstant
+  ? string
+  : [string, JsonWireValue] extends [keyof Value, Value[keyof Value]]
+    ? SettingsPart
+    : {
+        readonly [Key in keyof Value]: Key extends 'origin'
+          ? readonly SessionOrigin[]
+          : Asked<Exclude<Value[Key], undefined>>;
+      };
 
+type OfCodex = Extract<WorkAttemptGuaranteeWire, { readonly kind: unknown }>;
+type OfClaude = Exclude<WorkAttemptGuaranteeWire, OfCodex>;
 /**
- * The API bounds a version to the one there is, gives a cell of the activity (day, hour, Sessions) as a list of three
- * numbers, and writes a moment in one form. A type tells none of it, so they are a number, a list of numbers and a text
- * here. The client checks them.
+ * What a review was started with. The API has one shape for both clients, where what only one of them has may be missing.
+ * The server gives those of one client together.
  */
-type Told<Value> = Value extends ReportActivityCell
-  ? readonly number[]
-  : Value extends CanonicalInstant
-    ? string
-    : { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
+type GuaranteeOfEither = Partial<Omit<OfClaude, keyof OfCodex> & Omit<OfCodex, keyof OfClaude>> &
+  Pick<WorkAttemptGuaranteeWire, keyof WorkAttemptGuaranteeWire>;
 
-/** Each procedure of the contract that is there takes the same input and gives the same answer. */
+type Version<Value> = Value extends number ? number : Value;
+/**
+ * The API bounds the number of a version to the one there is, gives a cell of the activity (day, hour, Sessions) as a
+ * list of three numbers, and writes a moment in one form. A type tells none of it, so they are a number, a list of
+ * numbers and a text here. The client checks them. What may be any JSON holds nothing of that, and has no end. The
+ * version of a program is a text.
+ */
+type Told<Value> = JsonWireValue extends Value
+  ? Value
+  : Value extends ReportActivityCell
+    ? readonly number[]
+    : Value extends CanonicalInstant
+      ? string
+      : Value extends WorkAttemptGuaranteeWire
+        ? Told<GuaranteeOfEither>
+        : {
+            readonly [Key in keyof Value]: Key extends 'schemaVersion' | 'version'
+              ? Version<Value[Key]>
+              : Told<Value[Key]>;
+          };
+
+/** Each procedure of the contract is there, takes the same input and gives the same answer. */
 type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]) => Promise<infer Answer>
   ? (input: Asked<Input>, options: CallOptions) => Promise<Called<Told<Answer>>>
-  : { readonly [Name in keyof Procedure]?: Served<Procedure[Name]> };
+  : { readonly [Name in keyof Procedure]: Served<Procedure[Name]> };
 
-/** The operations of the server, at the place each has in the contract. An operation is moved by adding its line. */
+/**
+ * What came of a save has the reason why nothing was saved, or both other members. Nothing tags the two, so the API can
+ * only describe them as one object, and the generated client takes one that has some of each.
+ */
+const saveSkill = async (...asked: Parameters<typeof saveManagedMarkdown>) => {
+  const called = await saveManagedMarkdown(...asked);
+  if (!called.ok) {
+    return called;
+  }
+  const { document, reason, snapshot: saved } = called.value;
+  if (reason !== undefined && document === undefined && saved === undefined) {
+    return { ok: true, value: { reason } } as const;
+  }
+  if (reason === undefined && document !== undefined && saved !== undefined) {
+    return { ok: true, value: { document, snapshot: saved } } as const;
+  }
+  const error = { code: 'IncompatibleAnswer', data: null, message: 'The server does not say whether it saved.' };
+  return { error, ok: false, status: 200 } as const;
+};
+
+/** The operations of the server, at the place each has in the contract. */
 const served = {
-  campaign: { labelOverrides },
+  campaign: { labelOverrides, setLabelOverride },
+  delegation: { cancel, jobs, recordAcceptance, saveSettings, settings, simulate },
+  projectGroup: { save },
   quota: { announcements, history },
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
-  session: { campaignChildren, lookup, neighbors, page },
+  runtime: { reportPerfEnabled },
+  session: { campaignChildren, detail: sessionDetail, lookup, neighbors, page, vcs },
+  skills: {
+    createTargetDirectory,
+    knownProjectPaths,
+    managedMarkdown,
+    observations,
+    previewReconcileAll,
+    projectInventories,
+    projectMarkdown,
+    reconcileAll,
+    reconcileOne,
+    refreshSnapshot,
+    saveConfig,
+    saveManagedMarkdown: saveSkill,
+    snapshot,
+    toggleProjection,
+  },
   sync: { fleet, setMachineLabel },
-  workThreads: { detail, list },
+  work: { attention },
+  workAttempts: { list: attempts, release, start, stop },
+  workRouting: { context, qualify },
+  workThreads: { command, detail, list },
 } satisfies Served<WebContractClient>;
 
-const decodePublicErrorData = decodeOwned(PublicErrorData);
-
-/** An error that this procedure declares. Pages show its words, and tell any other as a failure of the server. */
+/**
+ * An error that this procedure declares. Pages show its words, and tell any other as a failure of the server. The client of
+ * the API has checked what comes with the words, which is more for some than a reason. A server that could not run the
+ * operation says so without any.
+ */
 const isDeclared = (path: readonly string[], { code, data }: Omit<Failure, 'message'>): boolean =>
-  (rpcErrorFamilies[path.join('/')] ?? []).includes(code) && isSuccess(decodePublicErrorData(data));
+  (rpcErrorFamilies[path.join('/')] ?? []).includes(code) && data !== null;
 
 /** The pages know a server that cannot be reached by the words of a browser, as with the current client. */
 export class UnreachableServerError extends TypeError {
@@ -125,7 +215,7 @@ const rejectionOf = (path: readonly string[], failure: Failure, status: number |
 type Operation = (input: unknown, options: CallOptions) => Promise<Called<unknown>>;
 
 /** Two levels, as the contract has: the keys come from the calls of the application, never from an address. */
-const operationAt = (path: readonly string[]): Operation | undefined => {
+const operationAt = (path: readonly string[]): Operation => {
   let found: unknown = served;
   for (const name of path) {
     found =
@@ -133,8 +223,11 @@ const operationAt = (path: readonly string[]): Operation | undefined => {
         ? Object.entries(found).find(([key]) => key === name)?.[1]
         : undefined;
   }
+  if (typeof found !== 'function') {
+    throw new TypeError(`The contract has no operation ${path.join('.')}.`);
+  }
   // `served` holds nothing but operations, each checked there against its procedure.
-  return typeof found === 'function' ? (found as Operation) : undefined;
+  return found as Operation;
 };
 
 /** The signals that end a call of this operation, as `report/activityRange`. */
@@ -147,15 +240,6 @@ const linkOf = (
   call: async (path, input, { signal }) => {
     signal?.throwIfAborted();
     const operation = operationAt(path);
-    if (operation === undefined) {
-      const missing = { code: 'Unavailable', data: { reason: 'operation-not-served' } };
-      throw new ORPCError(missing.code, {
-        data: missing.data,
-        defined: isDeclared(path, missing),
-        message: `This server does not answer ${path.join('.')} yet.`,
-        status: 501,
-      });
-    }
     const limits = limitsOf(path.join('/'));
     const ends = [...(signal === undefined ? [] : [signal]), ...limits];
     const answer = operation(input, {

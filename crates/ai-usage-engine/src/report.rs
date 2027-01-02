@@ -125,6 +125,11 @@ pub(crate) fn cleanup_failed(cleanup: Cleanup) {
     line(format_args!("usage-engine cleanupFailure={cleanup}"));
 }
 
+/// `why` is made of closed words.
+pub(crate) fn store_failed(failed: &str, why: &str) {
+    line(format_args!("usage-engine store={failed} {why}"));
+}
+
 /// The stream of events is broken: what the engine had to say is no document of the protocol.
 pub(crate) fn events_failed() {
     line("usage-engine controlFailure=event-stream");
@@ -149,10 +154,9 @@ pub(crate) fn publication_panicked() {
     line("usage-engine publicationFailure=panicked");
 }
 
-/// The command belongs to a part that this engine does not have yet, or a defect of this engine ended it. `reason` is a
-/// closed word. Why any other one failed is in its event.
-pub(crate) fn command_failed(command: CommandName, reason: &str) {
-    line(format_args!("usage-engine commandFailure={command} reason={reason}"));
+/// A defect of this engine ended a command. Why any other one failed is in its event.
+pub(crate) fn command_panicked(command: CommandName) {
+    line(format_args!("usage-engine commandFailure={command} reason=panicked"));
 }
 
 #[cfg(test)]

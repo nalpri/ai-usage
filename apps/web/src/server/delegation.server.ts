@@ -63,10 +63,10 @@ import {
   parseDelegationSettingsView,
 } from '@ai-usage/web-contract/delegation';
 import { Effect } from 'effect';
+import type * as E2EFixture from '../../e2e/fixtures/delegation-e2e-fixture.server';
 import type { RuntimeMode } from '../lib/foundation/runtime-mode';
 import type { DelegationFailure, DelegationOutcome } from '../lib/server/rpc/delegation';
 import { delegationOk } from '../lib/server/rpc/delegation';
-import type * as E2EFixture from './delegation-e2e-fixture.server';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
 import {
   createResolveSessionRows,
@@ -864,7 +864,7 @@ const delegationPortsFor = async (options: CommandOptions): Promise<DelegationSe
     return demoPorts;
   }
   if (mode === 'e2e') {
-    return e2ePorts(await import('./delegation-e2e-fixture.server'));
+    return e2ePorts(await import('../../e2e/fixtures/delegation-e2e-fixture.server'));
   }
   return livePorts;
 };

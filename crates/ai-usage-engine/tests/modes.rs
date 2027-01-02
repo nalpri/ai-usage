@@ -4,7 +4,6 @@
 mod support;
 
 use std::io::Write as _;
-use std::os::unix::process::CommandExt as _;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -12,7 +11,7 @@ use ai_usage_control::status::Readiness;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
-use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
+use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
 
@@ -127,7 +126,7 @@ async fn a_report_has_the_histories_that_are_there() {
 
 #[tokio::test]
 async fn one_command_that_is_interrupted_says_so_with_its_code() {
-    for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130)] {
+    for (signal, code) in [(Signal::HUP, 129), (Signal::TERM, 143), (Signal::INT, 130)] {
         let machine = Machine::new(WAITING);
         let command = run_codex();
         let engine = machine.start(&["once", &command]);
@@ -139,26 +138,34 @@ async fn one_command_that_is_interrupted_says_so_with_its_code() {
     }
 }
 
-/// What the command changed is there already, so what follows from it is done before the engine ends.
+/// What the command changed is there already, so what follows from it is done before the engine ends. That is so too when
+/// the terminal is closed, of which the host and the shell tell, and whoever started the engine wants it to end as well.
 #[tokio::test]
 async fn one_command_that_has_changed_something_is_interrupted_after_its_source() {
-    let waits = "arrive; while [ ! -e \"$HOME/go\" ]; do sleep 0.01; done";
-    let machine = Machine::new(&format!("{waits}\n{}", answering()));
-    let policy = |enabled| {
-        let command = "set-source-enabled";
-        request(&json!({ "command": command, "enabled": enabled, "sourceId": "codex.usage-limits" }))
-    };
-    assert_eq!(machine.run(&["once", &policy(false)]).await.status.code(), Some(0));
-    let engine = machine.start(&["once", &policy(true)]);
-    machine.has("home/arrived").await;
-    engine.signal(Signal::TERM);
-    // An engine that stopped its source at once would end it meanwhile.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    std::fs::write(machine.path("home/go"), "").unwrap();
-    assert_eq!(engine.ended().await, (Some(143), String::new()));
-    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
-    let count = "SELECT count(*) FROM provider_quota_latest_heads";
-    assert_eq!(store.query_row(count, (), |row| row.get::<_, u64>(0)).unwrap(), 1);
+    for (signals, code) in [
+        (&[Signal::TERM, Signal::HUP][..], 143),
+        (&[Signal::HUP, Signal::HUP, Signal::TERM], 129),
+    ] {
+        let waits = "arrive; until [ -e \"$HOME/go\" ]; do [ -d \"$HOME\" ] || exit 9; sleep 0.01; done";
+        let machine = Machine::new(&format!("{waits}\n{}", answering()));
+        let policy = |enabled| {
+            let command = "set-source-enabled";
+            request(&json!({ "command": command, "enabled": enabled, "sourceId": "codex.usage-limits" }))
+        };
+        assert_eq!(machine.run(&["once", &policy(false)]).await.status.code(), Some(0));
+        let engine = machine.start(&["once", &policy(true)]);
+        machine.has("home/arrived").await;
+        for signal in signals {
+            engine.signal(*signal);
+            // An engine that stopped its source at once would end it meanwhile.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        std::fs::write(machine.path("home/go"), "").unwrap();
+        assert_eq!(engine.ended().await, (Some(code), String::new()));
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let count = "SELECT count(*) FROM provider_quota_latest_heads";
+        assert_eq!(store.query_row(count, (), |row| row.get::<_, u64>(0)).unwrap(), 1);
+    }
 }
 
 #[tokio::test]
@@ -169,7 +176,12 @@ async fn an_outcome_that_nobody_reads_keeps_neither_the_store_nor_the_signals() 
     let engine = machine.start_with(&["once", &command], output.try_clone().unwrap());
     // Fills the pipe, then waits like the engine until the end of the test.
     let filling = std::thread::spawn(move || while output.write_all(&[b' '; 4096]).is_ok() {});
-    machine.has("home/processes").await;
+    // The file is there a moment before its first line.
+    let deadline = Instant::now() + LONGEST;
+    while machine.noted("processes").is_empty() {
+        assert!(Instant::now() < deadline, "no client was started");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     machine.has_no_client_left().await;
     let deadline = Instant::now() + LONGEST;
     while machine.stored() != ["usage.sqlite"] {
@@ -194,30 +206,45 @@ async fn an_outcome_that_nobody_reads_keeps_neither_the_store_nor_the_signals() 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn one_command_ends_with_the_program_that_asked_for_it() {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::process::{Pid, PidfdFlags, kill_process, pidfd_open, pidfd_send_signal};
+
     // In a terminal, Ctrl-C reaches both. The end of the parent is then no second signal.
     for (signal, reaches_both) in [(Signal::KILL, false), (Signal::INT, true), (Signal::TERM, true)] {
         let machine = Machine::new(WAITING);
         let mut parent = machine.program("/bin/sh");
-        parent.args(["-c", "\"$0\" once \"$1\" & echo $! >home/engine; wait"]);
+        parent.args(["-c", "\"$0\" once \"$1\" >home/said & echo $! >home/engine; wait"]);
         parent.args([env!("CARGO_BIN_EXE_ai-usage-engine"), &run_codex()]);
-        let mut parent = parent.process_group(0).stderr(Stdio::null()).spawn().unwrap();
+        let mut parent = parent.stderr(Stdio::null()).spawn().unwrap();
         machine.has("home/arrived").await;
         let engine = machine.noted("engine").pop().unwrap();
+        let program = format!("/proc/{engine}/exe");
         let engine = Pid::from_raw(engine.parse().unwrap()).unwrap();
-        assert!(test_kill_process(engine).is_ok());
+        // A number can be given to another program, and this is the engine whatever becomes of its number.
+        let exactly = pidfd_open(engine, PidfdFlags::empty()).unwrap();
+        assert_eq!(
+            std::fs::read_link(program).unwrap(),
+            std::fs::canonicalize(env!("CARGO_BIN_EXE_ai-usage-engine")).unwrap()
+        );
         let parent_id = Pid::from_child(&parent);
         if reaches_both {
-            kill_process_group(parent_id, signal).unwrap();
-        } else {
-            kill_process(parent_id, signal).unwrap();
+            pidfd_send_signal(&exactly, signal).unwrap();
         }
+        kill_process(parent_id, signal).unwrap();
         parent.wait().unwrap();
 
         let deadline = Instant::now() + LONGEST;
-        while test_kill_process(engine).is_ok() {
+        // Whether somebody has asked for its status already or not.
+        while poll(&mut [PollFd::new(&exactly, PollFlags::IN)], Some(&Timespec::default())).unwrap() == 0 {
             assert!(Instant::now() < deadline, "the engine goes on");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        // It did not wait until it gave its client up, and has no outcome to tell.
+        assert_eq!(
+            std::fs::read_to_string(machine.path("home/said")).unwrap(),
+            "",
+            "{signal:?}"
+        );
         machine.has_no_client_left().await;
         // One that was forced to end leaves its lock.
         assert_eq!(machine.stored(), ["usage.sqlite"], "{signal:?}");
@@ -239,6 +266,19 @@ async fn an_engine_goes_on_while_the_program_that_started_it_does() {
 
     let engine = machine.serve().await;
     engine.signal(Signal::USR2);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(machine.status().await.readiness, Readiness::Ready);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
+#[tokio::test]
+async fn an_engine_that_was_told_to_outlive_its_terminal_does() {
+    let machine = Machine::new(&answering());
+    let mut engine = machine.program("/bin/sh");
+    engine.args(["-c", "trap '' HUP; exec \"$0\" serve --port 0"]);
+    engine.arg(env!("CARGO_BIN_EXE_ai-usage-engine")).stdout(Stdio::null());
+    let engine = machine.ready(machine.start_program(engine)).await;
+    engine.signal(Signal::HUP);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(machine.status().await.readiness, Readiness::Ready);
     assert_eq!(engine.stop().await.0, Some(0));

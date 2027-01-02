@@ -53,6 +53,11 @@ describe('emitted Web client module manifest scanner', () => {
     ['resolved $lib server directory', './src/lib/server/report.ts', 'server-only directory'],
     ['Web app server directory', './src/server/skills.ts', 'server-only directory'],
     ['server module suffix', './src/lib/report.server.ts', '.server module'],
+    ['made-up report', './static-app/demo-report-runtime.ts', 'report of the demo'],
+    ['file of the browser tests', './e2e/web-api.ts', 'module of the browser tests'],
+    ['part of a page for the browser tests', './src/lib/a.e2e-fixture.ts', 'module of the browser tests'],
+    ['lone part of the shell for the browser tests', './src/lib/a.browser-fixture.ts', 'module of the browser tests'],
+    ['switch of the browser tests', './static-app/report-failure.ts', 'module of the browser tests'],
   ])('rejects a %s present in a client chunk', (_scenario, moduleId, rule) => {
     const manifest = parseWebClientModuleManifest(manifestText([moduleId]));
 
@@ -70,6 +75,7 @@ describe('emitted Web client module manifest scanner', () => {
         './src/routes/server/+page.svelte',
         './src/lib/rpc/client.ts',
         './src/path.ts',
+        './src/lib/e2e/page.ts',
         workspaceModule('report-core', 'src', 'index.ts'),
         workspaceModule('web-contract', 'src', 'contract.ts'),
         '../../node_modules/@tanstack/svelte-query/dist/index.js',

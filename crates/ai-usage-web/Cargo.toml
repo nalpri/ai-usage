@@ -18,6 +18,7 @@ ai-usage-control = { workspace = true, features = ["tls"] }
 ai-usage-domain.workspace = true
 ai-usage-platform.workspace = true
 ai-usage-reports.workspace = true
+ai-usage-session-detail.workspace = true
 ai-usage-skills.workspace = true
 ai-usage-store.workspace = true
 ai-usage-work.workspace = true
@@ -44,6 +45,7 @@ uuid.workspace = true
 ai-usage-store-writer.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -1,21 +1,36 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type ServerOptions } from 'vite';
+import { shellManagementDestinations } from './src/lib/features/shell/navigation.ts';
 import { staticShellAdapter } from './static-app/shell-adapter.ts';
 import { resolveSvelteKitVersionName } from './sveltekit-output-paths.ts';
 import { webClientModuleManifest } from './vite-client-module-manifest.ts';
+import { modulesForTests, withoutModulesForTests } from './vite-test-modules.ts';
 
 /**
  * The same application as files, for the Rust web server: no server render, and the generated API in the place of the
  * RPC of the TypeScript server. `vite.config.ts` stays the build that is in use. It shares no output with this one.
+ *
+ * `--mode demo` builds the demo, whose report is made up in the browser. It is a build of its own, so that the files of the
+ * application have nothing that makes one up, and no address or setting turns one into the other.
+ *
+ * `--mode e2e` builds the pages that the browser tests open. Their report is made up too, and a test may hold or break
+ * parts of it. The server of `e2e/` answers the rest. No other program takes these pages (`ShellDescription`).
+ *
+ * `bun run dev` serves the same pages from their sources. Their questions go to the web server that it runs beside them, at
+ * the address in `AI_USAGE_DEVELOPMENT_API`.
  */
-const INTERMEDIATE_DIRECTORY = '.svelte-kit/static';
 
-const CURRENT_CLIENT = path.join(import.meta.dirname, 'src/lib/rpc/client.ts');
+const inThisDirectory = (file: string): string => path.join(import.meta.dirname, file);
+/** What another module stands in for. */
+const CLIENT = [inThisDirectory('src/lib/rpc/client.ts'), inThisDirectory('static-app/rpc-client.ts')] as const;
+const REPORT_OF_THE_DEMO = [
+  inThisDirectory('src/lib/features/report/composition/synthetic-report-runtime.ts'),
+  inThisDirectory('static-app/demo-report-runtime.ts'),
+] as const;
 /** Enough to leave every other import alone. What it resolves to decides. */
-const CLIENT_IMPORT = /(?:^|\/)client(?:\.ts)?$/u;
-const STATIC_CLIENT = path.join(import.meta.dirname, 'static-app/rpc-client.ts');
+const REPLACED_IMPORT = /(?:^|\/)(?:client|synthetic-report-runtime)(?:\.ts)?$/u;
 
 /**
  * A page that the browser starts by itself reads the fragment of its address, and one that cannot be decoded stops the
@@ -84,10 +99,10 @@ const OPENING = `<style>
     `;
 
 /** The document of the current application without the nonce, which SvelteKit refuses in a page that it writes once. */
-const documentTemplate = (): string => {
-  const template = path.join(INTERMEDIATE_DIRECTORY, 'app.html');
+const documentTemplate = (directory: string): string => {
+  const template = path.join(directory, 'app.html');
   const current = readFileSync('src/app.html', 'utf8').replaceAll(' nonce="%sveltekit.nonce%"', '');
-  mkdirSync(INTERMEDIATE_DIRECTORY, { recursive: true });
+  mkdirSync(directory, { recursive: true });
   const document = current
     .replace('%sveltekit.head%', `<title>ai-usage</title>\n    ${FRAGMENT_GUARD}%sveltekit.head%`)
     .replace('<div style="display: contents">', `${OPENING}<div style="display: contents">`);
@@ -95,33 +110,60 @@ const documentTemplate = (): string => {
   return template;
 };
 
-const generatedApiClient = (): Plugin => ({
+const replacedModules = (replacements: ReadonlyMap<string, string>): Plugin => ({
   enforce: 'pre',
-  name: 'ai-usage-generated-api-client',
+  name: 'ai-usage-replaced-modules',
   resolveId: {
-    filter: { id: CLIENT_IMPORT },
+    filter: { id: REPLACED_IMPORT },
     async handler(source, importer, options) {
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      return resolved?.id === CURRENT_CLIENT ? STATIC_CLIENT : resolved;
+      return (resolved && replacements.get(resolved.id)) ?? resolved;
     },
   },
 });
 
-export default defineConfig({
-  cacheDir: `${INTERMEDIATE_DIRECTORY}/vite`,
-  plugins: [
-    generatedApiClient(),
-    sveltekit({
-      adapter: staticShellAdapter({ out: '.output-build/static' }),
-      files: {
-        appTemplate: documentTemplate(),
-        // There is no such file: the hooks of the TypeScript server are not part of these pages.
-        hooks: { server: 'static-app/hooks.server' },
-        routes: 'static-app/routes',
-      },
-      outDir: INTERMEDIATE_DIRECTORY,
-      version: { name: resolveSvelteKitVersionName(), pollInterval: 0 },
-    }),
-    webClientModuleManifest({ manifestFile: `${INTERMEDIATE_DIRECTORY}/private/client-modules.json` }),
-  ],
+/**
+ * The server of `bun run dev`. The web server judges the questions of the pages by the host and the origin that the browser
+ * named, so the proxy leaves both as they are. What a build writes meanwhile is no change of a page.
+ */
+export const developmentServer = (target: string | undefined): ServerOptions => {
+  if (target === undefined) {
+    throw new Error('The pages have no web server to ask. Start both with: bun run dev');
+  }
+  return {
+    proxy: { '/api/': { changeOrigin: false, target } },
+    watch: { ignored: ['**/.output-build/**', '**/.svelte-kit/**', '**/dist/**', '**/styled-system/**'] },
+  };
+};
+
+export default defineConfig(({ command, mode }) => {
+  const isDemo = mode === 'demo';
+  const isForTests = mode === 'e2e';
+  const runtimeMode = isDemo || isForTests ? mode : 'live';
+  const isServed = command === 'serve';
+  const buildName = runtimeMode === 'live' ? 'static' : `static-${runtimeMode}`;
+  const name = isServed ? 'static-dev' : buildName;
+  const intermediateDirectory = `.svelte-kit/${name}`;
+  const demo = isDemo ? { managementPaths: shellManagementDestinations.map(({ href }) => href) } : null;
+  return {
+    cacheDir: `${intermediateDirectory}/vite`,
+    define: { 'import.meta.env.RUNTIME_MODE': JSON.stringify(runtimeMode) },
+    plugins: [
+      replacedModules(new Map(runtimeMode === 'live' ? [CLIENT] : [CLIENT, REPORT_OF_THE_DEMO])),
+      sveltekit({
+        adapter: staticShellAdapter({ demo, isForTests, out: `.output-build/${name}` }),
+        files: {
+          appTemplate: documentTemplate(intermediateDirectory),
+          // There is no such file: the hooks of the TypeScript server are not part of these pages.
+          hooks: { server: 'static-app/hooks.server' },
+          routes: 'static-app/routes',
+        },
+        outDir: intermediateDirectory,
+        version: { name: resolveSvelteKitVersionName(), pollInterval: 0 },
+      }),
+      webClientModuleManifest({ manifestFile: `${intermediateDirectory}/private/client-modules.json` }),
+      isForTests ? modulesForTests() : withoutModulesForTests(),
+    ],
+    ...(isServed ? { server: developmentServer(process.env.AI_USAGE_DEVELOPMENT_API) } : {}),
+  };
 });

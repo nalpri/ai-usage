@@ -155,7 +155,7 @@ describe('Web RPC HTTP convergence', () => {
     ]);
 
     expect(knownPaths[0]).toMatchObject({
-      groupId: 'project/opaque',
+      label: 'opaque-project-source',
       path: '/fixture/projects/opaque-project-source',
     });
     expect(inventories[0]).toMatchObject({

@@ -18,7 +18,6 @@
     "browser-script-response-allowance.test.ts",
     "panda.config.ts",
     "server-state-*.test.ts",
-    "production-clock.test.ts",
     "rpc-test-transport.test.ts",
     "sveltekit-*.ts",
     "theme-token-references.test.ts",

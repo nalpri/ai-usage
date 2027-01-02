@@ -40,7 +40,7 @@ async fn give(State(application): State<Application>, request: Request) -> Respo
     if !(is_not_a_form(headers) && trust::is_from_own_page(headers, &application.origin)) {
         return withheld(&Withheld::Origin);
     }
-    if is_url_too_long(&application, request.uri()) {
+    if is_url_too_long(&application.origin, request.uri()) {
         return withheld(&Withheld::Url);
     }
     if !request.body().is_end_stream() {

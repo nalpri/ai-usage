@@ -3,14 +3,27 @@
 use std::collections::HashSet;
 
 use serde::Serialize;
+use serde_json::Value;
 
-use crate::field::{Field, Parsed, read};
+use crate::field::{Field, InvalidField, Parsed, read};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProjectGroup {
     pub id: String,
     pub name: String,
     pub sources: Vec<ProjectSelector>,
+}
+
+/// Which value of a list of groups cannot be used. The list comes from no file, so there is none to repair.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("Invalid project groups at {0}")]
+pub struct InvalidProjectGroups(String);
+
+impl ProjectGroup {
+    /// Reads a list from elsewhere, such as a published report, by the rules of the configuration files.
+    pub fn read_all(groups: &Value) -> Result<Vec<Self>, InvalidProjectGroups> {
+        parse(&Field::new("projectGroups", groups)).map_err(|InvalidField(place)| InvalidProjectGroups(place))
+    }
 }
 
 /// Where Sessions of a group come from. Each member that is there has to match, and at least one is there.
@@ -92,4 +105,39 @@ fn selector(field: &Field<'_>) -> Parsed<ProjectSelector> {
 
 fn non_empty(field: &Field<'_>) -> Parsed<String> {
     field.text_that(|text| !text.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_list_from_elsewhere_has_the_rules_of_a_file() {
+        let group = |id: &str, source: Value| json!({ "id": id, "name": "Beans", "later": 1, "sources": [source] });
+        let at = |path: &str| json!({ "sourcePath": path, "later": 1 });
+        let read = ProjectGroup::read_all(&json!([group("a", at("/a")), group("b", at("/b"))])).unwrap();
+        let expected = ProjectGroup {
+            id: "b".to_owned(),
+            name: "Beans".to_owned(),
+            sources: vec![ProjectSelector {
+                source_path: Some("/b".to_owned()),
+                ..ProjectSelector::default()
+            }],
+        };
+        assert_eq!((read.len(), &read[1]), (2, &expected));
+        for (groups, place) in [
+            (json!({}), "projectGroups"),
+            (
+                json!([group("a", json!({ "later": 1 }))]),
+                "projectGroups[0].sources[0]",
+            ),
+            (json!([group("a", at("/a")), group("a", at("/b"))]), "projectGroups[1]"),
+            (json!([group("a", at("/a")), group("b", at("/a"))]), "projectGroups[1]"),
+        ] {
+            let refused = ProjectGroup::read_all(&groups).unwrap_err();
+            assert_eq!(refused.to_string(), format!("Invalid project groups at {place}"));
+        }
+    }
 }

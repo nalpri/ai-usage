@@ -1,7 +1,7 @@
 //! The one writer of the store, on a thread of its own.
 //!
-//! What is asked of it runs in the order it came in, one piece at a time, and a piece is one transaction at most. The
-//! longest one is the collection of a source, which readers see whole or not at all.
+//! What is asked of it runs in the order it came in, one piece at a time. Most pieces are one transaction, and what has to
+//! be seen whole always is: the longest one is the collection of a source.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +11,8 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use tokio::sync::{mpsc, oneshot};
+
+use crate::report;
 
 /// Who asks waits for the answer, so there are never many.
 const WAITING: usize = 16;
@@ -39,6 +41,35 @@ impl WriteError {
             Self::Closed => "store-closed",
         }
     }
+
+    /// The same with what was asked of the store and what SQLite answered, for a line of the journal.
+    pub(crate) fn told(&self) -> String {
+        match self {
+            Self::Store(error) => told(error),
+            Self::Closed => format!("reason={}", self.reason()),
+        }
+    }
+}
+
+/// In closed words: the error itself can name a path, or hold what is stored.
+fn told(error: &StoreError) -> String {
+    let sqlite = error.sqlite_code().map(|code| format!(" sqlite={code}"));
+    format!(
+        "reason={} operation={}{}",
+        error.reason().as_str(),
+        error.operation(),
+        sqlite.unwrap_or_default()
+    )
+}
+
+/// Says what SQLite refused, and why: that the disk is full, or that somebody else writes. Events and the line of a failed
+/// start have no place for it, and some of those who ask make nothing of a failure.
+fn tell<T>(failed: &str, done: Result<T, StoreError>) -> Result<T, StoreError> {
+    done.inspect_err(|error| {
+        if error.sqlite_code().is_some() {
+            report::store_failed(failed, &told(error));
+        }
+    })
 }
 
 #[derive(Clone)]
@@ -54,7 +85,7 @@ impl Store {
         let place = Arc::from(database.as_path());
         let (requests, received) = mpsc::channel(WAITING);
         let (opened, is_open) = oneshot::channel();
-        let serve = move || match StoreWriter::open(&database, &clock) {
+        let serve = move || match tell("open-failed", StoreWriter::open(&database, &clock)) {
             Ok(writer) => {
                 if opened.send(Ok(())).is_ok() {
                     write_what_is_asked(writer, received);
@@ -95,12 +126,18 @@ impl Store {
         let work: Work = Box::new(move |writer| {
             // Whoever waits for the answer learns that the store is closed.
             if !is_refusing.load(Ordering::Acquire) && !answer.is_closed() {
-                drop(answer.send(work(writer)));
+                drop(answer.send(tell("write-failed", work(writer))));
             }
         });
         let request = Request::Work(work);
         self.requests.send(request).await.map_err(|_| WriteError::Closed)?;
         Ok(answered.await.map_err(|_| WriteError::Closed)??)
+    }
+
+    /// How many requests have not had their turn yet.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.requests.max_capacity() - self.requests.capacity()
     }
 
     /// Ends the thread once it did what was asked before, and leaves the store as one file. One that refuses writes is not
@@ -124,7 +161,7 @@ fn write_what_is_asked(mut writer: StoreWriter, mut requests: mpsc::Receiver<Req
         match request {
             Request::Work(work) => work(&mut writer),
             Request::Close(answer) => {
-                drop(answer.send(writer.quiesce()));
+                drop(answer.send(tell("close-failed", writer.quiesce())));
                 return;
             }
         }

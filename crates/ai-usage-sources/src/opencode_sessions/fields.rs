@@ -4,12 +4,12 @@
 use std::borrow::Cow;
 
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::{is_longer, trimmed};
 use ai_usage_domain::usage_row::MAX_EXACT_INTEGER;
 use jiff::tz::TimeZone;
 use rusqlite::types::ValueRef;
 
+use crate::dates::date_ms;
 use crate::foreign_database::text;
 
 /// The longest name of a provider or of a model.
@@ -71,7 +71,7 @@ pub(super) fn instant(value: ValueRef<'_>, zone: &TimeZone) -> Option<Instant> {
             reason = "past the range of an integer, it is past the one of dates too"
         )]
         ValueRef::Real(ms) => ms.is_finite().then(|| Instant::from_ms(ms as i64)).flatten(),
-        ValueRef::Text(_) => Instant::from_ms(instant_ms_in(&text(value)?, zone)?),
+        ValueRef::Text(_) => Instant::from_ms(date_ms(&text(value)?, zone)?),
         ValueRef::Null | ValueRef::Blob(_) => None,
     }
 }
@@ -134,11 +134,12 @@ mod tests {
         assert_eq!(at(ValueRef::Real(-5.9)), Some(-5));
         assert_eq!(at(ValueRef::Text(b"1970-01-01T00:00:01Z")), Some(1000));
         assert_eq!(at(ValueRef::Text(b"1970-01-01T09:00:00")), Some(0));
+        assert_eq!(at(ValueRef::Text(b"1/1/1970 9:00")), Some(0));
         for value in [
             ValueRef::Integer(8_640_000_000_000_001),
             ValueRef::Real(8.7e15),
             ValueRef::Real(f64::NAN),
-            ValueRef::Text(b"5"),
+            ValueRef::Text(b"x"),
             ValueRef::Null,
         ] {
             assert_eq!(at(value), None, "{value:?}");

@@ -141,6 +141,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::private_store::watched::synced_by;
 
     fn refusal() -> LeaseError {
         LeaseError::refused("refused")
@@ -185,6 +186,59 @@ mod tests {
             ));
             assert!(fs::symlink_metadata(&store).is_ok());
         }
+    }
+
+    #[test]
+    fn a_start_syncs_the_parent_of_each_directory_it_created_and_no_other() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let database = root.join("one/two/usage-store.sqlite");
+        let (prepared, synced) = synced_by(|_| false, || prepare_target(&database));
+        prepared.unwrap();
+        assert_eq!(synced, [root.join("one"), root]);
+
+        let (prepared, synced) = synced_by(|_| false, || prepare_target(&database));
+        prepared.unwrap();
+        assert_eq!(synced, Vec::<PathBuf>::new());
+    }
+
+    /// A start that went on without it could lose the store. The next one owes the same syncs, so nothing may be left
+    /// that it would take for a directory of before.
+    #[test]
+    fn a_start_whose_sync_fails_is_refused_and_the_next_one_begins_anew() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let database = root.join("one/two/usage-store.sqlite");
+        let all = [root.join("one"), root.clone()];
+        for failing in all.clone() {
+            let (prepared, _) = synced_by(move |path| path == failing, || prepare_target(&database));
+            let refused = prepared.err().unwrap();
+            let store = root.join("one/two");
+            let message = format!(
+                "Usage engine store directory could not be synced to disk: {}: ",
+                store.display()
+            );
+            assert!(refused.to_string().starts_with(&message), "{refused}");
+            assert!(!matches!(refused, LeaseError::NotUndone { .. }), "{refused:?}");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        }
+        let (prepared, synced) = synced_by(|_| false, || prepare_target(&database));
+        prepared.unwrap();
+        assert_eq!(synced, all);
+    }
+
+    #[test]
+    fn a_start_whose_sync_fails_tells_what_it_could_not_remove() {
+        let directory = TempDir::new().unwrap();
+        let store = directory.path().canonicalize().unwrap().join("one/two");
+        let beside = store.join("of-another-start");
+        let fails = move |_: &Path| {
+            fs::write(&beside, "").unwrap();
+            true
+        };
+        let (prepared, _) = synced_by(fails, || prepare_target(&store.join("usage-store.sqlite")));
+        assert!(matches!(prepared.err(), Some(LeaseError::NotUndone { .. })));
+        assert!(store.join("of-another-start").exists());
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub(super) struct Launches {
     beside: Vec<usize>,
     pub(super) codex_threads: Vec<String>,
     /// There were more of them.
-    pub(super) are_codex_threads_cut: bool,
+    pub(super) omitted_threads: usize,
     /// Another Session may have been started.
     pub(super) is_incomplete: bool,
     /// The calls that have no id, so nothing can say what became of them.
@@ -50,16 +50,42 @@ struct Started {
     child: Option<usize>,
 }
 
-impl Launches {
+/// The same calls and answers feed the collector and the on-demand interactions.
+pub(super) struct LaunchRecords<'a> {
+    pub(super) calls: Vec<Called<'a>>,
+    pub(super) results: Results,
+    pub(super) sidecars: &'a Sidecars,
+    calls_without_id: u64,
+}
+
+impl<'a> LaunchRecords<'a> {
     /// The events are in the order of their dates.
-    pub(super) fn of(events: &[Event], sidecars: &Sidecars, names: &Names, order: &TextOrder) -> Self {
+    pub(super) fn of(events: &'a [Event], sidecars: &'a Sidecars, names: &Names) -> Self {
         let (calls, calls_without_id) = calls(events);
         let results = Results::of(events, &calls, names);
-        let (codex_threads, are_codex_threads_cut) = distinct_threads(results.codex_threads, order);
+        Self {
+            calls,
+            results,
+            sidecars,
+            calls_without_id,
+        }
+    }
+}
+
+impl Launches {
+    pub(super) fn of(records: LaunchRecords<'_>, names: &Names, order: &TextOrder) -> Self {
+        let LaunchRecords {
+            calls,
+            results,
+            sidecars,
+            calls_without_id,
+        } = records;
+        let (codex_threads, omitted_threads) = distinct_threads(results.codex_threads, order);
+        let are_codex_threads_cut = omitted_threads > 0;
         let mut children = Children::default();
         let mut launches = Vec::new();
         let mut omitted_calls = 0;
-        for Called { at, id, call } in &calls {
+        for Called { at, id, call, .. } in &calls {
             let (child, kind) = match call {
                 Call::Command(_) => continue,
                 Call::Workflow => {
@@ -110,7 +136,7 @@ impl Launches {
             found: children.found,
             spawned,
             codex_threads,
-            are_codex_threads_cut,
+            omitted_threads,
             is_incomplete,
             calls_without_id,
             calls: launches,
@@ -153,10 +179,12 @@ impl Launches {
     }
 }
 
-struct Called<'a> {
+pub(super) struct Called<'a> {
+    pub(super) event: &'a Event,
+    pub(super) launch: &'a LaunchCall,
     at: Instant,
-    id: Name,
-    call: &'a Call,
+    pub(super) id: Name,
+    pub(super) call: &'a Call,
 }
 
 /// Each call once, though it may be in several records of an answer, and the number of launches that have no id.
@@ -168,9 +196,11 @@ fn calls(events: &[Event]) -> (Vec<Called<'_>>, u64) {
         let Content::Answer { launches, .. } = &event.content else {
             continue;
         };
-        for LaunchCall { id, kind } in launches {
+        for launch @ LaunchCall { id, kind, .. } in launches {
             match id {
                 Some(id) if seen.insert(*id) => calls.push(Called {
+                    event,
+                    launch,
                     at: event.at,
                     id: *id,
                     call: kind,
@@ -185,9 +215,9 @@ fn calls(events: &[Event]) -> (Vec<Called<'_>>, u64) {
 
 /// What the results of the calls say.
 #[derive(Default)]
-struct Results {
-    agents: HashMap<Name, Name>,
-    workflow_runs: HashMap<Name, Name>,
+pub(super) struct Results {
+    pub(super) agents: HashMap<Name, Name>,
+    pub(super) workflow_runs: HashMap<Name, Name>,
     /// With the time at which each is known to have run.
     codex_threads: Vec<(Instant, String)>,
 }
@@ -207,7 +237,7 @@ impl Results {
     fn of(events: &[Event], calls: &[Called<'_>], names: &Names) -> Self {
         let mut starting = HashMap::new();
         let mut resuming = HashMap::new();
-        for Called { at, id, call } in calls {
+        for Called { at, id, call, .. } in calls {
             let Call::Command(Some(command)) = call else {
                 continue;
             };
@@ -268,13 +298,13 @@ impl Resuming<'_> {
     }
 }
 
-/// The first ones, each once, and whether there are more.
-fn distinct_threads(mut threads: Vec<(Instant, String)>, order: &TextOrder) -> (Vec<String>, bool) {
+/// The first ones, each once, and the number omitted.
+fn distinct_threads(mut threads: Vec<(Instant, String)>, order: &TextOrder) -> (Vec<String>, usize) {
     threads.sort_by(|(left, _), (right, _)| order.compare(&left.to_string(), &right.to_string()));
     let mut threads = distinct(threads.into_iter().map(|(_, id)| id));
-    let is_cut = threads.len() > MAX_CODEX_THREADS;
+    let omitted = threads.len().saturating_sub(MAX_CODEX_THREADS);
     threads.truncate(MAX_CODEX_THREADS);
-    (threads, is_cut)
+    (threads, omitted)
 }
 
 fn distinct<T: Clone + Eq + Hash>(items: impl IntoIterator<Item = T>) -> Vec<T> {
@@ -328,7 +358,7 @@ impl Children {
         let mut agents = sidecars.of_workflow(run).peekable();
         self.has_lost_results |= agents.peek().is_none();
         for agent in agents {
-            self.add(agent);
+            self.add(&agent.agent);
         }
     }
 }

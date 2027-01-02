@@ -16,6 +16,17 @@ bun run demo
 
 This isolated runtime binds only to `127.0.0.1`, uses a temporary home, and disables local reads, mutations, source events, and live collector construction. It is intended for development, reproduction, and browser tests.
 
+A [Rust candidate](#rust-candidate) has the same demo, with pages of its own that
+make up the report in the browser. Its tasks are in the memory of its Web server and
+end with it. That server binds only to `127.0.0.1` and
+opens no store, history, engine or configuration, whatever `HOME` and the
+`AI_USAGE_*` paths name, and keeps no event log. It listens on port 4176, as
+`bun run demo` does, unless `PORT` is set:
+
+```sh
+VITE_AI_USAGE_DEMO=1 /absolute/directory/bin/ai-usage-web
+```
+
 ## Run against this machine's data
 
 Run the report app in development:
@@ -85,7 +96,7 @@ Operator settings:
 
 | Name | What it changes | Default |
 |---|---|---|
-| `PORT` | Port of the web listener, always bound to `127.0.0.1` | `3000` (`5173` for `bun run dev`) |
+| `PORT` | Port of the web listener, always bound to `127.0.0.1` | `3000` (`5173` for `bun run dev`, `4176` for a demo of a Rust candidate) |
 | `AI_USAGE_HOME` | Home directory whose harness histories are read and under which the store and engine state live | `HOME` |
 | `AI_USAGE_DATABASE_PATH` | The usage store file | `.config/ai-usage/usage-store.sqlite` under the usage home |
 | `AI_USAGE_ENGINE_STATE_DIR` | Engine state directory: rendezvous file, upload inbox and the working directory of the quota helpers | `.config/ai-usage/engine` under the usage home |
@@ -105,7 +116,7 @@ Set by tooling; do not set by hand:
 | `AI_USAGE_DELEGATION_DEPTH` | The engine, on every delegated or review worker; a process that has it never delegates |
 | `AI_USAGE_SVELTEKIT_PHASE` | The web scripts (`dev`, `build`, `check`), to keep each phase's generated output apart |
 | `AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES` | The dev Playwright configs; honoured only in E2E mode, and `bun run start` pins it to `0` |
-| `VITE_AI_USAGE_DEMO`, `VITE_AI_USAGE_E2E` | The demo launcher and the dev Playwright configs select the synthetic modes; `bun run start` pins both to `0` |
+| `VITE_AI_USAGE_DEMO`, `VITE_AI_USAGE_E2E` | The demo launcher and the dev Playwright configs select the synthetic modes; `bun run start` pins both to `0`. Only the [demo of a Rust candidate](#run-against-synthetic-data) is started with the first by hand |
 | `AI_USAGE_WEB_ADAPTER_*` | Owned by `apps/web/start.mjs`; inherited values are deleted |
 | `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
 | `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
@@ -277,6 +288,25 @@ bun crates/ai-usage-store-writer/tests/typescript/pull-request-tasks.js golden
 cargo test --package ai-usage-store-writer --test pull_request_tasks -- --include-ignored
 ```
 
+And after a change to `jira-issue-source.ts` or `jira-sync.ts` of `usage-engine-runtime`, or to `work-fact-store.ts`,
+`work-thread-waits.ts` or `work-thread-jira-intake.ts`, which say which tickets a run looks at, what is left for the next
+one, and which tasks go on. The cases are what the TypeScript source does, and both the store and the source of the Rust
+engine are held against them:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/jira-issues.js golden
+cargo test --package ai-usage-store-writer --test jira_issues -- --include-ignored
+cargo test --package ai-usage-engine --bin ai-usage-engine jira_issues -- --include-ignored
+```
+
+After a change to review attempts, reservations, delegation jobs or their tallies, refresh the fixed trace and
+run the seeded comparison and the cross-process race with Bun. Set `SEED` to replay a particular run.
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/reviews.js golden
+cargo test --package ai-usage-store-writer --test reviews -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
@@ -342,8 +372,9 @@ bun crates/ai-usage-sources/tests/golden/make-codex-limits.js
 cargo test -p ai-usage-sources --test codex_limits -- --include-ignored
 ```
 
-`opencode_sessions` does the same for homes with databases of OpenCode. A home of your own belongs in
-`opencode-fixed-homes.js`, and the engine keeps what it read of a database with its price here too:
+`opencode_sessions` does the same for homes with databases of OpenCode, and for the Skills that were used in them. A home
+of your own belongs in `opencode-fixed-homes.js`. The engine keeps what it read of a database with its price here too, so
+a change of what is read needs another `CACHE_VERSION` in `opencode_sessions.rs`:
 
 ```sh
 bun crates/ai-usage-sources/tests/golden/make-opencode-homes.js
@@ -370,6 +401,26 @@ cargo test -p ai-usage-sources --test claude_sessions -- --include-ignored
 The engine keeps what it read of each transcript, with its price. After a change of what is read, or of the prices in
 `ai-usage-domain`, raise `CACHE_VERSION` in `claude_sessions.rs`. A test fails until that is done for the prices.
 
+The course of one Session is read from the same homes. `session_analysis` compares it for Claude Code, Codex and
+OpenCode, with `SEED` and `HOMES`. The first command keeps the answers to the homes that each show a rule or a bound:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/keep-session-analysis.js
+cargo test -p ai-usage-sources --test session_analysis -- --include-ignored
+```
+
+What a page is told of that course has two more parts. `ai-usage-session-detail` holds a whole detail against the rules
+of `packages/report-core/src/session-detail.ts`, and compares it with the report: a case for a rule belongs in
+`rules.js`. `ai-usage-web` has the order of the checks and the words of `apps/web/src/server/session-detail.server.ts`:
+an answer belongs in `session-detail.js`, which reads histories in a home that it makes. The last command asks both web
+servers about the generated homes, where `SEED` and `COUNT` choose other ones:
+
+```sh
+bun crates/ai-usage-session-detail/tests/golden/rules.js
+bun crates/ai-usage-web/tests/golden/session-detail.js
+cargo test -p ai-usage-web --test compare it_tells_a_history -- --ignored
+```
+
 The registry of Claude Desktop is compared from its files to the rows of the store, over several looks at each.
 `SEED` and `REGISTRIES` choose the random ones. A case for a rule belongs in `desktop-registry-cases.js`:
 
@@ -387,21 +438,42 @@ bun crates/ai-usage-store-writer/tests/golden/make-skills.js
 cargo test -p ai-usage-store-writer --lib skills -- --include-ignored
 ```
 
-So is what it keeps of the questions that the Sessions of Codex asked (`packages/usage-store/src/codex-work-store.ts`):
+What is said of them in the end is compared too, up to whether a Skill was ever used
+(`packages/report-data/src/skill-observation-read.ts` and `apps/web/src/server/skill-observation-join.ts`). `SEED` and
+`HOMES` choose other stores and other Skills on the disk:
+
+```sh
+bun crates/ai-usage-reports/tests/golden/make-skills.js
+cargo test -p ai-usage-reports --test skills -- --include-ignored
+```
+
+So is what the store keeps of the questions that the Sessions of Codex asked
+(`packages/usage-store/src/codex-work-store.ts`):
 
 ```sh
 bun crates/ai-usage-store-writer/tests/golden/make-codex-work.js
 cargo test -p ai-usage-store-writer --test codex_work -- --include-ignored
 ```
 
-What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`) is
-asked of stand-ins, and stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
+What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`), and whose
+account Codex is signed in to right before a delegated job (`codex-app-server-client.ts`), is asked of stand-ins. What is
+said of the clients is stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
 `SEED` chooses other observations to store:
 
 ```sh
 bun crates/ai-usage-sources/tests/golden/make-executors.js
 bun crates/ai-usage-store-writer/tests/golden/make-executors.js
 cargo test -p ai-usage-sources -p ai-usage-store-writer --test executors -- --include-ignored
+```
+
+How Claude and Codex are started for a review (`packages/local-collectors/src/claude-review-launcher.ts` and
+`codex-review-launcher.ts`) and for a delegated task (`claude-review-worker.ts` and `codex-review-worker.ts`), and how each
+of them is said to have ended, is recorded with stand-ins too:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-reviews.js
+bun crates/ai-usage-sources/tests/golden/make-workers.js
+cargo test -p ai-usage-sources --lib reviews
 ```
 
 What Git answers about a checkout (`packages/local-collectors/src/checkout-status.ts`) is read, and the looks are stored
@@ -425,12 +497,111 @@ cargo test -p ai-usage-sources --lib pull_requests -- --include-ignored
 cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
 ```
 
+The settings, the rules, the routes, the prompt and the result of a delegation come from `delegation-policy.ts`,
+`delegation-request.ts`, `work-routing.ts`, `delegation-qualification.ts` and `delegation-result.ts` in
+`packages/report-core/src`, and what a reading of the limits may say from `provider-status.ts` there. `SEED` chooses other
+questions. The routes generator also writes `delegation-launches.json` with the decisions TypeScript makes
+after reading back the cited qualification. The stored qualification cases start from the first qualification in
+`delegation-routes.json`.
+Regenerate the views after the routes. The generator asks `delegation-job.ts` for the JSON of each view and
+summary and prints the cuts reached. The evidence counter stays at zero because that step runs only after every finding is gone.
+
+```sh
+bun crates/ai-usage-work/tests/golden/make-delegation-rules.js
+bun crates/ai-usage-work/tests/golden/make-delegation-routes.js
+bun crates/ai-usage-work/tests/golden/make-delegation-views.js
+cargo test -p ai-usage-work --test delegation_rules --test delegation_routes -- --include-ignored
+```
+
+What `acli` answers about tickets is read as `packages/local-collectors/src/jira-issues.ts` and
+`jira-issue-discovery.ts` read it:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-jira-issue-answers.js
+cargo test -p ai-usage-sources --lib jira_issues -- --include-ignored
+```
+
+The Skills, their targets and their projects (`packages/skills/src`) are read from random trees. `make.js <trees> <seed>`
+chooses other ones. An edit of a `SKILL.md`, and the recovery of one that was cut off, make the same calls to the disk as
+`skill-markdown-io.ts`, in the same order. `disturb.js` has the TypeScript code do both again and again. Each time something
+happens at another call: it fails, the process dies before it, or somebody changes the files before it. The script writes
+down the calls, the answer and the files that are left. The ignored tests kill an edit before each of its changes and have
+both applications read what is left. They also let both applications wait for the lock of each other:
+
+```sh
+bun crates/ai-usage-skills/tests/golden/make.js
+bun crates/ai-usage-skills/tests/golden/disturb.js
+cargo test -p ai-usage-skills -- --include-ignored
+```
+
+What the pages are told of them, and what becomes of the files that a page changes (`apps/web/src/lib/server/rpc/skills.ts`),
+is compared over a home, a library and projects made for it:
+
+```sh
+bun crates/ai-usage-web/tests/golden/skills.js
+cargo test -p ai-usage-web --bin ai-usage-web skills
+```
+
+What needs the attention of the operator, and what is known of the work in a directory, are read from stores that the
+TypeScript application wrote, and compared byte for byte with `packages/report-data/src/work-attention-read.ts` and
+`work-context-read.ts`. `SEED` chooses other stores:
+
+```sh
+bun crates/ai-usage-work/tests/golden/make-attention.js
+cargo test -p ai-usage-work --test attention -- --include-ignored
+```
+
+The MCP server answers the messages that `apps/mcp` answered, in homes made for them. `make-protocol.js` has the
+conversation itself, and writes `src/tools.json`, the definitions of the tools. `make-engine.js` adds an engine that
+answers from a script, and `make-reads.js` the stores that the TypeScript application wrote. `make-registration.js` has
+the configurations of OpenCode and Codex, and those of a `.mcp.json`. A script stands in for Codex, and no client of
+this machine is touched. The reads use the synthetic work of `ai-usage-work`, so regenerate them after its files:
+
+```sh
+bun crates/ai-usage-mcp/tests/golden/make-protocol.js
+bun crates/ai-usage-mcp/tests/golden/make-engine.js
+bun crates/ai-usage-mcp/tests/golden/make-reads.js
+bun crates/ai-usage-mcp/tests/golden/make-registration.js
+cargo test -p ai-usage-mcp
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
 ```sh
 bun crates/ai-usage-engine/tests/golden/make-source-warnings.js
 cargo test -p ai-usage-engine --bin ai-usage-engine warnings
+```
+
+Whether a review of a Session may begin, and what is said when it may not, from
+`packages/report-core/src/work-attempts.ts`. The ignored test asks the engines of both languages for the same reviews and
+compares what they answer, keep and say:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-review-decisions.js
+cargo test -p ai-usage-engine --bin ai-usage-engine reviews
+cargo test -p ai-usage-engine --test live reviews -- --include-ignored
+```
+
+What the engine answers, keeps and says when somebody judges a delegated job or saves the rules of delegation. The service of
+`packages/usage-engine-runtime/src/delegation.ts` carries out the same commands on a synthetic file and store:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-delegation-settings.js
+cargo test -p ai-usage-engine --bin ai-usage-engine delegations
+cargo test -p ai-usage-engine --test delegations
+```
+
+The same service says what happens to a delegated job from the qualification of its request to its end, also when it is
+cancelled, when the engine ends and when an engine before it died, and which route it recommends for the review of a
+Session. Each scene has a checkout and a store of its own, and scripts stand in for both clients. The ignored test hands
+the same work out with the engines of both languages, and kills them on the way:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-delegation-jobs.js
+cargo test -p ai-usage-engine --bin ai-usage-engine delegations
+cargo test -p ai-usage-engine --test delegations
+cargo test -p ai-usage-engine --test live delegations -- --include-ignored
 ```
 
 Build the candidate into a directory of its own, always in release mode:
@@ -440,8 +611,8 @@ bun run build:rust --out /absolute/directory
 bun run build:rust --out /absolute/directory --verification
 ```
 
-The candidate holds the programs in `bin` and the pages of the application in
-`web`, where `bin/ai-usage-web` looks for them. The build of the pages needs the
+The candidate holds the programs in `bin`, the pages of the application in `web`
+and those of the demo in `web-demo`, where `bin/ai-usage-web` looks for them. The build of the pages needs the
 dependencies of the repository (`bun install`).
 
 `candidate.json` says what was built. Its `commit` is null when the checkout had
@@ -452,18 +623,15 @@ interruption points and the seams of the
 `target/verification`, so neither build invalidates the other.
 
 `ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
-and `backup`. A command of a part that is not ported fails, with
-`usage-engine commandFailure=<command> reason=not-ported` on standard error.
-So does the collection of a report on a machine with a history that the engine does
-not collect yet. Its source is `unsupported` then, and `not-detected` where there is
-nothing to collect.
+and `backup`. It carries out every command of the contract.
 
-Why any other command, publication or run of a source failed is in the
+Why a command, a publication or a run of a source failed is in the
 [log of events](architecture.md#reading-the-logs), as with the TypeScript engine.
 The same holds for the operations of `ai-usage-web`. It writes
 `Operation <name> failed: <cause>` on standard error only for a failure that the
-operation does not declare, which is a defect, and for tasks that no page can show,
-whose answer refers to that line.
+operation does not declare, which is a defect, for tasks that no page can show,
+whose answer refers to that line, and for a change of a task that nobody recorded:
+neither the answer nor the event says why.
 
 These lines on standard error are only of this engine:
 
@@ -521,19 +689,24 @@ make it first; before one of those scripts by hand in a new checkout, run
 Open the static pages of a production candidate, served by its Rust web server
 over a synthetic store. A part of the suite starts an engine on a machine of its
 own, once the Rust one of the candidate and once the TypeScript one of the
-checkout, with a script in the place of the Codex client:
+checkout, with a script in the place of each client. Beside each engine, a review
+is also delegated through the command line and the MCP server of the candidate.
+The suites of `test:e2e-demo` hold for the demo of the candidate and run here too:
 
 ```sh
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
-The scenarios about the Overview, the Observatory, campaigns, tasks, the machines and
-what the server refuses hold for the application in use too. After `bun run build`, this
-opens them there. It tells whether an expectation is the application's or only that of its port:
+The scenarios about the Overview, the Observatory, campaigns, the histories of Sessions,
+tasks, reviews, the names that a person gives, the machines, the Skills and what the
+server refuses hold for the application in use too. After `bun run build`, this opens
+them there. It tells whether an expectation is the application's or only that of its
+port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
-  bun run --cwd apps/web test:e2e-static campaigns observatory overview refused sync e2e/work
+  bun run --cwd apps/web test:e2e-static \
+  campaigns names observatory overview refused review sync e2e/session e2e/skills e2e/work
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

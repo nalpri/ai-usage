@@ -3,6 +3,7 @@ import {
   type CargoMetadata,
   type CargoPackage,
   findRustBoundaryProblems,
+  findSurfaceProblems,
   type RustWorkspace,
 } from './check-rust-boundaries';
 
@@ -90,6 +91,7 @@ const problemsOf = (...crates: readonly Crate[]): readonly string[] => {
 const DOMAIN = { name: 'ai-usage-domain' };
 const SOURCES = { name: 'ai-usage-sources' };
 const RUSQLITE: Crate = { name: 'rusqlite', origin: 'registry' };
+const SESSION_DETAIL: Crate = { dependencies: ['ai-usage-sources'], name: 'ai-usage-session-detail' };
 const STORE: Crate = { dependencies: ['rusqlite'], name: 'ai-usage-store' };
 const WRITER: Crate = { dependencies: ['ai-usage-store', 'rusqlite'], name: 'ai-usage-store-writer' };
 
@@ -202,14 +204,56 @@ describe('the boundaries of the Rust workspace', () => {
     ).toEqual(['ai-usage-domain may not reach tokio, directly or through another crate.']);
   });
 
-  test.each(['ai-usage-cli', 'ai-usage-mcp', 'ai-usage-web'])('keep the sources out of %s', (name) => {
-    expect(
+  test.each(['ai-usage-cli', 'ai-usage-mcp'])('keep the sources out of %s, whatever the way', (name) => {
+    for (const way of ['ai-usage-session-detail', 'ai-usage-sources', 'ai-usage-work']) {
+      expect(
+        problemsOf(
+          SOURCES,
+          SESSION_DETAIL,
+          { dependencies: ['ai-usage-sources'], name: 'ai-usage-work' },
+          { dependencies: ['ai-usage-platform', way], name },
+        ),
+      ).toEqual([`${name} may not reach ai-usage-sources, directly or through another crate.`]);
+    }
+  });
+
+  test('open the sources to the web server through the detail of a Session alone, tests apart', () => {
+    const web = (...dependencies: readonly (Dependency | string)[]) =>
       problemsOf(
         SOURCES,
+        SESSION_DETAIL,
         { dependencies: ['ai-usage-sources'], name: 'ai-usage-work' },
-        { dependencies: ['ai-usage-platform', 'ai-usage-work'], name },
-      ),
-    ).toEqual([`${name} may not reach ai-usage-sources, directly or through another crate.`]);
+        { dependencies: ['ai-usage-platform', ...dependencies], name: 'ai-usage-web' },
+      );
+    const problem = 'ai-usage-web may not reach ai-usage-sources except through ai-usage-session-detail.';
+    expect(web('ai-usage-session-detail')).toEqual([]);
+    expect(web('ai-usage-session-detail', { kind: 'dev', name: 'ai-usage-sources' })).toEqual([]);
+    expect(web('ai-usage-sources')).toEqual([problem]);
+    // The gate opens nothing beside it.
+    expect(web('ai-usage-session-detail', 'ai-usage-sources')).toEqual([problem]);
+    expect(web('ai-usage-session-detail', 'ai-usage-work')).toEqual([problem]);
+  });
+
+  test('keep the usage database and the engine out of the detail of a Session', () => {
+    const detail = (dependency: string) =>
+      problemsOf(
+        RUSQLITE,
+        SOURCES,
+        STORE,
+        WRITER,
+        { name: 'ai-usage-control' },
+        { ...SESSION_DETAIL, dependencies: ['ai-usage-sources', dependency] },
+      );
+    expect(detail('ai-usage-control')).toEqual([
+      'ai-usage-session-detail may not reach ai-usage-control, directly or through another crate.',
+    ]);
+    const store = 'ai-usage-session-detail may not reach ai-usage-store, directly or through another crate.';
+    expect(detail('ai-usage-store')).toEqual([store]);
+    expect(detail('ai-usage-store-writer')).toEqual([
+      'ai-usage-session-detail may not depend on ai-usage-store-writer: its layer is not below.',
+      'ai-usage-session-detail may not reach ai-usage-store-writer: only ai-usage-engine and ai-usage-seams may.',
+      store,
+    ]);
   });
 
   test('refuse a crate without a layer', () => {
@@ -284,5 +328,117 @@ describe('the boundaries of the Rust workspace', () => {
       'ai-usage-domain must take rustix from the workspace table of the root Cargo.toml.',
       'ai-usage-domain must take the lints of the workspace.',
     ]);
+  });
+});
+
+describe('the public surface of a crate', () => {
+  const SOURCE = `
+mod detail;
+pub use detail::{Detail, Turn};
+pub(crate) use ai_usage_sources::Raw;
+
+/// Why nothing is there. A pub fn of a comment is none.
+#[derive(Clone, Copy)]
+pub enum Why {
+    Gone,
+    /// From this line on.
+    Broken {
+        line: u64,
+    },
+}
+
+pub struct Session {
+    pub detail: Detail,
+    raw: Raw,
+}
+
+impl Session {
+    pub(crate) fn raw(&self) -> &Raw {
+        &self.raw
+    }
+}
+
+pub fn read(
+    home: &Path,
+    id: &str,
+) -> Result<Session, Why> {
+    Session::of(home, id).ok_or(Why::Gone)
+}
+`;
+  const SURFACE = [
+    'detail: Detail',
+    'enum Why { Gone, Broken { line: u64 } }',
+    'fn read(home: &Path, id: &str) -> Result<Session, Why>',
+    'struct Session',
+    'use detail::{Detail, Turn}',
+  ];
+  const surfaceProblems = (...sources: readonly string[]) => findSurfaceProblems('gate', SURFACE, sources);
+  const unlisted = (declaration: string) =>
+    `gate makes this public, which is not on its list in tools/check-rust-boundaries.ts: pub ${declaration}`;
+  const gone = (declaration: string) =>
+    `gate does not have this, which is on its list in tools/check-rust-boundaries.ts: pub ${declaration}`;
+
+  test('is accepted as it is listed', () => {
+    expect(surfaceProblems(SOURCE)).toEqual([]);
+    expect(surfaceProblems(SOURCE, 'pub(crate) struct Text(String);\npub(super) fn of(public: bool) {}\n')).toEqual([]);
+  });
+
+  test.each([
+    [
+      'a function',
+      'pub fn list(home: &Path) -> Vec<String> {\n    Vec::new()\n}',
+      'fn list(home: &Path) -> Vec<String>',
+    ],
+    ['a function behind an attribute', '#[must_use] pub const fn most() -> u8 {\n    1\n}', 'const fn most() -> u8'],
+    ['a method', 'impl Why {\n    pub fn raw(&self) -> &Raw {\n        &self.0\n    }\n}', 'fn raw(&self) -> &Raw'],
+    ['a function like a listed one', SOURCE.slice(SOURCE.indexOf('pub fn read')), SURFACE[2]],
+    ['a type', 'pub struct Path(pub String);', 'struct Path(pub String)'],
+    [
+      'another name of a type',
+      'pub type Analysis = ai_usage_sources::Analysis;',
+      'type Analysis = ai_usage_sources::Analysis',
+    ],
+    ['a trait', 'pub trait History {\n    fn text(&self) -> &str;\n}', 'trait History'],
+    ['a module', 'pub mod detail;', 'mod detail'],
+    ['a module with a body', 'pub mod raw {\n    fn of() {}\n}', 'mod raw'],
+    [
+      'a re-export',
+      'pub use ai_usage_sources::{\n    codex_sessions,\n    Raw,\n};',
+      'use ai_usage_sources::{ codex_sessions, Raw }',
+    ],
+    ['a re-exported crate', 'pub extern crate ai_usage_sources;', 'extern crate ai_usage_sources'],
+  ])('does not grow by %s', (_, added, declaration = '') => {
+    expect(surfaceProblems(SOURCE, added)).toEqual([unlisted(declaration)]);
+  });
+
+  test.each([
+    ['a field', 'raw: Raw', 'pub raw: Raw', [unlisted('raw: Raw')]],
+    [
+      'a variant',
+      'Gone,',
+      'Gone(Raw),',
+      [gone('enum Why { Gone, Broken { line: u64 } }'), unlisted('enum Why { Gone(Raw), Broken { line: u64 } }')],
+    ],
+    [
+      'what a function gives',
+      '-> Result<Session, Why>',
+      '-> Result<Raw, Why>',
+      [
+        gone('fn read(home: &Path, id: &str) -> Result<Session, Why>'),
+        unlisted('fn read(home: &Path, id: &str) -> Result<Raw, Why>'),
+      ],
+    ],
+    [
+      'the names of a re-export',
+      '{Detail, Turn}',
+      '{Detail, Raw, Turn}',
+      [gone('use detail::{Detail, Turn}'), unlisted('use detail::{Detail, Raw, Turn}')],
+    ],
+  ])('does not open %s', (_, before, after, problems) => {
+    expect(surfaceProblems(SOURCE.replace(before, after))).toEqual(problems);
+  });
+
+  test('has nothing on its list that is gone', () => {
+    expect(surfaceProblems()).toEqual(SURFACE.map(gone));
   });
 });

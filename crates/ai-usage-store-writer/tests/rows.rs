@@ -15,8 +15,12 @@ use std::path::PathBuf;
 
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
-use ai_usage_store::StoreErrorReason;
+use ai_usage_store::merge_bundle::local_merge_bundle;
+use ai_usage_store::peer_bundle::PeerBundle;
+use ai_usage_store::text_order::TextOrder;
+use ai_usage_store::{StoreErrorReason, StoreSnapshot};
 use ai_usage_store_writer::StoreWriter;
+use ai_usage_store_writer::merge::{self, MergeCounts, MergePreview};
 use ai_usage_store_writer::rows::import::{RowImport, import_batch, import_collection};
 use ai_usage_store_writer::rows::local::{list_local_rows, read_local_rows};
 use ai_usage_store_writer::rows::relabel::update_machine_label;
@@ -209,6 +213,125 @@ fn a_file_is_not_taken_in_when_others_can_open_the_store() {
         let taken_in = made(confirm).run(&mut store.writer);
         assert_eq!(taken_in["result"]["inserted"], seen["inserted"], "{name}");
     }
+}
+
+/// What another machine gives of its Sessions.
+fn file_of(store: &Store) -> PeerBundle {
+    let snapshot = StoreSnapshot::open(&store.path).unwrap();
+    let file = local_merge_bundle(&snapshot, MORNING).unwrap().pieces.concat();
+    PeerBundle::read(&file, &TextOrder::new().unwrap()).unwrap()
+}
+
+impl Store {
+    fn preview(&self, file: &PeerBundle) -> Result<MergePreview, StoreErrorReason> {
+        let snapshot = StoreSnapshot::open(&self.path).unwrap();
+        merge::preview(&snapshot, file, "laptop", instant(MORNING)).map_err(|error| error.reason())
+    }
+
+    fn confirm(&mut self, file: &PeerBundle, token: &str) -> Result<MergeCounts, StoreErrorReason> {
+        let path = self.path.clone();
+        let confirmed = merge::confirm(&mut self.writer, &path, file, "laptop", token, instant(MORNING));
+        confirmed.map_err(|error| error.reason())
+    }
+
+    /// Does what this program never does.
+    fn damage(&self, statement: &str) {
+        let changed = Connection::open(&self.path).unwrap().execute(statement, []).unwrap();
+        assert_eq!(changed, 1, "{statement}");
+    }
+}
+
+/// A file of this machine with these Sessions.
+fn machine_with(sessions: &[&str]) -> Store {
+    let mut store = Store::new();
+    update_machine_label(&mut store.writer, &desk(), instant(MORNING)).unwrap();
+    let rows: Vec<_> = sessions.iter().map(|id| session(id, 1)).collect();
+    store.import(&rows, MORNING);
+    store
+}
+
+/// A store that did not go through each migration is not the one that this version knows, whenever that happened to it.
+#[test]
+fn a_file_is_taken_in_only_by_a_store_that_went_through_all_migrations() {
+    let file = file_of(&machine_with(&["one"]));
+    for marker in [
+        "migration.machine-fleet-metadata-v1",
+        "migration.machine-fleet-order-v1",
+        "migration.rtk-contributions-v1",
+        "migration.merge-row-v3-vcs",
+    ] {
+        for damage in [
+            format!("UPDATE usage_store_metadata SET value = 0 WHERE key = '{marker}'"),
+            format!("DELETE FROM usage_store_metadata WHERE key = '{marker}'"),
+        ] {
+            let mut store = Store::new();
+            store.import(&[session("own", 1)], MORNING);
+            let before = store.preview(&file).unwrap().confirmation_token;
+            store.damage(&damage);
+            let after = store.preview(&file).unwrap().confirmation_token;
+            let contents = store.contents();
+            for token in [before, after] {
+                let refused = store.confirm(&file, &token);
+                assert_eq!(refused, Err(StoreErrorReason::PreviewStale), "{damage}");
+            }
+            assert_eq!(store.contents(), contents, "{damage}");
+        }
+    }
+}
+
+/// The proof of a preview is made with the number of the last change. Without one, nothing is shown and nothing taken in.
+#[test]
+fn a_file_is_not_looked_at_in_a_store_that_lost_count_of_its_changes() {
+    let file = file_of(&machine_with(&["one"]));
+    for damage in [
+        "DELETE FROM usage_store_metadata WHERE key = 'generation'",
+        "UPDATE usage_store_metadata SET value = 'many' WHERE key = 'generation'",
+        "UPDATE usage_store_metadata SET value = 0.5 WHERE key = 'generation'",
+        "UPDATE usage_store_metadata SET value = 9007199254740992 WHERE key = 'generation'",
+    ] {
+        let mut store = Store::new();
+        store.import(&[session("own", 1)], MORNING);
+        let token = store.preview(&file).unwrap().confirmation_token;
+        store.damage(damage);
+        let contents = store.contents();
+        assert_eq!(
+            store.preview(&file),
+            Err(StoreErrorReason::PreviewUnavailable),
+            "{damage}"
+        );
+        let refused = store.confirm(&file, &token);
+        assert_eq!(refused, Err(StoreErrorReason::PreviewStale), "{damage}");
+        assert_eq!(store.contents(), contents, "{damage}");
+    }
+}
+
+/// Files do not know of each other. Whoever takes in an older one after a newer one has to be told that a Session counts
+/// again that the other machine had retired.
+#[test]
+fn an_older_file_brings_a_retired_session_back_and_says_so() {
+    let mut desk_store = machine_with(&["kept", "retired"]);
+    let older = file_of(&desk_store);
+    let ids = ["retired".to_owned()];
+    retire_sessions(&mut desk_store.writer, &desk(), "codex", &ids, instant(SAME_HOUR)).unwrap();
+    let newer = file_of(&desk_store);
+
+    let mut store = Store::new();
+    let mut take_in = |file: &PeerBundle| {
+        let preview = store.preview(file).unwrap();
+        let counts = store.confirm(file, &preview.confirmation_token).unwrap();
+        assert_eq!(preview.counts, counts);
+        let active = "SELECT source_session_id FROM usage_rows WHERE status = 'active' ORDER BY source_session_id";
+        (counts, store.read::<String>(active))
+    };
+    let (first, active) = take_in(&older);
+    assert_eq!((first.inserted, first.reactivated), (2, 0));
+    assert_eq!(active, ["kept", "retired"]);
+    let (retired, active) = take_in(&newer);
+    assert_eq!((retired.deleted, retired.unchanged, retired.reactivated), (1, 1, 0));
+    assert_eq!(active, ["kept"]);
+    let (again, active) = take_in(&older);
+    assert_eq!((again.updated, again.unchanged, again.reactivated), (1, 1, 1));
+    assert_eq!(active, ["kept", "retired"]);
 }
 
 /// A pass that is cancelled, or that read a part of its files, gives fewer rows. It says nothing of the others.

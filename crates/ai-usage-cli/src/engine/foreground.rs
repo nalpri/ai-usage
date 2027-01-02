@@ -46,11 +46,21 @@ pub(super) async fn run(
         command,
         command_id: CommandId::random(),
     };
-    let mut process = Foreground::start(engine, &request)?;
+    let process = Foreground::start(engine, &request)?;
+    carry_out(process, &request, sleep(longest), cancelled).await
+}
+
+/// Waits for the answer of the engine until it is `too_late`.
+async fn carry_out(
+    mut process: Foreground,
+    request: &CommandRequest,
+    too_late: impl Future<Output = ()>,
+    cancelled: &CancellationToken,
+) -> Result<Output, EngineError> {
     let ended = tokio::select! {
         biased;
         () = cancelled.cancelled() => Err(EngineError::Cancelled),
-        () = sleep(longest) => Err(EngineError::TimedOut),
+        () = too_late => Err(EngineError::TimedOut),
         ended = process.ended() => ended,
     };
     let is_cancelled = cancelled.is_cancelled();
@@ -73,7 +83,7 @@ pub(super) async fn run(
         answer: process.answer,
         diagnostic: process.diagnostics.finish(),
     };
-    answer_of(ended, &request)
+    answer_of(ended, request)
 }
 
 struct Ended {
@@ -146,15 +156,19 @@ impl Foreground {
                 .with("AI_USAGE_TEMP_ROOT", &paths.temporary_root)
                 .with("HOME", &paths.home),
         };
-        let mut group = ProcessGroup::start_session(&command, Stdio::null(), Stdio::piped())
+        let group = ProcessGroup::start_session(&command, Stdio::null(), Stdio::piped())
             .map_err(|_| EngineError::Unavailable)?;
-        Ok(Self {
+        Ok(Self::of(group))
+    }
+
+    fn of(mut group: ProcessGroup) -> Self {
+        Self {
             output: group.take_output(),
             errors: group.take_errors(),
             group,
             answer: Vec::new(),
             diagnostics: Watcher::default(),
-        })
+        }
     }
 
     /// Listens until the engine ended. What it started ends with it.
@@ -227,5 +241,50 @@ async fn each_chunk(
             None | Some([]) => return Ok(()),
             Some(bytes) => take(bytes)?,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::time::Instant;
+
+    use rustix::process::{Pid, test_kill_process};
+
+    use super::*;
+
+    /// A script or a timer would wait for ever for a command that waits for ever.
+    #[tokio::test]
+    async fn an_engine_that_never_answers_is_told_to_stop_and_then_killed() {
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        let silent = ProcessCommand {
+            program: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/process/silent-engine"),
+            arguments: vec!["once".to_owned()],
+            directory: None,
+            environment: Environment::of_this_process().with("AI_USAGE_TEMP_ROOT", place.path()),
+        };
+        let group = ProcessGroup::start_with_os_error(&silent, Stdio::null(), Stdio::piped()).unwrap();
+        let engine = Pid::from_raw(group.pid().unwrap().cast_signed()).unwrap();
+        // It listens by then, and has heard nothing.
+        let too_late = async {
+            while !at("listens").exists() {
+                sleep(Duration::from_millis(5)).await;
+            }
+            assert!(!at("told").exists());
+        };
+        let request = CommandRequest {
+            command: Command::Publish,
+            command_id: CommandId::random(),
+        };
+        let never = CancellationToken::new();
+        let begun = Instant::now();
+        let ended = carry_out(Foreground::of(group), &request, too_late, &never);
+        let ended = timeout(Duration::from_secs(60), ended).await.unwrap();
+        assert!(matches!(ended, Err(EngineError::TimedOut)), "{ended:?}");
+        assert!(begun.elapsed() >= GRACE, "it got no time to stop");
+        assert_eq!(fs::read_to_string(at("told")).unwrap(), "TERM\n");
+        assert!(test_kill_process(engine).is_err(), "it still runs");
     }
 }

@@ -117,6 +117,8 @@ struct Script {
     late: CancellationToken,
     /// How often the engine was followed, and by how many it is now.
     followed: watch::Sender<(usize, usize)>,
+    /// How often it was asked for its status, and how many wait for it now.
+    asking: watch::Sender<(usize, usize)>,
     port: u16,
     commands: Arc<Mutex<Vec<Value>>>,
     rendezvous: PathBuf,
@@ -143,6 +145,7 @@ impl Engine {
             ended: Arc::default(),
             late: CancellationToken::new(),
             followed: watch::Sender::default(),
+            asking: watch::Sender::default(),
             port: listener.local_addr().unwrap().port(),
             commands: Arc::default(),
             rendezvous: directory.path().join("rendezvous.json"),
@@ -214,11 +217,7 @@ impl Script {
     }
 
     fn tell(&self, first: Vec<Value>, late: Vec<Value>) -> Response {
-        self.followed.send_modify(|(times, now)| {
-            *times += 1;
-            *now += 1;
-        });
-        let leaves = Leaves(self.followed.clone());
+        let leaves = Leaves::once_there(&self.followed);
         let is_late = self.late.clone();
         let late =
             stream::once(async move { is_late.cancelled().await }).flat_map(move |()| stream::iter(late.clone()));
@@ -232,8 +231,18 @@ impl Script {
     }
 }
 
-/// Goes with the connection of one who follows the engine.
+/// Goes with the connection of one who follows the engine, or who waits for its answer.
 struct Leaves(watch::Sender<(usize, usize)>);
+
+impl Leaves {
+    fn once_there(counted: &watch::Sender<(usize, usize)>) -> Self {
+        counted.send_modify(|(times, now)| {
+            *times += 1;
+            *now += 1;
+        });
+        Self(counted.clone())
+    }
+}
 
 impl Drop for Leaves {
     fn drop(&mut self) {
@@ -246,6 +255,7 @@ async fn play(State(script): State<Script>, request: Request) -> Response {
     let path = request.uri().path().to_owned();
     match path.as_str() {
         "/v1/status" => {
+            let _leaves = Leaves::once_there(&script.asking);
             let answer = {
                 let mut statuses = script.statuses.lock().unwrap();
                 let is_followed = script.followed.borrow().0 > 0;
@@ -516,6 +526,32 @@ async fn a_command_is_not_done_when_another_engine_comes_in_between() {
         assert_eq!(body["error"]["reason"], "invalid-response", "{ends_after_command}");
         assert_eq!(engine.commands().len(), 1);
     }
+}
+
+/// The server asks how the engine is before it sends a command. One whose page left by then is for nobody.
+#[tokio::test]
+async fn a_command_whose_page_left_before_it_was_sent_is_not_sent() {
+    let engine = Engine::start([Answer::Nothing, Answer::Status(live(0))]).await;
+    let server = Server::of_engine(engine.client_that_waits(NEVER), CancellationToken::new()).await;
+    let asked = server
+        .request(Method::POST, COMMAND)
+        .header("content-type", "application/json")
+        .header("origin", &server.origin)
+        .body(r#"{"command":"run-all"}"#);
+    let page = tokio::spawn(asked.send());
+    let mut asking = engine.script.asking.subscribe();
+    timeout(LONGEST, asking.wait_for(|asking| *asking == (1, 1)))
+        .await
+        .unwrap()
+        .unwrap();
+    page.abort();
+    timeout(LONGEST, asking.wait_for(|asking| *asking == (1, 0)))
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, ..) = sent(&server, r#"{"command":"detect-all"}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(engine.commands(), [json!({"command": "detect-all"})]);
 }
 
 #[tokio::test]

@@ -7,15 +7,30 @@
 //! ```
 #![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
 
+mod delegated;
+#[path = "live/delegations.rs"]
+mod delegations;
 #[path = "live/exports.rs"]
 mod exports;
 mod handed;
+#[path = "live/issues.rs"]
+mod issues;
+#[path = "delegated/machine.rs"]
+mod jobs;
 #[path = "live/locks.rs"]
 mod locks;
+#[path = "reviewed/machine.rs"]
+mod machine;
 #[path = "live/merges.rs"]
 mod merges;
 #[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
 mod older_stores;
+mod projects;
+mod reviewed;
+#[path = "live/reviews.rs"]
+mod reviews;
+#[path = "live/settings.rs"]
+mod settings;
 mod story;
 mod support;
 
@@ -629,6 +644,23 @@ async fn both_engines_tell_the_same_of_pull_requests_while_the_settings_change()
     assert!(runs.iter().any(|run| run.contains("EACCES")), "{runs:?}");
 }
 
+/// Where Claude Desktop keeps its Sessions.
+const REGISTRY: &str = "home/.config/Claude/claude-code-sessions/account/home";
+
+/// Claude Desktop has a Session in a directory of this name, about which it also says something else.
+fn works_in(machine: &Machine, name: &str, mut session: Value) {
+    let (registry, directory) = (machine.path(REGISTRY), machine.path(name));
+    std::fs::create_dir_all(&registry).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    session["cliSessionId"] = json!(name);
+    session["createdAt"] = json!(0);
+    session["cwd"] = json!(directory);
+    session["isArchived"] = json!(false);
+    session["lastActivityAt"] = json!(Clock::from_environment().unwrap().now().as_millisecond());
+    session["sessionId"] = json!(format!("local_{name}"));
+    std::fs::write(registry.join(format!("local_{name}.json")), session.to_string()).unwrap();
+}
+
 /// The next look after the start is due after minutes.
 #[tokio::test]
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
@@ -645,18 +677,6 @@ async fn both_engines_look_at_a_checkout_as_soon_as_claude_desktop_names_it() {
         let git = machine.path("programs/git");
         std::fs::write(&git, GIT).unwrap();
         std::fs::set_permissions(git, Permissions::from_mode(0o755)).unwrap();
-        let registry = machine.path("home/.config/Claude/claude-code-sessions/account/home");
-        std::fs::create_dir_all(&registry).unwrap();
-        let works_in = |name: &str, title: &str| {
-            let directory = machine.path(name);
-            std::fs::create_dir_all(&directory).unwrap();
-            let now = Clock::from_environment().unwrap().now().as_millisecond();
-            let session = json!({
-                "cliSessionId": name, "createdAt": 0, "cwd": directory, "isArchived": false,
-                "lastActivityAt": now, "sessionId": format!("local_{name}"), "title": title,
-            });
-            std::fs::write(registry.join(format!("local_{name}.json")), session.to_string()).unwrap();
-        };
         // Those after the one that was asked for. Its own event can come later than the answer.
         let looks = || {
             let mut events = story::events(&machine);
@@ -668,13 +688,13 @@ async fn both_engines_look_at_a_checkout_as_soon_as_claude_desktop_names_it() {
                 .skip(1)
                 .collect::<Vec<_>>()
         };
-        works_in("one", "One");
+        works_in(&machine, "one", json!({ "title": "One" }));
         let engine = serve(&machine, is_reference).await;
         machine.ran(DESKTOP).await;
         machine.ran(CHECKOUTS).await;
         ask(&machine, run(CHECKOUTS)).await.unwrap();
         for (name, title) in [("one", "Another title"), ("two", "Two")] {
-            works_in(name, title);
+            works_in(&machine, name, json!({ "title": title }));
             ask(&machine, run(DESKTOP)).await.unwrap();
         }
         let deadline = Instant::now() + LONGEST;

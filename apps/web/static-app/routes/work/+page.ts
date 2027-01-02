@@ -12,7 +12,7 @@ export const load: PageLoad = async (event) => {
   // Without a page that is shown, there is no document yet: this address is opened, or loaded again.
   if (browserQueryRuntime() === undefined) {
     const url = event.untrack(() => new URL(event.url.href));
-    return await openedWith((rpc) => loadThreadPageData({ rpc, url }, 'live'));
+    return await openedWith((rpc) => loadThreadPageData({ rpc, url }, import.meta.env.RUNTIME_MODE));
   }
-  return await currentLoad({ ...event, data: deferredThreadPageData('live') });
+  return await currentLoad({ ...event, data: deferredThreadPageData(import.meta.env.RUNTIME_MODE) });
 };

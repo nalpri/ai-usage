@@ -7,9 +7,16 @@ import {
   FOCUSED_REPORT_E2E_FAILURE_KEY,
 } from '../src/lib/features/report/composition/focused-report-e2e-fixture';
 import { REPORT_LAZY_MODULE_E2E_FAILURE_KEY } from '../src/lib/features/report/composition/lazy-module-e2e-fixture';
-import { expect, reportViewsFor, test, waitForFocusedReportSettled, waitForHydratedNavigation } from './browser-test';
-import { encodeRpcResponseBody } from './rpc-test-transport';
+import {
+  expect,
+  failReportOpenings,
+  reportViewsFor,
+  test,
+  waitForFocusedReportSettled,
+  waitForHydratedNavigation,
+} from './browser-test';
 import { createServerStateNetworkTrace } from './server-state-network';
+import { answered, apiRoute, refused } from './web-api';
 
 const ADVANCED_COLUMNS_PATTERN = /Advanced columns/;
 const CALENDAR_NAME_PATTERN = /Daily activity calendar/;
@@ -76,7 +83,7 @@ test('loads a deterministic report overview', async ({ page }) => {
   expect(response).not.toBeNull();
   const initialHtml = await response?.text();
   expect(initialHtml).not.toContain('Loading report data…');
-  // The development report reads its fixture in the browser. No report rows are inlined in HTML.
+  // The report is made up in the browser. No report rows are inlined in HTML.
   expect(initialHtml).not.toContain('Daily activity calendar');
   expect(initialHtml).not.toContain('Build report UI');
   await expect(page.locator('[aria-label^="Daily activity calendar"]')).toBeVisible();
@@ -93,24 +100,16 @@ test('loads a deterministic report overview', async ({ page }) => {
   );
 });
 
-test('locks definitive output while a focused filter response is pending', async ({ browserFailureGate, page }) => {
+test('locks definitive output while a focused filter response is pending', async ({ page }) => {
   await page.goto('/skills');
   await waitForHydratedNavigation(page);
   await page.evaluate((enabledKey) => {
     Reflect.set(globalThis, enabledKey, true);
   }, FOCUSED_REPORT_E2E_ENABLED_KEY);
-  const releaseOverviewDataAbort = browserFailureGate.allowRequestAbortOnce({
-    pathname: '/__data.json',
-    resourceType: 'fetch',
+  await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).click();
+  await expect(page.locator('main[data-hydrated="true"]')).toBeVisible({
+    timeout: HYDRATION_TIMEOUT_MS,
   });
-  try {
-    await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).click();
-    await expect(page.locator('main[data-hydrated="true"]')).toBeVisible({
-      timeout: HYDRATION_TIMEOUT_MS,
-    });
-  } finally {
-    releaseOverviewDataAbort();
-  }
   await expect(page.getByText('5 / 6 sessions', { exact: true })).toBeVisible();
   const pendingSurface = page.locator('[data-report-pending]');
   const completeOutput = page.locator('[data-report-complete-output]');
@@ -220,11 +219,10 @@ test('a failed filter request keeps retained figures stale until a successful re
   await expect(region).not.toHaveAttribute('data-report-stale');
 });
 
-test('retries a failed report through the Router loading lifecycle', async ({ context, page }) => {
-  await context.setExtraHTTPHeaders({ 'x-ai-usage-sveltekit-error': 'once' });
-  const failed = await page.goto('/');
+test('retries a failed report through the Router loading lifecycle', async ({ page }) => {
+  await failReportOpenings(page, 1);
+  await page.goto('/');
 
-  expect(failed?.status()).toBe(503);
   await waitForHydratedNavigation(page);
   await expect(page.locator('[data-error-route][data-hydrated="true"]')).toBeVisible();
   await page.evaluate(() => Reflect.set(globalThis, '__routeRetryDocument', 'retained'));
@@ -232,7 +230,6 @@ test('retries a failed report through the Router loading lifecycle', async ({ co
   await expect(page.getByText('Synthetic shell route failure')).toBeVisible();
   await page.getByRole('button', { name: 'Retry' }).click();
 
-  await context.setExtraHTTPHeaders({});
   await expect(page.getByRole('heading', { level: 1, name: 'Usage overview' })).toBeVisible();
   await expect(reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' })).toHaveAttribute(
     'aria-current',
@@ -638,9 +635,9 @@ test('Quota page keeps custom calendar bounds and excludes future readings', asy
 });
 
 test('Quota page keeps public announcements accessible when there are no local readings', async ({ page }) => {
-  await page.route('**/rpc/quota/history**', async (route) => {
-    await route.fulfill({
-      body: encodeRpcResponseBody({
+  await page.route(apiRoute('quota/history'), async (route) => {
+    await route.fulfill(
+      answered({
         coverage: [],
         generatedAt: '2026-07-15T10:40:00.000Z',
         latest: [],
@@ -648,8 +645,7 @@ test('Quota page keeps public announcements accessible when there are no local r
         skipped: 0,
         truncated: false,
       }),
-      contentType: 'application/json',
-    });
+    );
   });
   await page.goto('/quotas?provider=codex');
   const history = page.locator('[data-quota-history]');
@@ -1419,12 +1415,8 @@ test('drops an armed merge preview after a sibling mutation invalidates its proo
     }
     await route.fulfill({ body: JSON.stringify(previewBody), contentType: 'application/json', status: 200 });
   });
-  await page.route('**/rpc/sync/setMachineLabel', async (route) => {
-    await route.fulfill({
-      body: encodeRpcResponseBody({ machine: { id: 'e2e-current-machine', label: 'Renamed Machine' } }),
-      contentType: 'application/json',
-      status: 200,
-    });
+  await page.route(apiRoute('sync/setMachineLabel'), async (route) => {
+    await route.fulfill(answered({ machine: { id: 'e2e-current-machine', label: 'Renamed Machine' } }));
   });
 
   const mergeFile = { buffer: Buffer.from('{}'), mimeType: 'application/json', name: 'merge.json' };
@@ -1469,28 +1461,15 @@ test('drops an armed merge preview after a sibling mutation invalidates its proo
  */
 test('keeps focus on the machine rename controls and announces the new label', async ({ page }) => {
   let failNextRename = false;
-  await page.route('**/rpc/sync/setMachineLabel', async (route) => {
+  await page.route(apiRoute('sync/setMachineLabel'), async (route) => {
     if (failNextRename) {
       failNextRename = false;
-      await route.fulfill({
-        body: encodeRpcResponseBody({
-          code: 'Unavailable',
-          data: {},
-          defined: true,
-          message: 'Renaming is unavailable.',
-          status: 500,
-        }),
-        contentType: 'application/json',
-        headers: { 'x-ai-usage-expected-error': 'shell-route' },
-        status: 500,
-      });
+      await route.fulfill(
+        refused('sync/setMachineLabel', { code: 'EngineUnavailable', message: 'Renaming is unavailable.' }),
+      );
       return;
     }
-    await route.fulfill({
-      body: encodeRpcResponseBody({ machine: { id: 'e2e-current-machine', label: 'Renamed Machine' } }),
-      contentType: 'application/json',
-      status: 200,
-    });
+    await route.fulfill(answered({ machine: { id: 'e2e-current-machine', label: 'Renamed Machine' } }));
   });
 
   await page.goto('/sync');

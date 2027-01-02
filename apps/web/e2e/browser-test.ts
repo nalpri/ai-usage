@@ -7,6 +7,7 @@ import {
   type Request,
   type Response,
 } from '@playwright/test';
+import { REPORT_FAILURES_KEY } from '../static-app/report-failure';
 import {
   type BrowserRequestAbortExpectation,
   createBrowserRequestAbortAllowance,
@@ -18,6 +19,7 @@ import {
   isExpectedSkillsSaveFailureResponse,
   RPC_PATH_PREFIX,
 } from './rpc-test-transport';
+import { API_PATH_PREFIX } from './web-api';
 
 const CRITICAL_RESOURCE_TYPES = new Set(['document', 'fetch', 'xhr']);
 const SOURCE_CONTROL_EVENTS_PATH = '/api/source-control';
@@ -36,15 +38,17 @@ const EXPECTED_SHELL_ERROR_VALUES = new Set(['not-found-fixture', 'shell-route']
 
 const requestPath = (request: Request): string => new URL(request.url()).pathname;
 
+/** The pages of the application in use ask `/rpc/`, and the static ones the web API. */
+const asksAnOperation = (pathname: string): boolean =>
+  pathname.startsWith(RPC_PATH_PREFIX) || pathname.startsWith(API_PATH_PREFIX);
+
 const isCriticalRequest = (request: Request): boolean => {
   if (CRITICAL_RESOURCE_TYPES.has(request.resourceType())) {
     return true;
   }
   const pathname = requestPath(request);
   return (
-    pathname.startsWith(RPC_PATH_PREFIX) ||
-    pathname === SOURCE_CONTROL_EVENTS_PATH ||
-    pathname === SOURCE_CONTROL_COMMAND_PATH
+    asksAnOperation(pathname) || pathname === SOURCE_CONTROL_EVENTS_PATH || pathname === SOURCE_CONTROL_COMMAND_PATH
   );
 };
 
@@ -55,7 +59,7 @@ const isIntentionalSourceControlCancellation = (request: Request, errorText: str
 
 const isIntentionalReportRequestCancellation = (request: Request, errorText: string): boolean =>
   (request.resourceType() === 'fetch' || request.resourceType() === 'xhr') &&
-  requestPath(request).startsWith(RPC_PATH_PREFIX) &&
+  asksAnOperation(requestPath(request)) &&
   INTENTIONAL_REPORT_REQUEST_OWNERS.has(request.headers()[REPORT_REQUEST_OWNER_HEADER] ?? '') &&
   errorText === INTENTIONAL_EVENT_SOURCE_ABORT;
 
@@ -99,6 +103,14 @@ export const openHydratedReport = async (page: Page, url = '/'): Promise<Awaited
   const response = await page.goto(url);
   await waitForHydratedReport(page);
   return response;
+};
+
+/** Opens the error page in the place of the report, as often as it is said. Only the static pages of the tests do. */
+export const failReportOpenings = async (page: Page, times: number): Promise<void> => {
+  await page.addInitScript(({ key, left }) => Reflect.set(globalThis, key, left), {
+    key: REPORT_FAILURES_KEY,
+    left: times,
+  });
 };
 
 export const waitForFocusedReportSettled = async (page: Page): Promise<void> => {

@@ -8,13 +8,16 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread;
 use std::time::Duration;
 
 use ai_usage_domain::instant::Instant;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use rustix::process::{Flock, FlockType, fcntl_getlk};
+use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -100,6 +103,48 @@ impl Files {
     }
 }
 
+static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
+
+#[cfg(test)]
+thread_local! {
+    static QUEUED: std::cell::Cell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::Cell::new(None) };
+}
+
+async fn acquire(cancel: &CancellationToken) -> Result<MutexGuard<'static, ()>, Unread> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(Unread::Cancelled),
+        guard = ONE_AT_A_TIME.lock() => Ok(guard),
+    }
+}
+
+/// Database reads are synchronous, including on threads without a Tokio runtime.
+/// Both the mutex and the cancellation token wake the same sleeping reader.
+fn wait_for_turn(cancel: &CancellationToken) -> Result<MutexGuard<'static, ()>, Unread> {
+    struct Reader(thread::Thread);
+    impl Wake for Reader {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Reader(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    // This synchronous call cannot yield to replenish a surrounding task's cooperative budget.
+    let mut waiting = std::pin::pin!(tokio::task::unconstrained(acquire(cancel)));
+    loop {
+        match waiting.as_mut().poll(&mut context) {
+            Poll::Ready(result) => return result,
+            Poll::Pending => {
+                #[cfg(test)]
+                if let Some(queued) = QUEUED.take() {
+                    let _ = queued.send(());
+                }
+                thread::park();
+            }
+        }
+    }
+}
+
 /// Gives `look` a view of the database that does not change, and that a cancellation ends in the middle of a statement.
 ///
 /// The database and its log are never written to. SQLite needs a log and an index of it beside a database that is written
@@ -118,9 +163,7 @@ pub(crate) fn read<Reading>(
     cancellation: &CancellationToken,
     look: impl Fn(&Connection) -> Result<Reading, Unread>,
 ) -> Result<Reading, Unread> {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    // It guards nothing that a panic could leave half done.
-    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = wait_for_turn(cancellation)?;
     let path = database_path(path).map_err(HistoryFault::from)?;
     for _ in 0..ATTEMPTS {
         let files = Files::of(&path)?;
@@ -191,10 +234,11 @@ fn is_held_alone(file: &File) -> bool {
 }
 
 /// The file that SQLite looks for beside a database. Anything else of that name could hold it up for ever.
-fn beside(path: &Path, suffix: &str) -> Result<Option<Stamp>, HistoryFault> {
+pub(crate) fn beside(path: &Path, suffix: &str) -> Result<Option<Stamp>, HistoryFault> {
     let path = with_suffix(path, suffix);
     match path.symlink_metadata() {
-        Ok(_) => Stamp::of(&path).map(Some).ok_or(HistoryFault::NotAFile),
+        // A second look could find that its program has taken it away.
+        Ok(metadata) => Stamp::of_known(&metadata).map(Some).ok_or(HistoryFault::NotAFile),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         // It may well be there.
         Err(error) => Err(error.into()),
@@ -278,6 +322,35 @@ mod tests {
         fn read<Reading>(&self, look: impl Fn(&Connection) -> Reading) -> Result<Reading, Unread> {
             read(&self.path, &CancellationToken::new(), |connection| Ok(look(connection)))
         }
+    }
+
+    #[test]
+    fn cancellation_wakes_a_waiting_reader_while_another_still_reads() {
+        let written = Written::new();
+        let other = Written::new();
+        let waiter = written
+            .read(|_| {
+                let cancel = CancellationToken::new();
+                let reader = cancel.clone();
+                let (queued, waiting) = std::sync::mpsc::channel();
+                let (finished, result) = std::sync::mpsc::channel();
+                let path = other.path.clone();
+                let waiter = thread::spawn(move || {
+                    QUEUED.set(Some(queued));
+                    let answer = read::<()>(&path, &reader, |_| panic!("entered the database"));
+                    let _ = finished.send(answer);
+                });
+                // The channels order the reads. The timeout only prevents a deadlocked test suite.
+                waiting.recv().unwrap();
+                cancel.cancel();
+                assert!(matches!(
+                    result.recv_timeout(Duration::from_secs(30)),
+                    Ok(Err(Unread::Cancelled))
+                ));
+                waiter
+            })
+            .unwrap();
+        waiter.join().unwrap();
     }
 
     fn add(writer: &Connection) {

@@ -10,7 +10,7 @@ import {
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
-import { createSyntheticWorkThreadStore } from '../../../../server/work-threads-e2e-fixture.server';
+import { createSyntheticWorkThreadStore } from '../../../../../e2e/fixtures/work-threads-e2e-fixture.server';
 import { workThreadTimelineQueryOptions } from '../../../query/options/work-threads';
 import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
 import { threadDayKey, threadListQuery } from '../work-thread-model';

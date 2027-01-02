@@ -13,6 +13,9 @@ const TEMPORARY_ROOT: &str = "AI_USAGE_TEMP_ROOT";
 /// The directory below a home that holds the configuration, the store and the state of the engine.
 pub(crate) const PRIVATE_DIRECTORY: [&str; 2] = [".config", "ai-usage"];
 
+/// Where `bun run build` puts the programs in a checkout.
+const BUILD_OF_A_CHECKOUT: &str = ".output-build/app";
+
 /// Absolute paths without `.` or `..`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimePaths {
@@ -46,7 +49,8 @@ pub struct Environment<'a> {
 
 impl RuntimePaths {
     /// The paths of this process. `installation` is the one the program belongs to, for a program that people start
-    /// from any directory. Without it, the installation is the working directory. `AI_USAGE_ROOT_DIR` wins over both.
+    /// from any directory. That of a build in its checkout is the checkout, like that of the engine that is started there.
+    /// Without one, the installation is the working directory. `AI_USAGE_ROOT_DIR` wins over both.
     pub fn from_environment(installation: Option<&Path>) -> Result<Self, PathsError> {
         let environment = Environment {
             variable: &|name| std::env::var_os(name),
@@ -71,7 +75,7 @@ impl RuntimePaths {
             "Usage engine state directory",
         )?;
         let installation = variable(INSTALLATION)
-            .or_else(|| installation.map(Path::to_path_buf))
+            .or_else(|| installation.map(|own| checkout_of(own).unwrap_or(own).to_path_buf()))
             .unwrap_or_else(|| working_directory.clone());
         Ok(Self {
             installation: absolute(Some(installation), "Usage config root")?,
@@ -90,6 +94,12 @@ impl RuntimePaths {
             working_directory,
         })
     }
+}
+
+fn checkout_of(installation: &Path) -> Option<&Path> {
+    let levels = Path::new(BUILD_OF_A_CHECKOUT).components().count();
+    let is_build = installation.ends_with(BUILD_OF_A_CHECKOUT);
+    installation.ancestors().nth(levels).filter(|_| is_build)
 }
 
 fn system_temporary_root(variable: &impl Fn(&'static str) -> Option<PathBuf>) -> PathBuf {

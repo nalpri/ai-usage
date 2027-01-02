@@ -249,10 +249,26 @@ fn parse_config(document: Map<String, Value>, path: &Path) -> Result<Config, Con
     Config::parse(document).map_err(|field| invalid(path, field))
 }
 
+/// These names decide which account may do what, and where. A page reads a private character for each
+/// half. The draft uses the original sections to recover those halves when the page saves its changes.
+pub(crate) const NAMES_DECIDE: [&str; 2] = ["delegation", "routing"];
+
 fn parse_document(text: &str, path: &Path) -> Result<Map<String, Value>, ConfigFault> {
-    // The error of the parser quotes the text, so it goes no further.
-    let document = json_input::from_str(text).map_err(|_| ConfigFault::NotJson)?;
-    object(document).map_err(|field| invalid(path, field))
+    let read = |document: Result<Value, serde_json::Error>| {
+        // The error of the parser quotes the text, so it goes no further.
+        let document = document.map_err(|_| ConfigFault::NotJson)?;
+        object(document).map_err(|field| invalid(path, field))
+    };
+    let mut document = read(json_input::from_str(text))?;
+    if json_input::has_half(text) {
+        let mut apart = read(json_input::from_str_apart(text))?;
+        for section in NAMES_DECIDE {
+            if let (Some(section), Some(told)) = (document.get_mut(section), apart.get_mut(section)) {
+                *section = told.take();
+            }
+        }
+    }
+    Ok(document)
 }
 
 fn object(value: Value) -> Parsed<Map<String, Value>> {

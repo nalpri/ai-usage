@@ -1,6 +1,8 @@
 //! A file of another machine that a page brings. `tests/golden/merge-upload.js` says how the TypeScript application
 //! answers one.
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -130,6 +132,37 @@ async fn a_file_that_the_engine_left_is_taken_back() {
         assert_eq!(engine.files.borrow().len(), 1);
         assert_eq!(waiting(directory.path()), 0);
     }
+}
+
+/// What the engine did is not told then: its file is still there, and the page has to know of that. The place is for the
+/// server alone.
+#[tokio::test]
+async fn a_file_that_cannot_be_taken_back_is_told_without_its_place() {
+    let engine = Engine {
+        takes_files: false,
+        ..Engine::of(&exchange("a file to look at"))
+    };
+    engine.is_silent.send_replace(true);
+    let (server, directory) = engine.server().await;
+    let inbox = directory.path().join(INBOX);
+    let allow = |mode| std::fs::set_permissions(&inbox, Permissions::from_mode(mode)).unwrap();
+    let asked = tokio::spawn(answer_of(sent(&server, &exchange("a file to look at"))));
+    // The server hands the file over before it listens to the engine.
+    let mut followed = engine.is_followed.subscribe();
+    let is_handed_over = followed.wait_for(|is_followed| *is_followed);
+    assert!(*timeout(LONGEST, is_handed_over).await.unwrap().unwrap());
+    allow(0o500);
+    engine.is_silent.send_replace(false);
+    let answer = timeout(LONGEST, asked).await;
+    allow(0o700);
+    let (status, _, body) = answer.unwrap().unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let error = json!({
+        "message": "The merge upload could not be cleaned up safely.",
+        "tag": "HandoffCleanupFailed",
+    });
+    assert_eq!(body, json!({ "error": error, "ok": false }));
+    assert_eq!(waiting(directory.path()), 1);
 }
 
 #[tokio::test]

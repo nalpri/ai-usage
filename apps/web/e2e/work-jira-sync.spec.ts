@@ -5,6 +5,7 @@ import {
 } from '@ai-usage/report-core/source-control';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { apiPath } from './web-api';
 
 const TASK_DETAIL_URL = /[?&]task=/;
 
@@ -72,7 +73,7 @@ test('Work shows Jira catch-up and refreshes tasks when a completed batch arrive
   }, current);
   let listReads = 0;
   page.on('request', (request) => {
-    if (request.url().includes('/rpc/workThreads/list')) {
+    if (new URL(request.url()).pathname === apiPath('workThreads/list')) {
       listReads++;
     }
   });

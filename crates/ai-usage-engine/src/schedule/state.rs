@@ -292,13 +292,14 @@ impl State {
                 source.input_count = Some(told_count(report.input_count));
                 source.output_count = Some(told_count(report.output_count));
                 source.warnings = report.warnings.iter().take(WARNINGS_OF_A_SOURCE).map(shown).collect();
-                source.last_success_at = Some(now.into());
-                let outcome = if report.warnings.is_empty() {
-                    LastOutcome::Success
+                let reason = if let Some((code, message)) = report.unavailable {
+                    source.availability = Availability::NotDetected;
+                    told(code, message)
                 } else {
-                    LastOutcome::Warning
+                    source.last_success_at = Some(now.into());
+                    after_run
                 };
-                (outcome, after_run)
+                (report.outcome(), reason)
             }
             Err(RunFailure::Unavailable(code, message)) => {
                 source.availability = Availability::NotDetected;
@@ -601,6 +602,10 @@ mod tests {
             }],
             ..RunReport::default()
         };
+        let interrupted = RunReport {
+            unavailable: Some((ReasonCode::InputMissing, "Not there any more.")),
+            ..warned.clone()
+        };
         for (name, state, expected) in [
             ("new", state(), (Dormant, ReasonCode::InputMissing, NotRun, 0, false)),
             (
@@ -651,6 +656,11 @@ mod tests {
                 "input gone",
                 finished(&Err(RunFailure::INPUT_GONE)),
                 (Dormant, ReasonCode::RunUnavailable, Skipped, 0, false),
+            ),
+            (
+                "input gone while it was read",
+                finished(&Ok(interrupted)),
+                (Dormant, ReasonCode::InputMissing, Skipped, 0, false),
             ),
             (
                 "switched off",
@@ -789,9 +799,7 @@ mod tests {
                 message: Some("No answer.".to_owned()),
             }],
             has_to_back_off: true,
-            wakes: Vec::new(),
-            has_changed: false,
-            has_stored: false,
+            ..RunReport::default()
         };
         let mut state = finished(&Ok(report));
         assert!(state.schedule(SOURCE, at(305), at(5)));
@@ -816,6 +824,30 @@ mod tests {
     }
 
     #[test]
+    fn a_run_whose_input_went_away_still_tells_what_it_found() {
+        let report = RunReport {
+            input_count: 3,
+            output_count: 2,
+            warnings: vec![Warning {
+                code: "provider-warning".to_owned(),
+                message: None,
+            }],
+            unavailable: Some((ReasonCode::InputMissing, "Not there any more.")),
+            ..RunReport::default()
+        };
+        let mut state = finished(&Ok(report));
+        let entry = state.entry(SOURCE);
+        assert_eq!(entry.availability, Availability::NotDetected);
+        assert_eq!(entry.reason.message.as_deref(), Some("Not there any more."));
+        assert_eq!((entry.input_count, entry.output_count), (Some(3), Some(2)));
+        assert_eq!(entry.warnings.len(), 1);
+        assert_eq!(entry.last_finished_at, Some(at(5).into()));
+        assert_eq!(entry.last_success_at, None);
+        // It is looked for again when somebody asks, and not at its cadence.
+        assert!(!state.schedule(SOURCE, at(305), at(5)));
+    }
+
+    #[test]
     fn only_a_source_that_waits_has_a_next_time() {
         assert!(!state().schedule(SOURCE, at(9), at(9)));
         assert!(!queued().0.schedule(SOURCE, at(9), at(9)));
@@ -828,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_is_not_collected_yet_never_says_that_it_ran() {
+    fn a_source_that_is_not_for_this_platform_never_says_that_it_ran() {
         let mut state = state();
         let unsupported = Detection {
             availability: Availability::Unsupported,
@@ -846,7 +878,7 @@ mod tests {
         assert_eq!(entry.last_outcome, LastOutcome::NotRun);
         assert_eq!(
             entry.reason.message.as_deref(),
-            Some("This engine does not collect this source yet.")
+            Some("This source is not supported on the current platform.")
         );
     }
 

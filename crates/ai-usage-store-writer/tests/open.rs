@@ -201,6 +201,36 @@ fn a_newer_store_is_refused_and_an_older_one_migrated() {
     }
 }
 
+/// The version is read before anything else: what a later one keeps in a table is for that one to know.
+#[test]
+fn a_store_whose_metadata_has_another_shape_is_refused_as_it_is() {
+    for (version, reason) in [
+        (6, StoreErrorReason::SchemaTooNew),
+        (5, StoreErrorReason::MigrationFailure),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let path = store_in(&directory);
+        StoreWriter::open(&path, &clock()).unwrap().quiesce().unwrap();
+        change(
+            &path,
+            &format!(
+                "DROP TABLE usage_store_metadata; CREATE TABLE usage_store_metadata (name TEXT PRIMARY KEY);
+                 INSERT INTO usage_store_metadata VALUES ('kept'); PRAGMA user_version = {version}"
+            ),
+        );
+        let shape = |path: &Path| -> (i64, i64, String) {
+            let query =
+                "SELECT user_version, (SELECT count(*) FROM sqlite_schema), (SELECT name FROM usage_store_metadata)
+                 FROM pragma_user_version";
+            let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+            Connection::open(path).unwrap().query_row(query, [], read).unwrap()
+        };
+        let before = shape(&path);
+        assert_eq!(reason_of(&path), reason);
+        assert_eq!(shape(&path), before, "{version}");
+    }
+}
+
 #[test]
 fn what_is_no_database_is_told() {
     let directory = TempDir::new().unwrap();
@@ -232,6 +262,42 @@ fn a_failed_transaction_leaves_nothing_and_the_writer_usable() {
         contents_of(&path)["metadata"][0],
         json!({ "key": "generation", "value": 1 })
     );
+}
+
+/// SQLite can undo a transaction by itself, as when the disk is full. What failed is told then, and not that there is no
+/// transaction to undo any more.
+#[test]
+fn a_transaction_that_sqlite_undid_tells_why_and_leaves_the_writer_usable() {
+    let directory = TempDir::new().unwrap();
+    let path = store_in(&directory);
+    let mut writer = StoreWriter::open(&path, &clock()).unwrap();
+    change(
+        &path,
+        "CREATE TRIGGER refused BEFORE INSERT ON usage_store_metadata WHEN NEW.key = 'second'
+         BEGIN SELECT RAISE(ROLLBACK, 'the store refused the second one'); END",
+    );
+    let insert = "INSERT INTO usage_store_metadata VALUES (?, 1)";
+    let mut write = |names: &[&str]| {
+        writer.transaction("write", |transaction| {
+            for name in names {
+                transaction.execute(insert, [name])?;
+            }
+            Ok(())
+        })
+    };
+    let error = write(&["first", "second"]).unwrap_err();
+    assert_eq!(error.reason(), StoreErrorReason::StorageFailure);
+    assert!(
+        error.to_string().contains("the store refused the second one"),
+        "{error}"
+    );
+    write(&["third"]).unwrap();
+    let names = contents_of(&path)["metadata"].as_array().unwrap().clone();
+    let names = names.iter().map(|row| row["key"].as_str().unwrap());
+    let written: Vec<_> = names
+        .filter(|name| ["first", "second", "third"].contains(name))
+        .collect();
+    assert_eq!(written, ["third"]);
 }
 
 #[test]

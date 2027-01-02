@@ -13,6 +13,8 @@ use reqwest::redirect::Policy;
 use reqwest::{Method, RequestBuilder, Response};
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
+/// What [`Client::complete`] is told to stop with, for a program that has no other use for its crate.
+pub use tokio_util::sync::CancellationToken;
 
 use crate::changes::Changes;
 use crate::command::Command;
@@ -43,6 +45,8 @@ pub struct Timing {
     pub event_idle: Duration,
     /// Before it connects again.
     pub reconnect: Duration,
+    /// For the engine to take a command back that nobody waits for any more.
+    pub cancellation: Duration,
 }
 
 impl Default for Timing {
@@ -51,6 +55,7 @@ impl Default for Timing {
             request: Duration::from_secs(15),
             event_idle: Duration::from_secs(15),
             reconnect: Duration::from_millis(250),
+            cancellation: Duration::from_secs(1),
         }
     }
 }

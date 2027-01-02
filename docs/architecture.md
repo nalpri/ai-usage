@@ -11,11 +11,16 @@ web server's oRPC contract.
 ## Local topology
 
 ```text
+       ┌────────── one Session, when its panel opens ───────────┐
+       │                                                        ▼
 Local histories ──► usage engine ──► usage SQLite store ◄── web server ◄── browser
                           ▲                  ▲
                           │                  └──────────── CLI and MCP
                           └── commands from web server, CLI and MCP
 ```
+
+The web server opens a local history itself for one purpose, the
+[panel of a Session](#history-of-a-session).
 
 ### Why this design
 
@@ -175,7 +180,8 @@ IDs. The engine rechecks containment, identity, ownership and size.
 
 The web server binds to `127.0.0.1` and trusts **every process that can
 reach that port**, including other local users and agents with loopback access.
-They can read reports and perform UI actions, including worker launches.
+They can read reports and the local histories of the Sessions in them, and perform
+UI actions, including worker launches.
 The engine token protects direct control requests. It does not authenticate
 callers of the web server.
 
@@ -205,6 +211,28 @@ the JSON envelope and the structure of each successful result at the RPC
 boundary. The server and browser also check that the result answers the
 request, including its revision and fingerprint.
 
+### History of a Session
+
+The page names a row of a revision, never a file or a Session of a harness. The
+web server opens a history only when this machine read that row and its harness
+keeps a chronology. The result covers that Session. To find it and to tell its
+parts apart, the read still opens other files:
+
+- **Codex:** every rollout named after the Session, since copies exist. Then its
+  database, for the metadata of the Session, its ancestors and its children. Then
+  the rollouts of its ancestors, 32 at most and 128 MiB of them in all.
+- **Claude Code:** every transcript with the name of the Session, and the metadata
+  files of the subagents beside each. The TypeScript server also reads the Git
+  configuration of the last project folder.
+- **OpenCode:** the databases that all its Sessions share, one after the other until
+  one of them has the Session. The titles of its children come from there too.
+
+This boundary keeps one request to one Session. It does not protect the histories
+from another program of the same user, which can read and change them without the
+web server. It does not contain a defect that ends the whole process either. A read
+that takes all the memory or overflows the stack ends the web server, and with it
+the answers to every other page.
+
 ### Supervision and build outputs
 
 [Development](development.md) describes the supervised engine and web tasks,
@@ -233,8 +261,7 @@ Use [Public package interfaces](public-package-interfaces.md) for import paths.
 The crates under `crates/` port the engine, the store, the reports, the web API,
 the CLI and the MCP server to Rust ([plan 163](../plans/163-rust-backend-and-static-web.md)).
 They stand beside the packages above. No script, launcher or build of the
-current application starts or bundles them, and a program that is not ported yet exits
-with status 64 without touching anything. The TypeScript application remains the
+current application starts or bundles them. The TypeScript application remains the
 product and the specification.
 
 The layers follow the ownership above, and a crate depends only on lower ones:
@@ -243,7 +270,7 @@ The layers follow the ownership above, and a crate depends only on lower ones:
 | --- | --- |
 | Programs | `ai-usage-engine`, `ai-usage-web`, `ai-usage-cli`, `ai-usage-mcp`, `ai-usage-seams` |
 | Work | `ai-usage-work` |
-| Reports and writer | `ai-usage-reports`, `ai-usage-store-writer` |
+| Reports, histories and writer | `ai-usage-reports`, `ai-usage-session-detail`, `ai-usage-store-writer` |
 | Access | `ai-usage-control`, `ai-usage-sources`, `ai-usage-store` |
 | Configuration and API types | `ai-usage-config`, `ai-usage-contract` |
 | Skills | `ai-usage-skills` |
@@ -251,9 +278,13 @@ The layers follow the ownership above, and a crate depends only on lower ones:
 
 Only the engine writes, so only `ai-usage-engine` depends on the writer, along
 with `ai-usage-seams`, which exists for the [verification harness](verification-harness.md)
-and in no production build. The web server, the CLI and the MCP server cannot
-reach the sources, even through another crate. SQLite itself is open to the
-store, the writer and the sources, which read the database of a harness.
+and in no production build. The CLI and the MCP server cannot reach the sources,
+even through another crate. The web server can through `ai-usage-session-detail`
+alone, which has a single read: the chronology of one Session. It refuses a history
+that names another Session than the one asked for, and the check holds a list of all
+that it makes public. That crate cannot reach the store, so the web server is what
+holds a Session against the report before it asks for one. SQLite itself is open to
+the store, the writer and the sources, which read the database of a harness.
 
 The check refuses a list of known database, runtime and network crates below the
 domain. That is no guarantee: another crate can do the same, and the check does
@@ -302,6 +333,21 @@ through `/api/source-control/command`. A page learns that a command was taken,
 not how it ended. Both ends speak the private protocol of the engine, so either
 web server works with either engine.
 
+The panel of a Session shows what its harness wrote down of it, which the web server reads
+when it is asked, as the TypeScript server does. The anchor and the identity of the machine
+come from one snapshot of the store, which is given back before a history is opened. Two
+histories at most are read at once, on threads of their own, so that a long one holds up
+neither the panel of another page nor any other request, and the engine keeps most of the
+disk. Only the databases of OpenCode are read one after the other. A page that leaves gives
+its read up, and so does a server that has to stop. What is wrong with a history is told
+without a word of it, also where a program would tell its own defects.
+
+The files of the [Skills](skills-management.md) are the ones that the web server changes
+itself, as in the TypeScript server. Four requests at most work on them at once, on threads
+of their own, because another program may have one of these files for a while. What has begun
+is done even when its page leaves, and a server that has to stop waits up to ten seconds
+for it.
+
 A file of another machine goes the same way as in the TypeScript server. The web
 server leaves it in the inbox of the engine, private to its owner, and sends the
 command with its name. The engine takes the file away once it has read it, and the
@@ -318,8 +364,13 @@ read histories: none of them runs and no report is published until it is taken i
 So a run that is asked for afterwards finds the copy, and no database is closed that
 a source reads just then.
 
-The command line has `quota`, `report`, `machine`, `projects`, `merge`, `snapshot`
-and `cursor`. Every other command exits with status 64 before it touches anything.
+The command line has the nine commands of the TypeScript one: `report`, `quota`,
+`snapshot`, `merge`, `machine`, `projects`, `cursor`, `work` and `delegation`. A line
+that begins with none of them is one for `report`. What a command does not know ends it
+with status 1 before it touches anything, unless `--help` or
+`-h` is in the line as well.
+`work context`, `delegation list` and `delegation status` only read the store. The other
+commands of `delegation` need an engine that runs already, and start none.
 `merge` reads the names and the groups that people gave their projects from the
 served revision, when there is one, and never makes a store. `snapshot`, and
 `merge` and `projects list` with `--local`, have the engine read the histories
@@ -361,8 +412,8 @@ extensions. Stored readers continue accepting earlier valid facts.
   The query check recognizes direct calls, common destructuring and constructor
   imports. Review indirect calls and new data identities when changing query code.
 - `bun run check:rust` checks the [layers of the crates](../tools/check-rust-boundaries.ts),
-  where the `verification` feature may be, and that versions and lints come from
-  the workspace.
+  what `ai-usage-session-detail` makes public, where the `verification` feature may
+  be, and that versions and lints come from the workspace.
 - After building, `bun run test:web-client-manifest` checks the
   [actual client modules](../tools/check-web-client-manifest.ts) for server,
   storage and runtime dependencies.

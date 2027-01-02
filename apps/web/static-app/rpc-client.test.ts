@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { isDefinedError, ORPCError } from '@orpc/client';
+// What the TypeScript application answered to the questions of the tests of the Rust server.
+import golden from '../../../crates/ai-usage-web/tests/golden/review-commands.json';
+import details from '../../../crates/ai-usage-web/tests/golden/session-detail.json';
 import { isExpectedPrefetchFailure } from '../src/lib/features/shell/prefetch-errors';
 import { createBrowserWebRpcClient, createLimitedWebRpcClient, UnreadableAnswerError } from './rpc-client';
 
@@ -50,6 +53,57 @@ const refusalOf = async (call: Promise<unknown>): Promise<ORPCError<string, unkn
   }
   throw new Error('It did not fail as a procedure of the contract does.');
 };
+
+const JOB = '10000000-0000-4000-8000-000000000001';
+const TARGET = { harness: 'codex' as const, sourceSessionId: 'session-one' };
+type Rpc = ReturnType<typeof createBrowserWebRpcClient>;
+/** What a page asks for each command of a review or a delegation. */
+const COMMANDS: Readonly<Record<string, (rpc: Rpc) => Promise<unknown>>> = {
+  'delegation/cancel': (rpc) => rpc.delegation.cancel({ jobId: JOB }),
+  'delegation/recordAcceptance': (rpc) =>
+    rpc.delegation.recordAcceptance({ jobId: JOB, note: 'Two findings kept.', verdict: 'accepted' }),
+  'delegation/saveSettings': (rpc) =>
+    rpc.delegation.saveSettings({
+      delegation: {
+        models: [],
+        rules: [{ effect: 'forbid', id: 'never', match: { checkoutPath: '/fixture/secret' } }],
+      },
+      executors: [
+        {
+          accountScope: 'work',
+          declaredAt: '2026-07-15T12:00:00.000Z',
+          harness: 'claude-code',
+          subscription: 'verified',
+        },
+      ],
+      expectedRevision: '0123456789abcdef',
+      reviewTargets: [{ checkoutPath: '/fixture/shop', label: 'The shop' }],
+    }),
+  'delegation/simulate': (rpc) =>
+    rpc.delegation.simulate({
+      checkoutPath: '/fixture/shop',
+      objective: 'Review the parser',
+      scope: { commit: 'HEAD', kind: 'commit' },
+      taskCategory: 'correctness',
+    }),
+  'workAttempts/release': (rpc) => rpc.workAttempts.release({ attemptId: 'attempt-one' }),
+  'workAttempts/start': (rpc) =>
+    rpc.workAttempts.start({ action: 'read-only-review', candidateId: 'claude-code|work|large', target: TARGET }),
+  'workAttempts/stop': (rpc) => rpc.workAttempts.stop({ attemptId: 'attempt-one' }),
+  'workRouting/qualify': (rpc) => rpc.workRouting.qualify({ target: TARGET }),
+};
+const askFor = (operation: string): Promise<unknown> => {
+  const ask = COMMANDS[operation];
+  if (ask === undefined) {
+    throw new Error(`No page asks for ${operation} here.`);
+  }
+  return ask(createBrowserWebRpcClient());
+};
+interface Exchange {
+  readonly answer?: unknown;
+  readonly operation: string;
+  readonly status?: number;
+}
 
 describe('the client of the static pages', () => {
   test('asks the generated API and gives its answer', async () => {
@@ -107,6 +161,192 @@ describe('the client of the static pages', () => {
     expect(requests).toEqual([{ body: {}, owner: null, path: '/api/v1/report/revisionManifest' }]);
   });
 
+  test.each([
+    { effort: null, managedSettings: 'absent', model: null, safeMode: true, settingSources: [], tools: ['Read'] },
+    {
+      accountFingerprint: '0123456789abcdef',
+      approvalPolicy: 'never',
+      effort: null,
+      externalTools: 'disabled',
+      kind: 'codex-app-server',
+      managedPolicy: 'inherited',
+      model: 'gpt-5.4',
+      networkAccess: false,
+      sandbox: 'read-only',
+    },
+  ])('gives what either client of a review was started with: %j', async (members) => {
+    const reviews = {
+      attempts: [
+        {
+          acceptance: 'pending',
+          attemptId: 'review-one',
+          candidateId: 'candidate-one',
+          declared: null,
+          durationMs: null,
+          endedAt: null,
+          executorHarness: 'codex',
+          exitCode: null,
+          failureReason: null,
+          guarantee: { cliVersion: '1.2.3', ...members },
+          machineId: 'machine-one',
+          nativeSessionId: null,
+          nativeSessionRowId: null,
+          nativeTurnId: null,
+          numTurns: null,
+          requestedAt: HISTORY.generatedAt,
+          reservation: { held: true, releasedAt: null, releaseEvidence: null },
+          resultExcerpt: null,
+          resultKind: null,
+          scope: null,
+          startedAt: null,
+          state: 'running',
+          stopConfirmedAt: null,
+          stopRequestedAt: null,
+          target: {
+            checkoutOrigin: null,
+            checkoutPath: null,
+            desktopSessionId: null,
+            harness: 'codex',
+            projectLabel: null,
+            sessionTitle: null,
+            sourceSessionId: 'parser',
+          },
+          updatedAt: HISTORY.generatedAt,
+          validations: [],
+        },
+      ],
+      generatedAt: HISTORY.generatedAt,
+      skipped: 0,
+      target: null,
+      truncated: false,
+      unreadable: [],
+    };
+    answer = () => Promise.resolve(Response.json(reviews));
+    const request = { target: { harness: 'codex', sourceSessionId: 'parser' } };
+    expect<unknown>(await createBrowserWebRpcClient().workAttempts.list(request)).toEqual(reviews);
+    expect(requests).toEqual([{ body: request, owner: null, path: '/api/v1/workAttempts/list' }]);
+  });
+
+  test('asks for each command of a review or a delegation, and gives its answer', async () => {
+    expect(golden.usual.map(({ operation }) => operation).toSorted()).toEqual(Object.keys(COMMANDS));
+    for (const { answer: told, operation, request } of golden.usual) {
+      requests = [];
+      answer = () => Promise.resolve(Response.json(told));
+      expect<unknown>(await askFor(operation)).toEqual(told);
+      expect(requests).toEqual([{ body: request, owner: null, path: `/api/v1/${operation}` }]);
+    }
+  });
+
+  test('gives a page all that the application says of such a command', async () => {
+    const count = { given: 0, invalid: 0, longer: 0, refused: 0 };
+    const exchanges: readonly Exchange[] = [...golden.questions, ...golden.outputs, ...golden.engines, ...golden.waits];
+    for (const { answer: told, operation, status } of exchanges) {
+      if (told === undefined) {
+        // This question is sent to the engine.
+        continue;
+      }
+      answer = () => Promise.resolve(Response.json(told, { status: status ?? 200 }));
+      if (status === 200) {
+        expect<unknown>(await askFor(operation)).toEqual(told);
+        count.given += 1;
+        continue;
+      }
+      const refusal = await refusalOf(askFor(operation));
+      const { code, data, message } = (told as { readonly error: ORPCError<string, unknown> }).error;
+      if (code === 'Unavailable' && message.length > 512) {
+        // The API describes shorter words for this one, and the engine has no such words.
+        expect(refusal).toMatchObject({ code: 'IncompatibleAnswer', defined: false, status });
+        count.longer += 1;
+        continue;
+      }
+      expect(refusal).toMatchObject({ code, data, message, status });
+      expect(isDefinedError(refusal)).toBe(status === 500);
+      count[status === 500 ? 'refused' : 'invalid'] += 1;
+    }
+    expect(count.given).toBeGreaterThan(50);
+    expect(count.invalid).toBeGreaterThan(200);
+    expect(count.refused).toBeGreaterThan(150);
+    expect(count.longer).toBe(1);
+  });
+
+  test('gives a page the chronology of a Session, or why there is none, as the application tells it', async () => {
+    const request = { revision: 'revision-one', rowId: 'row-one' };
+    const ask = () => createBrowserWebRpcClient().session.detail(request);
+    const count = { given: 0, invalid: 0 };
+    const exchanges: readonly Omit<Exchange, 'operation'>[] = details.exchanges;
+    for (const { answer: told, status } of exchanges) {
+      if (told === undefined) {
+        // It is too long to be kept.
+        continue;
+      }
+      answer = () => Promise.resolve(Response.json(told, { status: status ?? 200 }));
+      if (status === 200) {
+        expect<unknown>(await ask()).toEqual(told);
+        count.given += 1;
+        continue;
+      }
+      expect(await refusalOf(ask())).toMatchObject({ code: 'BAD_REQUEST', defined: false, status });
+      count.invalid += 1;
+    }
+    expect(count.given).toBeGreaterThan(70);
+    expect(count.invalid).toBeGreaterThan(5);
+    expect(requests[0]).toEqual({ body: request, owner: null, path: '/api/v1/session/detail' });
+
+    const { answer: told, status } = details.failed;
+    answer = () => Promise.resolve(Response.json(told, { status }));
+    expect(await refusalOf(ask())).toMatchObject({ ...told.error, defined: true, status });
+  });
+
+  test('tells what came of a save: the text that is there now, or why nothing was saved', async () => {
+    const request = { baseSha256: 'a'.repeat(64), content: 'Notes.\n', skillName: 'write-notes' };
+    const document = {
+      content: request.content,
+      path: '/library/skills/write-notes/SKILL.md',
+      sha256: 'b'.repeat(64),
+      skillName: request.skillName,
+    };
+    const snapshot = {
+      config: {},
+      configured: false,
+      diagnostics: [],
+      nativeRuleFindings: [],
+      projections: [],
+      skills: [],
+      sourceState: { skillEnabledByName: {}, version: 1 },
+      summary: {
+        activeSkillCount: 0,
+        diagnosticCount: 0,
+        healthyProjectionCount: 0,
+        skillCount: 0,
+        targetCount: 0,
+        unhealthyProjectionCount: 0,
+        unmanagedEntryCount: 0,
+      },
+      targets: [],
+      unmanagedEntries: [],
+    };
+    const save = () => createBrowserWebRpcClient().skills.saveManagedMarkdown(request);
+    for (const result of [{ document, snapshot }, { reason: 'conflict' }]) {
+      answer = () => Promise.resolve(Response.json(result));
+      expect<unknown>(await save()).toEqual(result);
+    }
+    expect(requests[0]).toEqual({ body: request, owner: null, path: '/api/v1/skills/saveManagedMarkdown' });
+    const reason = 'conflict';
+    const unclear = [
+      {},
+      { document },
+      { snapshot },
+      { document, reason },
+      { reason, snapshot },
+      { document, reason, snapshot },
+    ];
+    for (const result of unclear) {
+      answer = () => Promise.resolve(Response.json(result));
+      const unread: unknown = await save().catch((error: unknown) => error);
+      expect(unread, Object.keys(result).join()).toBeInstanceOf(UnreadableAnswerError);
+    }
+  });
+
   test('says who asks, as the current client does', async () => {
     await createBrowserWebRpcClient('web-query-browser').quota.history(RANGE);
     expect(requests).toMatchObject([{ owner: 'web-query-browser' }]);
@@ -148,20 +388,11 @@ describe('the client of the static pages', () => {
     expect(isExpectedPrefetchFailure(failure)).toBe(true);
   });
 
-  test('fails an operation that the server does not have, and names it', async () => {
+  test('asks whether the server measures', async () => {
     const rpc = createBrowserWebRpcClient();
-    expect(await refusalOf(rpc.delegation.settings({}))).toMatchObject({
-      code: 'Unavailable',
-      defined: true,
-      message: 'This server does not answer delegation.settings yet.',
-    });
-    // This one declares no such error, so its page tells a failure of the server.
-    expect(await refusalOf(rpc.runtime.reportPerfEnabled({}))).toMatchObject({
-      code: 'Unavailable',
-      defined: false,
-      status: 501,
-    });
-    expect(requests).toEqual([]);
+    answer = () => Promise.resolve(Response.json(true));
+    expect(await rpc.runtime.reportPerfEnabled({})).toBe(true);
+    expect(requests).toEqual([{ body: {}, owner: null, path: '/api/v1/runtime/reportPerfEnabled' }]);
   });
 
   test('gives up with the caller', async () => {

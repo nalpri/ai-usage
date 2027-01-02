@@ -10,12 +10,16 @@
 //! and of the support are made through it.
 
 mod coverage;
+pub mod delegations;
 mod error;
+pub mod executors;
 pub mod local_context;
 pub mod local_machine;
+pub mod local_projects;
 mod local_time;
 pub mod machine_fleet;
 pub mod merge_bundle;
+pub mod native_sessions;
 pub mod peer_bundle;
 pub mod private_files;
 pub mod projects;
@@ -26,12 +30,15 @@ pub mod report_breakdown;
 pub mod report_overview;
 pub mod report_support;
 pub mod report_warning;
+pub mod reviews;
 pub mod row_savings;
 pub mod schema;
 pub mod served;
+pub mod session_anchor;
 pub mod session_filter;
 pub mod session_read;
 pub mod session_row;
+pub mod skills;
 mod snapshot;
 pub mod source_row;
 pub mod text_order;

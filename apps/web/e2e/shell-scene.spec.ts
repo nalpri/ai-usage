@@ -7,6 +7,7 @@ import {
   waitForFocusedReportSettled,
   waitForHydratedNavigation,
 } from './browser-test';
+import { apiPath } from './web-api';
 
 /**
  * The ridgeline scene behind the shell (`ridgeline-scene.svelte`): the inert artwork and its separate range inspector.
@@ -353,9 +354,8 @@ test.describe('in the dark scheme', () => {
     const month = await settledKey(page);
     const ranges: string[] = [];
     page.on('request', (request) => {
-      const url = new URL(request.url());
-      if (url.pathname === '/rpc/report/activityRange') {
-        ranges.push(url.search);
+      if (new URL(request.url()).pathname === apiPath('report/activityRange')) {
+        ranges.push(request.postData() ?? '');
       }
     });
     // A change of period in the page: the scene asks for that selection and draws it.
@@ -365,7 +365,7 @@ test.describe('in the dark scheme', () => {
     const week = await settledKey(page);
     expect(week).not.toBe(month);
     expect(groundOf(week)).toBe(groundOf(month));
-    expect(ranges.some((search) => decodeURIComponent(search).includes('"range":"7d"'))).toBe(true);
+    expect(ranges.some((asked) => asked.includes('"range":"7d"'))).toBe(true);
     expect(await strokesAboveGround(page, groundOf(week))).toBeGreaterThan(MIN_STROKE_PIXELS);
     // A document opened on a selection is drawn from it: a harness nobody used lies flat.
     await openHydratedReport(page, `/?harness=${encodeURIComponent(JSON.stringify(['No such harness']))}`);

@@ -1,12 +1,10 @@
 import { test as base, expect, type Page, type Route } from '@playwright/test';
 import { quietMachineTest } from './machine-test';
-import { answersReader, test } from './quiet-page';
+import { answersReader, newestRevision, test } from './quiet-page';
 import { staticSessions } from './report-fixture';
+import { ROUTE, WAITING } from './review-fixture';
 
-/**
- * What a reader sees while an address of the static pages is opened. The application in use sends its page whole, so its
- * reader waits for the document, and these scenarios are not among those that hold for both.
- */
+/** What a reader sees while an address is opened. */
 
 const START = /\/report\/revisionBootstrap\b/;
 const OVERVIEW = /\/report\/focusedOverview\b/;
@@ -16,6 +14,8 @@ const QUOTAS = /\/quota\/history\b/;
 const NAMES = /\/campaign\/labelOverrides\b/;
 const LIST = /\/session\/page\b/;
 const MACHINES = /\/sync\/fleet\b/;
+const ATTENTION = /\/work\/attention\b/;
+const SETTINGS = /\/delegation\/settings\b/;
 const PROVIDER_OF_THE_RAIL = /Codex.*71/;
 const OF_THE_API = /\/api\/v1\/([a-zA-Z/]+)/;
 const LOADING = 'Loading ai-usage…';
@@ -25,8 +25,8 @@ const NO_ANSWER = 'The web server did not answer within 40 seconds.';
 const navigation = (page: Page) => page.getByRole('navigation', { name: 'Report views' });
 
 /** The activity that the shell draws behind its pages, with the report that it is of. */
-const showsActivity = (page: Page) =>
-  expect(page.locator('[data-ridgeline-scene]')).toHaveAttribute('data-activity-revision', 'revision-one');
+const showsActivity = async (page: Page): Promise<void> =>
+  expect(page.locator('[data-ridgeline-scene]')).toHaveAttribute('data-activity-revision', await newestRevision(page));
 
 const heading = (page: Page, name: string) => page.getByRole('heading', { level: 1, name });
 
@@ -53,6 +53,8 @@ test('a document says that it loads until its page has the first answers', async
     ['/observatory', 'Observatory', START],
     ['/campaigns', 'Campaigns', START],
     ['/sync', 'Sync', MACHINES],
+    ['/work/sessions', 'Session intake', ATTENTION],
+    ['/delegation', 'Delegation', SETTINGS],
   ] as const) {
     const answer = await hold(page, operation);
     await page.goto(address);
@@ -241,6 +243,8 @@ for (const [address, unanswered, operation, figures] of [
   ['/observatory', 'the report', START, '173k observed tokens across 7 sessions.'],
   ['/observatory', 'the breakdown', BREAKDOWN, '173k observed tokens across 7 sessions.'],
   ['/sync', 'the list of machines', MACHINES, 'Current machine'],
+  ['/work/sessions', 'what waits', ATTENTION, WAITING.question],
+  ['/delegation', 'the settings', SETTINGS, ROUTE],
 ] as const) {
   test(`${address} says that ${unanswered} does not come, and Retry reads it`, async ({ page }) => {
     const answer = await hold(page, operation);
@@ -311,12 +315,12 @@ for (const [address, operation, figures] of [
 
 quietMachineTest('an Observatory whose report expires while it opens shows the next one', async ({ machine, page }) => {
   const expiresAt = new Date(Date.now() + 3000);
-  await machine.publish('revision-one', (now) => staticSessions(now).slice(0, 1), expiresAt);
+  await machine.publish((now) => staticSessions(now).slice(0, 1), expiresAt);
   const answer = await hold(page, BREAKDOWN);
   const asked = page.waitForRequest(BREAKDOWN);
   await page.goto('/observatory');
   await asked;
-  await machine.publish('revision-two', (now) => staticSessions(now).slice(0, 4));
+  await machine.publish((now) => staticSessions(now).slice(0, 4));
   await expect.poll(() => Date.now()).toBeGreaterThan(expiresAt.getTime());
   answer();
   await expect(page.getByRole('main')).toContainText('across 4 sessions.');

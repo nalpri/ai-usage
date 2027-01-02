@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
-import { expect, openHydratedReport, reportViewsFor, test } from './browser-test';
+import { expect, openHydratedReport, reportViewsFor, test, waitForHydratedReport } from './browser-test';
+import { apiRoute } from './web-api';
 
 const DRAW_CLASS = /draw/;
 const SORT_URL = /sort=cost/;
@@ -35,11 +36,23 @@ const observeTransitions = async (page: Page): Promise<void> => {
   });
 };
 
+const runningAnimations = (page: Page): Promise<number> => page.evaluate(() => document.getAnimations().length);
+
 test('shell transitions preserve geometry and do not replay the stroke entrance', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await observeTransitions(page);
-  const response = await openHydratedReport(page);
-  expect(await response?.text()).toContain('draw');
+  // The page comes with the quotas. Until they are there, the document has its words, and nothing in it moves.
+  const quotas = Promise.withResolvers<void>();
+  await page.route(apiRoute('quota/history'), async (route) => {
+    await quotas.promise;
+    await route.fallback();
+  });
+  await page.goto('/');
+  await expect(page.getByText('Loading ai-usage…')).toBeVisible();
+  await expect(page.locator('[data-workspace-atmosphere]')).toHaveCount(0);
+  await expect.poll(() => runningAnimations(page)).toBe(0);
+  quotas.resolve();
+  await waitForHydratedReport(page);
   const header = page.locator('[data-workspace-header]');
   const initialHeight = await header.evaluate((element) => element.getBoundingClientRect().height);
   const initialContour = await header.locator('path').first().getAttribute('d');
@@ -93,19 +106,20 @@ test('shell transitions preserve geometry and do not replay the stroke entrance'
   await expect(page.locator('[data-workspace-atmosphere]')).toBeHidden();
 });
 
-test.describe('server-rendered atmosphere without JavaScript', () => {
-  test.use({ javaScriptEnabled: false });
-  test('finishes its CSS entrance and stays static for reduced motion and print', async ({ page }) => {
-    await page.goto('/');
-    const path = page.locator('[data-workspace-atmosphere] path').last();
-    await expect(path).toHaveCSS('stroke-dashoffset', '0px');
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await expect(path).toHaveCSS('animation-name', 'none');
-    await expect(path).toHaveCSS('stroke-dashoffset', '0px');
-    await page.emulateMedia({ media: 'print' });
-    await expect(page.locator('[data-workspace-header]')).toHaveCSS('min-height', '0px');
-    await expect(page.locator('[data-workspace-atmosphere]')).toBeHidden();
-  });
+test('the atmosphere finishes its CSS entrance and stays static for reduced motion and print', async ({ page }) => {
+  const path = page.locator('[data-workspace-atmosphere] path').last();
+  await openHydratedReport(page);
+  await expect(path).toHaveCSS('stroke-dashoffset', '0px');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(path).toHaveCSS('animation-name', 'none');
+  await expect(path).toHaveCSS('stroke-dashoffset', '0px');
+  // A reader who wants less motion has no entrance to wait for: the lines are whole as soon as the page is there.
+  await page.reload();
+  await expect(path).toHaveCSS('animation-name', 'none');
+  await expect(path).toHaveCSS('stroke-dashoffset', '0px');
+  await page.emulateMedia({ media: 'print' });
+  await expect(page.locator('[data-workspace-header]')).toHaveCSS('min-height', '0px');
+  await expect(page.locator('[data-workspace-atmosphere]')).toBeHidden();
 });
 
 for (const width of [1280, 390]) {

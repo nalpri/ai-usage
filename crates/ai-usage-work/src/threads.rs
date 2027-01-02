@@ -5,6 +5,7 @@
 
 pub mod detail;
 mod gathering;
+pub mod given;
 mod history;
 mod markers;
 pub mod reading;
@@ -25,10 +26,11 @@ use ai_usage_store::work::threads::{self, Counts, PageQuery};
 use ai_usage_store::work::tickets::{self, Assigned, Suggestion};
 use ai_usage_store::{StoreError, StoreSnapshot};
 
-use self::gathering::Gathered;
+use self::gathering::{Found, Gathered};
 pub use self::history::StepOf;
 use self::reading::Reading;
 use self::requests::Request;
+use self::sources::Runs;
 pub use self::sources::SourceStatus;
 pub use self::volume::Volume;
 
@@ -190,13 +192,7 @@ pub fn list(snapshot: &StoreSnapshot, query: &PageQuery, now: Instant) -> Result
                 .tasks
                 .iter()
                 .map(|task| task.assemble(&gathered.facts, now, &order));
-            let found = tasks.collect::<Result<Vec<_>, _>>()?;
-            let sources = sources::of_tasks(&runs, &machine_id, &found);
-            let rows = found.into_iter().map(|found| Row {
-                reading: reading::read(&found.task, &sources, now),
-                task: found.task,
-            });
-            Ok((rows.collect(), sources))
+            Ok(page_of(tasks.collect::<Result<_, _>>()?, &runs, &machine_id, now))
         })?;
         (rows, sources, skipped_events)
     };
@@ -222,6 +218,16 @@ pub fn list(snapshot: &StoreSnapshot, query: &PageQuery, now: Instant) -> Result
         sources,
         skipped_events,
     })
+}
+
+/// The tasks of a page, each read by what the page says of its sources.
+fn page_of(found: Vec<Found>, runs: &Runs, machine_id: &str, now: Instant) -> (Vec<Row>, Vec<SourceStatus>) {
+    let sources = sources::of_tasks(runs, machine_id, &found);
+    let rows = found.into_iter().map(|found| Row {
+        reading: reading::read(&found.task, &sources, now),
+        task: found.task,
+    });
+    (rows.collect(), sources)
 }
 
 /// Tells what is known of the issue that each item names. The site is not looked at: whatever it is, the issue of that name

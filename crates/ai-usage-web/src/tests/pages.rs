@@ -183,11 +183,7 @@ async fn pages_take_nothing_from_the_api_nor_from_its_guard() {
 async fn a_page_leaves_its_closing_slash() {
     let directory = directory_of_pages().unwrap();
     let mut server = Server::of_pages(&directory).await;
-    server.client = Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    server.client = following_nothing();
     for (path, location) in [
         ("/quotas/", Some("/quotas")),
         ("/sessions/a/?tab=b&c=%2F", Some("/sessions/a?tab=b&c=%2F")),

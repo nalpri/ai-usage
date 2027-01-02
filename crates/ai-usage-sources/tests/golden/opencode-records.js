@@ -66,7 +66,10 @@ const MODELS = [
   ...['gpt-5.5', 'gpt-5.5', 'gpt-5.3-codex', 'claude-sonnet-4-5', 'claude-opus-4-6', 'minimax-m3', 'big-pickle'],
   ...['deepseek-chat', 'deepseek-v4-flash', 'openai/gpt-5.5', 'qwen-free', 'b/c', '', ' gpt-5.5', 'x'.repeat(512)],
 ];
-const DATES = ['"2026-08-20T10:00:05.250Z"', '"x"', '1.5', 'null', '8640000000000001', '-5', 'true', '{}', '1e400'];
+const DATES = [
+  ...['"2026-08-20T10:00:05.250Z"', '"7/15/2026 13:00 GMT+0200"', '"2026-07"', '"5 GMT"', '"x"'],
+  ...['1.5', 'null', '8640000000000001', '-5', 'true', '{}', '1e400'],
+];
 const date = (at, odds) => (chance(odds) ? pick([...DATES, undefined]) : String(at));
 const COSTS = ['0', '0', '0.5', '0.1', '0.0123', '2', '3.7e-5'];
 const cost = (odds) =>
@@ -123,13 +126,64 @@ const TYPES = [
 ];
 const TOOL = { type: 'tool', tool: 'read', name: 'read', state: { status: 'completed' } };
 const PARTS = [
-  ...[TOOL, TOOL, { ...TOOL, tool: 'skill', name: 'skill' }, { type: 'text', text: 'Go' }, { type: 'file' }],
+  ...[TOOL, TOOL, { type: 'text', text: 'Go' }, { type: 'file' }],
   ...[
     { type: 'text', synthetic: true },
     { type: 'text', synthetic: false },
     { type: 'reasoning', text: 'So' },
   ],
 ];
+
+const SKILLS = ['deploy', 'deploy', 'review', 'code-review'];
+const ODD_NAMES = ['""', '" "', '" review\\n"', '7', 'null', undefined, text('é'.repeat(512)), text('é'.repeat(513))];
+const ODD_STATES = ['null', '[]', '7', '{}', '"completed"', '1e400', undefined];
+/** A member as it should be, or now and then as it should not. */
+const mostly = (odds, value, others) => (chance(odds) ? pick(others) : value);
+/**
+ * A call of the tool that loads a Skill, as JSON. There are few ids, so that two calls have the same one now and then, in
+ * one database or in two.
+ */
+const useOf = ({ at, odds, isCurrent }) => {
+  const id = mostly(odds, text(`call_${below(40)}`), [...ODD_NAMES, text(` call_${below(40)} `)]);
+  const skill = () => mostly(odds, text(pick(SKILLS)), ODD_NAMES);
+  const directory = () => mostly(odds, text(`{home}/skills/${pick(SKILLS)}`), [...ODD_NAMES, text('/x'.repeat(2049))]);
+  const state = [
+    ['status', mostly(odds, text(pick(['completed', 'completed', 'error', 'running'])), ['true', undefined])],
+    ['input', mostly(odds, written([['name', skill()]]), ODD_STATES)],
+    [
+      'metadata',
+      maybe(0.8, () => {
+        const said = written([
+          ['name', skill()],
+          ['dir', maybe(0.9, directory)],
+        ]);
+        return mostly(odds, said, ODD_STATES);
+      }),
+    ],
+    ['time', maybe(0.7, () => mostly(odds, written([['start', date(at, odds)]]), ODD_STATES))],
+    ['output', text('# What to do')],
+  ];
+  return written([
+    ['type', '"tool"'],
+    ...(isCurrent ? [['name', '"skill"']] : [['tool', '"skill"']]),
+    [isCurrent ? 'id' : 'callID', id],
+    ['state', mostly(odds / 4, written(state), ODD_STATES)],
+    ['time', maybe(isCurrent ? 0.9 : 0.1, () => written([['created', date(at + 1, odds)]]))],
+    // Another name, or one that is there twice.
+    ...(chance(odds / 2)
+      ? [
+          pick([
+            ...['tool', 'name', 'type'].map((name) => [name, pick(['"read"', '"skill"', 'null'])]),
+            ['id', '"other"'],
+          ]),
+        ]
+      : []),
+  ]);
+};
+const partOf = (said) => (chance(0.4) ? useOf(said) : JSON.stringify(pick(PARTS)));
+/** When a row was made, which counts where nothing else says it. */
+const made = (at, odds) =>
+  mostly(odds / 2, at, [null, 'soon', '2026-08-20T10:00:05Z', at + 0.5, -5, 8_640_000_000_000_001]);
 const TITLES = [
   ...['Fix the parser', 'Fix the parser', ' Two\n words ', 'New session', 'new session ...…', 'ACP', 'acp session'],
   ...['New session of work', 'é😀', '', null],
@@ -173,31 +227,36 @@ const firstMessage = (ids, session, at, odds) => {
     : usage({ at, odds, isNested: chance(0.1), others: [['role', JSON.stringify(role)]] });
   const parts = several(3, () => {
     ids.message += 1;
-    const part = chance(odds / 2) ? pick(DAMAGED) : JSON.stringify(pick(PARTS));
-    return insert('part', `prt_${ids.message}`, id, session, at, part);
+    const part = chance(odds / 2) ? pick(DAMAGED) : partOf({ at, odds, isCurrent: false });
+    return insert('part', `prt_${ids.message}`, id, session, made(at, odds), part);
   });
   return { id, session, at, data, role, statements: [insert('message', id, session, at, data), ...parts] };
 };
 
-const contentOf = (odds) =>
+const NO_PARTS = ['"tool"', '7', 'null', JSON.stringify([TOOL])];
+const contentOf = (at, odds) =>
   chance(odds)
     ? pick(['null', '7', '{"a":{"type":"tool"}}', undefined, '"tool"'])
-    : JSON.stringify(several(4, () => pick([...PARTS, 'tool', 7, null, [TOOL]])));
+    : `[${several(4, () => (chance(0.2) ? pick(NO_PARTS) : partOf({ at, odds, isCurrent: true }))).join(',')}]`;
 
 const currentMessage = (ids, session, at, odds) => {
   ids.message += 1;
   const id = `msg_${String(ids.message).padStart(3, '0')}`;
   const type = pick(['assistant', 'assistant', 'assistant', 'user', 'user', 'compaction', pick(TYPES)]);
-  const others = [['content', contentOf(odds)]];
+  const others = [['content', contentOf(at, odds)]];
   const data = chance(odds / 2) ? pick(DAMAGED) : usage({ at, odds, isNested: true, others });
-  return insert('session_message', id, session, type, at, data);
+  return insert('session_message', id, session, type, made(at, odds), data);
 };
 
-/** What OpenCode made of a message when it went over to the current layout. */
+/**
+ * What OpenCode made of a message when it went over to the current layout. What the copy says of Skills has other ids than
+ * the original here, so that it shows when it is taken.
+ */
 const copyOf = ({ id, session, at, data, role }) => {
   const type = role === 'assistant' || role === 'user' ? role : 'synthetic';
   const isObject = typeof data === 'string' && data.startsWith('{"');
-  const later = isObject ? data.replace(COMPLETED, `"completed":${START + 1e9}`) : data;
+  const copied = () => `{"content":[${several(2, () => useOf({ at, odds: 0, isCurrent: true })).join(',')}],`;
+  const later = isObject ? data.replace(COMPLETED, `"completed":${START + 1e9}`).replace('{', copied) : data;
   return insert('session_message', id, session, type, at, later);
 };
 
@@ -210,6 +269,9 @@ const oddRows = (hasFirst) => {
         insert('session', 'ses_b', null, 'Halves', '/work', 1.5, 2),
         insert('part', 'p', 'm', null, 1, JSON.stringify(TOOL)),
         insert('part', 'p', null, 'ses_a', 1, JSON.stringify(TOOL)),
+        insert('part', 'p', 'm', 5, 1, useOf({ at: START, odds: 0 })),
+        insert('part', 'p', 9, 'ses_a', '2026-08-20T10:00:05Z', useOf({ at: START, odds: 0 })),
+        insert('part', 'p', null, ' ses_a ', 1, useOf({ at: START, odds: 0 })),
         insert('message', 9, 'ses_a', 1, usage({ at: START, odds: 0, others: [['role', '"assistant"']] })),
         insert('message', null, 'ses_b', 'x', usage({ at: START, odds: 0, others: [['role', '"assistant"']] })),
       ]
@@ -273,6 +335,7 @@ export const changesOf = ({ hasFirst, hasCurrent, odds }, ids) => {
     return pick([
       firstMessage(ids, session, at, odds).statements,
       [`DELETE FROM message WHERE session_id = ${sql(session)};`],
+      [`DELETE FROM part WHERE session_id = ${sql(session)};`],
       ['DROP TABLE part;'],
       [tables('current'), sessionRow('session_v2', session, ids), currentMessage(ids, session, at, odds)],
     ]);

@@ -73,16 +73,15 @@ pub(crate) fn sync_parent_unless_closed(path: &Path) -> Result<(), PrivateFileEr
     let Some(parent) = path.parent() else {
         return Ok(());
     };
-    match File::open(parent) {
-        Ok(directory) => directory
-            .sync_all()
-            .map_err(|error| PrivateFileError::io(parent, error)),
+    match sync_directory(parent) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
-        Err(error) => Err(PrivateFileError::io(parent, error)),
+        synced => synced.map_err(|error| PrivateFileError::io(parent, error)),
     }
 }
 
 pub(crate) fn sync_directory(directory: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    watched::tell(directory)?;
     File::open(directory)?.sync_all()
 }
 
@@ -98,4 +97,90 @@ fn create_file(path: &Path) -> Result<(), PrivateFileError> {
 
 pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<(), PrivateFileError> {
     std::fs::set_permissions(path, Permissions::from_mode(mode)).map_err(|error| PrivateFileError::io(path, error))
+}
+
+/// Tells the tests what is synced. Nothing else shows a sync that is missing, but for a power loss.
+#[cfg(test)]
+pub(crate) mod watched {
+    use std::cell::RefCell;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    struct Watch {
+        synced: Vec<PathBuf>,
+        fails: Box<dyn Fn(&Path) -> bool>,
+    }
+
+    thread_local! {
+        static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn tell(path: &Path) -> io::Result<()> {
+        WATCH.with_borrow_mut(|watch| {
+            let Some(watch) = watch else {
+                return Ok(());
+            };
+            watch.synced.push(path.to_path_buf());
+            if (watch.fails)(path) {
+                return Err(io::Error::other("the disk is gone"));
+            }
+            Ok(())
+        })
+    }
+
+    /// What `work` syncs on this thread, in its order. The sync of a path that `fails` says so of fails.
+    pub(crate) fn synced_by<T>(fails: impl Fn(&Path) -> bool + 'static, work: impl FnOnce() -> T) -> (T, Vec<PathBuf>) {
+        WATCH.set(Some(Watch {
+            synced: Vec::new(),
+            fails: Box::new(fails),
+        }));
+        let done = work();
+        (done, WATCH.take().map(|watch| watch.synced).unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::watched::synced_by;
+    use super::*;
+
+    /// A file that was synced is lost all the same when the directory that names it was not.
+    #[test]
+    fn whatever_is_made_for_a_store_outlives_a_power_loss() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path().to_path_buf();
+        let database = root.join("one/two/usage.sqlite");
+        let (prepared, synced) = synced_by(|_| false, || prepare(&database));
+        prepared.unwrap();
+        // The parent of each directory that was made, then the one of the file.
+        assert_eq!(synced, [root.clone(), root.join("one"), root.join("one/two")]);
+
+        let (prepared, synced) = synced_by(|_| false, || prepare(&database));
+        prepared.unwrap();
+        assert_eq!(synced, Vec::<PathBuf>::new(), "nothing was made");
+
+        for failing in ["", "one", "one/two"] {
+            let directory = TempDir::new().unwrap();
+            let failing = directory.path().join(failing).components().collect::<PathBuf>();
+            let database = directory.path().join("one/two/usage.sqlite");
+            let (prepared, _) = synced_by(move |path| path == failing, || prepare(&database));
+            let refused = prepared.unwrap_err().to_string();
+            assert!(refused.contains("the disk is gone"), "{refused}");
+        }
+    }
+
+    /// Its owner may enter it and not list it. Then it cannot be synced either, and the store is opened all the same.
+    #[test]
+    fn a_directory_that_cannot_be_opened_stops_no_store() {
+        let directory = TempDir::new().unwrap();
+        let parent = directory.path().join("closed");
+        DirBuilder::new().create(&parent).unwrap();
+        set_mode(&parent, 0o300).unwrap();
+        let prepared = prepare(&parent.join("store/usage.sqlite"));
+        set_mode(&parent, 0o700).unwrap();
+        prepared.unwrap();
+        assert!(parent.join("store/usage.sqlite").exists());
+    }
 }

@@ -1,7 +1,7 @@
 import { collectionSourceDefinitions, type SourceControlView } from '@ai-usage/report-core/source-control';
 import type { Page } from '@playwright/test';
-import { E2E_SKILLS_FIXTURE_HEADER } from '../src/lib/server/rpc/e2e-fixture-profile';
 import { test as browserTest, expect, openHydratedReport, openHydratedSkills, reportViewsFor } from './browser-test';
+import { SKILLS_FIXTURE_HEADER } from './fixtures/web-api.server';
 
 const DESKTOP_VIEWPORT = { height: 900, width: 1280 } as const;
 const OVERVIEW_DESKTOP_VIEWPORT = { height: 1000, width: 1440 } as const;
@@ -386,7 +386,7 @@ test('matches the mobile light session drawer at 390x844', async ({ page }) => {
 test('matches the hydrated Skills workspace', async ({ page }) => {
   // Keep the August observations in the baseline's stale bucket as the calendar advances.
   await page.clock.setFixedTime(new Date('2026-11-08T12:00:00.000Z'));
-  await page.setExtraHTTPHeaders({ [E2E_SKILLS_FIXTURE_HEADER]: 'visual' });
+  await page.setExtraHTTPHeaders({ [SKILLS_FIXTURE_HEADER]: 'visual' });
   await openHydratedSkills(page, '/skills/global/alpha-skill');
   await expect(page.getByRole('textbox', { name: 'alpha-skill SKILL.md' })).toBeVisible();
   const alphaRow = page.getByRole('row').filter({ has: page.getByRole('link', { exact: true, name: 'alpha-skill' }) });

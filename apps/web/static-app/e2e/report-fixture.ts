@@ -1,12 +1,13 @@
 import { Database } from 'bun:sqlite';
-import { mkdir } from 'node:fs/promises';
-import path from 'node:path';
-import { calculateAnalytics } from '@ai-usage/report-core/analytics';
 import { createUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
+import {
+  compactSessionVcsBranchObservations,
+  normalizeSessionVcsRepository,
+  type SessionVcsContext,
+} from '@ai-usage/report-core/session-vcs';
 import type { UsageRow, UsageRowSource, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { importLocalRows, publishServedReportRevision, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
-import { runPromise } from 'effect/Effect';
+import type { Step, Store } from './store';
 
 const MINUTE_MS = 60 * 1000;
 const HOUR = 60;
@@ -26,7 +27,11 @@ export const NAMED_CAMPAIGNS = 4;
 interface SessionOf {
   /** Before the report, in minutes, as every time here. */
   readonly begun: number;
+  /** Of `example/atlas` on GitHub, one after the other. */
+  readonly branches?: readonly string[];
   readonly harness: 'Claude Code' | 'Codex' | 'OpenCode';
+  /** The one that a collector writes, when a history is to be found by it. */
+  readonly harnessKey?: string;
   readonly id: string;
   readonly lasted?: number;
   readonly machine?: typeof LOCAL_MACHINE;
@@ -42,16 +47,28 @@ interface SessionOf {
 const HARNESS_KEYS = { 'Claude Code': 'claude-code', Codex: 'codex', OpenCode: 'opencode' } as const;
 const PROVIDERS = { 'Claude Code': 'Anthropic', Codex: 'Codex API', OpenCode: 'Moonshot (OC)' } as const;
 
+/** Claude Code writes the branches down. The repository is the one of the directory that the Session was in. */
+const onBranches = (names: readonly string[]): SessionVcsContext => {
+  const repository = normalizeSessionVcsRepository('git@github.com:example/atlas.git', 'local-derived');
+  const { partial, spans } = compactSessionVcsBranchObservations(
+    names.map((name) => ({ name, observedAt: null })),
+    'harness-recorded',
+    repository,
+  );
+  return { branches: spans, headCommit: null, partial, pullRequests: [], repository };
+};
+
 const sessionOf = (now: Date, session: SessionOf, change: Partial<UsageRow> = {}): UsageRowWithOptionalSource => {
   const { begun, harness, id, lasted = 30, machine = LOCAL_MACHINE, model, name, parent, project, tokens } = session;
   const at = (minutesAgo: number): Date => new Date(now.getTime() - minutesAgo * MINUTE_MS);
   const source: UsageRowSource = {
-    harnessKey: HARNESS_KEYS[harness],
+    harnessKey: session.harnessKey ?? HARNESS_KEYS[harness],
     machineId: machine.id,
     machineLabel: machine.label,
     ...(parent === undefined ? {} : { parentSourceSessionId: parent }),
     rootSourceSessionId: session.root ?? id,
     sourceSessionId: id,
+    ...(session.branches === undefined ? {} : { vcs: onBranches(session.branches) }),
   };
   return {
     calls: 4,
@@ -192,10 +209,89 @@ export const staticSessions = (now: Date): readonly UsageRowWithOptionalSource[]
   ];
 };
 
+/** A campaign of two Sessions, each on a branch of its own at its end, and a Session of another machine. */
+export const sessionsOnBranches = (now: Date): readonly UsageRowWithOptionalSource[] => {
+  const about = { harness: 'Claude Code', model: 'claude-opus-4-6', project: 'atlas' } as const;
+  return [
+    sessionOf(now, {
+      ...about,
+      begun: 5 * HOUR,
+      branches: ['main', 'parser'],
+      id: 'parser',
+      name: 'Rebuild the parser',
+      tokens: 40_000,
+    }),
+    sessionOf(
+      now,
+      {
+        ...about,
+        begun: 290,
+        branches: ['lexer'],
+        id: 'lexer',
+        name: 'Write the lexer',
+        parent: 'parser',
+        root: 'parser',
+        tokens: 20_000,
+      },
+      { origin: 'subagent', subagent: true },
+    ),
+    sessionOf(now, {
+      ...about,
+      begun: 3 * DAY,
+      branches: ['release'],
+      id: 'release',
+      machine: OTHER_MACHINE,
+      name: 'Plan the release',
+      tokens: 60_000,
+    }),
+  ];
+};
+
+/** A Session of Codex, and one of Claude Code with the agent that it launched. The histories of all three can be written. */
+export const sessionsWithHistories = (now: Date): readonly UsageRowWithOptionalSource[] => {
+  const release = {
+    harness: 'Claude Code',
+    harnessKey: 'claude',
+    model: 'claude-opus-4-6',
+    project: 'beacon',
+  } as const;
+  return [
+    sessionOf(
+      now,
+      {
+        begun: 5 * HOUR,
+        harness: 'Codex',
+        id: 'parser',
+        lasted: 8,
+        model: 'gpt-5.4',
+        name: 'Rebuild the parser',
+        project: 'atlas',
+        tokens: 4000,
+      },
+      // Codex does not write down how many there were.
+      { calls: 1 },
+    ),
+    sessionOf(now, { ...release, begun: 3 * HOUR, id: 'release', lasted: 8, name: 'Plan the release', tokens: 4000 }),
+    sessionOf(
+      now,
+      {
+        ...release,
+        begun: 170,
+        id: 'agent-notes',
+        lasted: 1,
+        name: 'Check the notes',
+        parent: 'release',
+        root: 'release',
+        tokens: 2000,
+      },
+      { origin: 'subagent', subagent: true },
+    ),
+  ];
+};
+
 /** Makes the store when it is not there. */
-export const createStore = async (dbPath: string, now: Date): Promise<void> => {
-  await mkdir(path.dirname(dbPath), { mode: 0o700, recursive: true });
-  await runPromise(updateUsageMachineLabel({ dbPath, machine: LOCAL_MACHINE, updatedAt: now }));
+export const createStore = async (store: Store, now: Date): Promise<void> => {
+  await store([{ step: 'name-machine', machine: LOCAL_MACHINE, updatedAt: now }]);
 };
 
 /** Gives the store a version that no application of today reads. */
@@ -205,15 +301,25 @@ export const upgradeStore = (dbPath: string): void => {
   store.close(true);
 };
 
+const collected = (now: Date, sessions: readonly UsageRowWithOptionalSource[]): Step => ({
+  importedAt: now,
+  machine: LOCAL_MACHINE,
+  rows: sessions.map(serializeUsageRow),
+  step: 'import-rows',
+});
+
 /** Stores Sessions as a collector does. The engine makes its report of them. */
 export const storeSessions = async (
-  dbPath: string,
+  store: Store,
   now: Date,
   sessions: readonly UsageRowWithOptionalSource[],
 ): Promise<void> => {
-  await createStore(dbPath, now);
-  await runPromise(importLocalRows({ dbPath, importedAt: now, machine: LOCAL_MACHINE, rows: [...sessions] }));
+  await createStore(store, now);
+  await store([collected(now, sessions)]);
 };
+
+const bundleOf = (now: Date, rows: readonly UsageRowWithOptionalSource[]) =>
+  createUsageMergeBundle({ generatedAt: now, machine: OTHER_MACHINE, rows: [...rows] });
 
 /** The file that another machine gives of two Sessions. */
 export const fileOfAnotherMachine = (now: Date): Buffer => {
@@ -227,51 +333,35 @@ export const fileOfAnotherMachine = (now: Date): Buffer => {
     sessionOf(now, { ...about, begun: 3 * HOUR, id: 'notes', name: 'Write the release notes', tokens: 30_000 }),
     sessionOf(now, { ...about, begun: 2 * HOUR, id: 'tag', name: 'Tag the release', tokens: 10_000 }),
   ];
-  return Buffer.from(JSON.stringify(createUsageMergeBundle({ generatedAt: now, machine: OTHER_MACHINE, rows })));
+  return Buffer.from(JSON.stringify(bundleOf(now, rows)));
 };
 
-interface Publication {
-  readonly dbPath: string;
-  /** Once another revision is current, this one is read until then. */
-  readonly expiresAt?: Date;
-  readonly now: Date;
-  readonly revision: string;
-  readonly sessions: readonly UsageRowWithOptionalSource[];
-}
+/**
+ * Publishes a report of these Sessions as the engine does, and gives its revision. This machine collected its own, and a
+ * person took in the file of the other one.
+ */
+export const publishReport = async (
+  store: Store,
+  now: Date,
+  sessions: readonly UsageRowWithOptionalSource[],
+): Promise<string> => {
+  const isOfHere = ({ source }: UsageRowWithOptionalSource): boolean => source?.machineId === LOCAL_MACHINE.id;
+  const others = sessions.filter((session) => !isOfHere(session));
+  await storeSessions(store, now, sessions.filter(isOfHere));
+  if (others.length > 0) {
+    await store([
+      { bundle: bundleOf(now, others), confirmedAt: now, localMachine: LOCAL_MACHINE.id, step: 'merge-bundle' },
+    ]);
+  }
+  const [published] = await store([{ publishedAt: now, step: 'publish-report' }]);
+  return String(published?.revision);
+};
 
-/** Publishes a report as the engine does, into the store that is there or a new one. */
-export const publishReport = async ({ dbPath, expiresAt, now, revision, sessions }: Publication): Promise<void> => {
-  await createStore(dbPath, now);
-  const rows = sessions.map(serializeUsageRow);
-  await runPromise(
-    publishServedReportRevision({
-      assemble: () => ({
-        // Another revision has another one, or it would only be the same report again.
-        configFingerprint: new Bun.CryptoHasher('sha256').update(revision).digest('hex'),
-        generatedAt: now.toISOString(),
-        projectAliases: [],
-        projectGroupConfigs: [],
-        rows,
-        sourceAuthorities: rows.map((row) =>
-          row.source?.machineId === LOCAL_MACHINE.id ? 'local-observed' : 'portable-opaque',
-        ),
-        support: {
-          analytics: {
-            ...calculateAnalytics([...sessions], now.getTime()),
-            byHarness: [],
-            byModel: [],
-            byProvider: [],
-          },
-          filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
-          generatedAt: now.toISOString(),
-          omittedRows: 0,
-          timeZone: 'Europe/Paris',
-        },
-      }),
-      dbPath,
-      ...(expiresAt === undefined ? {} : { expiresAt: expiresAt.getTime() }),
-      now: now.getTime(),
-      revision,
-    }),
-  );
+/** Once another report is current, this one is read until then. */
+export const expireReport = (dbPath: string, revision: string, expiresAt: Date): void => {
+  const store = new Database(dbPath);
+  store
+    .query('UPDATE served_report_revisions SET expires_at = ? WHERE revision = ?')
+    .run(expiresAt.getTime(), revision);
+  store.close(true);
 };

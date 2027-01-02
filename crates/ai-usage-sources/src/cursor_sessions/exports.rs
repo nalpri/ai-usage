@@ -13,7 +13,6 @@ use std::sync::Arc;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::pricing::rates_for;
-use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::source_turn::{SourceTurn, TurnKey};
 use ai_usage_domain::text::trimmed;
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, TokenCounts};
@@ -22,6 +21,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::CursorExports;
+use crate::dates::date_ms;
 use crate::input::{database_path, list};
 use crate::jsonl::{ReadLimits, read_records};
 use crate::warning::CollectionWarning;
@@ -187,10 +187,7 @@ impl Lines<'_> {
         if self.user.is_some_and(|wanted| wanted != user) {
             return Line::Nothing;
         }
-        // For JavaScript a date ends at a zero byte, which a disk may have put there.
-        let date = date.split_once('\0').map_or(date, |(date, _)| date);
-        let at = instant_ms_in(date, self.zone).or_else(|| cut_date(date, self.zone));
-        let Some(at) = at.and_then(Instant::from_ms) else {
+        let Some(at) = date_ms(date, self.zone).and_then(Instant::from_ms) else {
             return Line::Nonsense;
         };
         let counts = [input, output, cache_read, cache_write].map(count);
@@ -234,24 +231,6 @@ impl Lines<'_> {
             path: Arc::clone(&self.path),
         })
     }
-}
-
-/// What JavaScript makes of a date that was cut, as the last one of a file may be: the first day of what is left of it. A
-/// year or a month is in UTC, and what ends elsewhere is in `zone`. One digit alone is a month of 2001.
-fn cut_date(text: &str, zone: &TimeZone) -> Option<i64> {
-    let parts: Vec<&str> = text.split('-').collect();
-    let day = match *parts.as_slice() {
-        [year] if year.len() == 4 => format!("{year}-01-01"),
-        [year, month] if month.len() == 2 => format!("{year}-{month}-01"),
-        [month] if month.len() == 1 => format!("2001-0{month}-01T00:00"),
-        [year] if year.len() == 3 => format!("0{year}-01-01T00:00"),
-        [year, ""] => format!("{year}-01-01T00:00"),
-        [year, month] if month.len() == 1 => format!("{year}-0{month}-01T00:00"),
-        [year, month, ""] => format!("{year}-{month}-01T00:00"),
-        [year, month, day] if day.len() == 1 => format!("{year}-{month}-0{day}T00:00"),
-        _ => return None,
-    };
-    instant_ms_in(&day, zone)
 }
 
 /// Two exports that tell of one request say the same of it here. Whoever changes this makes every record of the store one

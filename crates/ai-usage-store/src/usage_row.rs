@@ -111,8 +111,8 @@ impl UsageRow {
             return None;
         }
         let row = Self { json };
-        let has_cut_address = |context: &Value| vcs::has_cut_address(context, |text| row.json.is_cut(text));
-        (!row.source().get("vcs").is_some_and(has_cut_address)
+        let is_cut = |context: &Value| has_cut_address(context, &row.json);
+        (!row.source().get("vcs").is_some_and(is_cut)
             && row.text("sourceFingerprint") == row.fingerprint(fingerprint)
             && row.text("rowKey") == row.expected_key()
             && row.text("contentHash") == row.expected_content_hash())
@@ -521,6 +521,25 @@ fn is_model_segment(value: &Value) -> bool {
 
 fn is_source(source: &Map<String, Value>, order: &TextOrder) -> bool {
     has_source_identity(source) && source.iter().all(|(name, value)| is_source_member(name, value, order))
+}
+
+/// Whether half of a character is left where the address of a source control context is made from. The TypeScript
+/// application cannot make one of it, and refuses the row.
+fn has_cut_address(context: &Value, json: &ExactJson) -> bool {
+    vcs::has_cut_address(context, |text| json.is_cut(text))
+}
+
+/// The source control context that a text of the store tells, with canonical addresses. `None` when it breaks a rule.
+///
+/// Whoever answers for a Session with one holds it to the rules twice, as the TypeScript application does: as it is told, and
+/// as it is answered. An address can be longer in its canonical text.
+pub(crate) fn told_context(context: &Value, json: &ExactJson, order: &TextOrder) -> Option<Value> {
+    let is_context = |context: &Value| is_source_member("vcs", context, order);
+    let stored = json.with_value(context.clone()).stored_value().into_owned();
+    if !is_context(&stored) || has_cut_address(context, json) {
+        return None;
+    }
+    Some(vcs::with_canonical_addresses(stored)).filter(is_context)
 }
 
 /// Whether a source has the members of every one.

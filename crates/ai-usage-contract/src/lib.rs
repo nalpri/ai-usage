@@ -22,19 +22,26 @@ pub mod answer;
 pub mod bounds;
 pub mod campaign;
 pub mod choice;
+pub mod delegation;
 pub mod number;
 pub mod openapi;
 pub mod operation;
+pub mod project_group;
 pub mod quota;
 pub mod read;
 mod reader;
 pub mod refusal;
 pub mod report;
 pub mod request;
+pub mod runtime;
 pub mod session;
+pub mod skills;
 pub mod sync;
 pub mod text;
 pub mod word;
+pub mod work_attempts;
+pub mod work_attention;
+pub mod work_routing;
 pub mod work_threads;
 
 /// Gives the list of operations to a macro, as `<namespace module>::<operation type>, ...`.
@@ -43,6 +50,14 @@ macro_rules! for_each_operation {
     ($visit:ident) => {
         $visit! {
             campaign::LabelOverrides,
+            campaign::SetLabelOverride,
+            delegation::Cancel,
+            delegation::Jobs,
+            delegation::RecordAcceptance,
+            delegation::SaveSettings,
+            delegation::Settings,
+            delegation::Simulate,
+            project_group::Save,
             quota::Announcements,
             quota::History,
             report::ActivityRange,
@@ -51,12 +66,37 @@ macro_rules! for_each_operation {
             report::FocusedSupport,
             report::RevisionBootstrap,
             report::RevisionManifest,
+            runtime::ReportPerfEnabled,
             session::CampaignChildren,
+            session::Detail,
             session::Lookup,
             session::Neighbors,
             session::Page,
+            session::Vcs,
+            skills::CreateTargetDirectory,
+            skills::KnownProjectPaths,
+            skills::ManagedMarkdown,
+            skills::Observations,
+            skills::PreviewReconcileAll,
+            skills::ProjectInventories,
+            skills::ProjectMarkdown,
+            skills::ReconcileAll,
+            skills::ReconcileOne,
+            skills::RefreshSnapshot,
+            skills::SaveConfig,
+            skills::SaveManagedMarkdown,
+            skills::Snapshot,
+            skills::ToggleProjection,
             sync::Fleet,
             sync::SetMachineLabel,
+            work_attempts::List,
+            work_attempts::Release,
+            work_attempts::Start,
+            work_attempts::Stop,
+            work_attention::Attention,
+            work_routing::Context,
+            work_routing::Qualify,
+            work_threads::Command,
             work_threads::Detail,
             work_threads::List,
         }

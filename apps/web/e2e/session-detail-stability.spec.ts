@@ -7,7 +7,7 @@ const SELECTED_ROUND = 'button[aria-current="true"]';
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await openHydratedReport(page);
-  await page.addScriptTag({ type: 'module', url: '/src/lib/features/sessions/detail/session-detail.e2e-fixture.ts' });
+  await page.addScriptTag({ type: 'module', url: '/_app/tests/session-detail.js' });
   await expect(page.getByRole('list', { name: 'Rounds', exact: true })).toBeVisible();
 });
 

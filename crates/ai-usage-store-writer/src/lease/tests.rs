@@ -49,16 +49,7 @@ impl Fixture {
     }
 
     fn acquire_with(&self, steps: Steps<'_>) -> Result<WriterLease, LeaseError> {
-        let request = LeaseRequest {
-            database: &self.database(),
-            instance_id: "engine-new",
-            state_directory: &self.state(),
-        };
-        WriterLease::acquire_with(
-            request,
-            &Clock::frozen(Timestamp::from_millisecond(NOW).unwrap()),
-            steps,
-        )
+        acquire_at(&self.database(), &self.state(), steps)
     }
 
     fn target(&self) -> Target {
@@ -128,6 +119,16 @@ impl Fixture {
         let record = LockRecord::parse(&fs::read(self.lock()).unwrap()).unwrap();
         record.instance_id
     }
+}
+
+fn acquire_at(database: &Path, state_directory: &Path, steps: Steps<'_>) -> Result<WriterLease, LeaseError> {
+    let request = LeaseRequest {
+        database,
+        instance_id: "engine-new",
+        state_directory,
+    };
+    let clock = Clock::frozen(Timestamp::from_millisecond(NOW).unwrap());
+    WriterLease::acquire_with(request, &clock, steps)
 }
 
 fn dead_owner() -> Owner {
@@ -661,4 +662,92 @@ fn a_directory_with_more_than_an_engine_leaves_is_not_searched() {
     let error = fixture.acquire().unwrap_err();
     assert!(error.to_string().contains("scan was bounded and preserved"), "{error}");
     assert_eq!(fixture.names().len(), 4096);
+}
+
+/// Tells this test program to be a start that ends in the middle: for which store, and after how many steps.
+const ENDS_EARLY: [&str; 3] = ["LEASE_TEST_DATABASE", "LEASE_TEST_STATE_DIRECTORY", "LEASE_TEST_STEPS"];
+const ENDED_EARLY: i32 = 9;
+
+/// Does its work only in the processes that [`a_start_that_ended_at_any_step_keeps_nobody_from_the_store`] starts.
+#[test]
+#[expect(clippy::exit, reason = "nothing may be cleaned up")]
+fn start_that_ends_early() {
+    let [Some(database), Some(state_directory), Some(steps)] = ENDS_EARLY.map(std::env::var_os) else {
+        return;
+    };
+    let left: Cell<usize> = Cell::new(steps.to_str().unwrap().parse().unwrap());
+    let end = |_: Step, _: &Path| match left.get().checked_sub(1) {
+        Some(fewer) => left.set(fewer),
+        // As when it is killed.
+        None => std::process::exit(ENDED_EARLY),
+    };
+    let lease = acquire_at(Path::new(&database), Path::new(&state_directory), &end).unwrap();
+    lease.release().unwrap();
+}
+
+/// Whatever the one before left is taken over or taken away. An engine that refused to start because of it would need
+/// somebody who knows which files to delete.
+#[test]
+fn a_start_that_ended_at_any_step_keeps_nobody_from_the_store() {
+    type Leave = fn(&Fixture);
+    let found: [(&str, Leave, usize); 5] = [
+        ("nothing", |fixture| create_private_directory(&fixture.path("store")), 1),
+        ("a dead lock", Fixture::leave_dead_lock, 5),
+        (
+            "a dead lock that was not quite published",
+            |fixture| {
+                fixture.leave_dead_lock();
+                let temporary = format!("store/{LOCK_TEMPORARY}{DEAD}-0f0e0d0c-0b0a-4908-8706-050403020100.tmp");
+                fs::hard_link(fixture.lock(), fixture.path(&temporary)).unwrap();
+            },
+            6,
+        ),
+        (
+            "a dead lock and a dead claim",
+            |fixture| {
+                fixture.leave_dead_lock();
+                fixture.claim(dead_owner(), EARLIER);
+            },
+            6,
+        ),
+        (
+            "a dead claim",
+            |fixture| {
+                fixture.leave_dead_lock();
+                fixture.claim(dead_owner(), EARLIER);
+                fs::remove_file(fixture.lock()).unwrap();
+            },
+            5,
+        ),
+    ];
+    for (name, leave, least) in found {
+        let mut steps = 0;
+        loop {
+            let fixture = Fixture::new();
+            leave(&fixture);
+            if name != "nothing" {
+                fixture.leave_rendezvous("engine-old", 5);
+            }
+            let ended = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "lease::tests::start_that_ends_early"])
+                .env(ENDS_EARLY[0], fixture.database())
+                .env(ENDS_EARLY[1], fixture.state())
+                .env(ENDS_EARLY[2], steps.to_string())
+                .output()
+                .unwrap();
+            if ended.status.success() {
+                break;
+            }
+            assert_eq!(ended.status.code(), Some(ENDED_EARLY), "{name} {steps}: {ended:?}");
+            let lease = fixture
+                .acquire()
+                .unwrap_or_else(|error| panic!("{name} {steps}: {error}"));
+            assert_eq!(fixture.holder(), "engine-new", "{name} {steps}");
+            lease.release().unwrap();
+            assert!(fixture.names().is_empty(), "{name} {steps}: {:?}", fixture.names());
+            assert!(!fixture.state().join(RENDEZVOUS_FILE).exists(), "{name} {steps}");
+            steps += 1;
+        }
+        assert!(steps >= least, "{name}: {steps}");
+    }
 }

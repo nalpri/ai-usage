@@ -15,7 +15,7 @@ import { createServer } from 'vite';
 import {
   createSyntheticWorkThreadStore,
   WORK_THREADS_FIXTURE_IDS,
-} from '../../../../server/work-threads-e2e-fixture.server';
+} from '../../../../../e2e/fixtures/work-threads-e2e-fixture.server';
 import { threadListQuery } from '../work-thread-model';
 import { buildSessionCascade } from './work-session-cascade';
 

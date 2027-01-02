@@ -1,5 +1,7 @@
 //! `workThreads.list`, and what the answers about the tasks have in common.
 
+mod command;
+mod demo;
 mod detail;
 
 use std::error::Error;
@@ -26,6 +28,8 @@ use ai_usage_work::threads::{
     self, AfterDone, Checkout, Fact, Known, List, Mark, MarkOf, Reference, Row, SourceStatus, Task, Volume,
 };
 
+pub(crate) use self::command::UnrecordedCommand;
+pub(crate) use self::demo::{Demo, UnreadTask};
 use crate::operation::{Answer, Encoded, Failure};
 use crate::output::tell_failure;
 use crate::report::figures::price;
@@ -33,13 +37,7 @@ use crate::services::Services;
 
 impl Answer<contract::List> for Services {
     async fn answer(&self, request: contract::TaskQuery) -> Result<Encoded<contract::List>, Failure> {
-        let query = PageQuery {
-            cursor: request.cursor,
-            limit: usize::try_from(request.limit).unwrap_or(usize::MAX),
-            project: request.project,
-            search: request.search,
-            tab: request.tab.0,
-        };
+        let query = query_of(request);
         let now = self.clock.now().into();
         let list = self
             .read_served(move |snapshot| threads::list(snapshot, &query, now))
@@ -49,10 +47,20 @@ impl Answer<contract::List> for Services {
     }
 }
 
-/// The store could not be read, which the page is told.
+fn query_of(request: contract::TaskQuery) -> PageQuery {
+    PageQuery {
+        cursor: request.cursor,
+        limit: usize::try_from(request.limit).unwrap_or(usize::MAX),
+        project: request.project,
+        search: request.search,
+        tab: request.tab.0,
+    }
+}
+
+/// The tasks could not be read, which the page is told.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
-pub(crate) struct UnreadTasks(StoreError);
+pub(crate) struct UnreadTasks(Box<dyn Error + Send + Sync>);
 
 /// The answer, unless it is past what the contract allows. The page only learns that the output of the server says why, and
 /// the log of events does not say more.
@@ -77,7 +85,7 @@ fn unread<Op: Operation>(error: StoreError) -> Failure {
     } else {
         "Tasks could not be read from the usage store."
     };
-    Failure::new(unavailable::<Op>(message), UnreadTasks(error))
+    Failure::new(unavailable::<Op>(message), UnreadTasks(error.into()))
 }
 
 /// Everything below is `None` for a number that the contract does not allow.

@@ -264,4 +264,28 @@ export const largeSkillsHome = () => homeOfFiles(largeSkillFiles(fixedFile));
 /** The first record is ten seconds after the start. */
 const workHome = () => homeOfFiles(fixedWorkFiles(fixedFile, FIXED_START / 1000 + 10));
 
-export const FIXED = [familyHome, requestsHome, rulesHome, closedArchiveHome, sameDateHome, skillsHome, workHome];
+const invalidStartHome = () =>
+  homeOfFiles([
+    fixedFile(
+      'invalid-start',
+      [
+        ['turn_context', { turn_id: 'turn', model: 'gpt-5.5' }],
+        [
+          'event_msg',
+          { type: 'task_complete', turn_id: 'turn', completed_at: 1.5, duration_ms: Number.MAX_SAFE_INTEGER },
+        ],
+      ],
+      { thread_source: 'subagent' },
+    ),
+  ]);
+
+export const FIXED = [
+  familyHome,
+  requestsHome,
+  rulesHome,
+  closedArchiveHome,
+  sameDateHome,
+  skillsHome,
+  workHome,
+  invalidStartHome,
+];

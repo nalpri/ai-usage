@@ -17,7 +17,8 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ai_usage_domain::json_input::{from_str, is_out_of_range};
+use ai_usage_domain::json_input::from_str;
+use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::quota::claude::observe;
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_platform::process::environment::Environment;
@@ -214,17 +215,15 @@ impl Session {
 
     /// The client can ask as well, to use a tool for instance. Nothing here may allow it.
     fn refuse(&mut self, message: &Value) {
-        // As JavaScript writes a number out of range.
-        let id = message.get("request_id").filter(|id| !is_out_of_range(id));
         let refusal = json!({
             "type": "control_response",
             "response": {
                 "subtype": "error",
-                "request_id": id,
+                "request_id": message.get("request_id"),
                 "error": "AI Usage answers no request.",
             },
         });
-        self.process.send(&refusal.to_string());
+        self.process.send(&stringify(&refusal));
     }
 
     /// Leaves the session as its own library does: interrupt, then close the input. The answer does not matter.

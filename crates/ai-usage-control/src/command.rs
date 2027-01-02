@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_config::sections::project_aliases::ProjectAlias;
 use ai_usage_config::sections::project_groups::{ProjectGroup, ProjectSelector};
+pub use ai_usage_domain::review::QualificationPurpose;
 use ai_usage_domain::work_command::WorkThreadCommand;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -59,13 +60,6 @@ vocabulary! {
         Codex = "codex",
         Opencode = "opencode",
         Cursor = "cursor",
-    }
-}
-
-vocabulary! {
-    pub enum QualificationPurpose {
-        Delegation = "delegation",
-        Simulation = "simulation",
     }
 }
 

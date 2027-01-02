@@ -2,26 +2,19 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import {
   expect,
+  failReportOpenings,
   test,
   waitForFocusedReportSettled,
   waitForHydratedNavigation,
   waitForHydratedReport,
   waitForHydratedSkills,
 } from './browser-test';
+import { builtModuleRoute } from './built-module';
 import { createServerStateNetworkTrace } from './server-state-network';
+import { apiPath } from './web-api';
 
 const ANY_VALUE_PATTERN = /.+/;
 const MANAGEMENT_DESTINATION_PATTERN = /Skills|Sources|Sync|Delegation/;
-
-const navigateAndWaitForRouteData = async (page: Page, link: Locator, pathname: string): Promise<void> => {
-  const responsePromise = page.waitForResponse((candidate) => {
-    const url = new URL(candidate.url());
-    return url.pathname === pathname && candidate.request().resourceType() === 'fetch';
-  });
-  await link.click();
-  const response = await responsePromise;
-  expect(response.ok()).toBe(true);
-};
 
 const activeDestinationFor = (path: string, heading: string): string => {
   if (path === '/') {
@@ -30,9 +23,8 @@ const activeDestinationFor = (path: string, heading: string): string => {
   return path.startsWith('/skills') ? 'Skills' : heading;
 };
 
-// Report acquisition is document-scoped, so a history restore reuses the data it already holds
-// instead of refetching `/__data.json`. Wait on the restored report itself rather than on a network
-// round trip that correctly no longer happens.
+// Report acquisition is document-scoped, so a history restore reuses the data it already holds. Wait on
+// the restored report itself rather than on a network round trip that correctly does not happen.
 const restoreReportHistory = async (page: Page, expectedUrl: string): Promise<void> => {
   await page.goBack();
   await expect(page).toHaveURL(expectedUrl);
@@ -46,59 +38,30 @@ const shellRoutes = [
   { heading: 'Sync', marker: 'sync', path: '/sync', title: 'Sync · ai-usage' },
 ] as const;
 
-const HEAD_TITLE_PATTERN = /<title[\s>]/g;
-
-/** SVG `<title>` elements are server-rendered in the body (Session shape points), so only the head counts. */
-const headTitleCount = (html: string): number =>
-  html.slice(html.indexOf('<head'), html.indexOf('</head>')).match(HEAD_TITLE_PATTERN)?.length ?? 0;
+/** SVG `<title>` elements are in the body (Session shape points), so only the head counts. */
+const headTitles = (page: Page): Locator => page.locator('head > title');
 
 /**
  * The two per-skill URLs open a drawer over the worktable (plan 113) rather than a page of their
- * own, so they are asserted for the payload they server-render, for hydration, and for the drawer
- * they open — the shell chrome itself is covered by the routes above.
+ * own, so they are asserted for the worktable and for the drawer they open — the shell chrome
+ * itself is covered by the routes above.
  */
-const drawerRoutes = ['/skills/global/alpha-skill', '/skills/projects/project%2Fopaque/skill-name'] as const;
+const drawerRoutes = [
+  '/skills/global/alpha-skill',
+  '/skills/projects/%2Ffixture%2Fprojects%2Fopaque-project-source/skill-name',
+] as const;
 
-test('server-renders and reloads every Svelte shell route with accessible navigation', async ({ page, request }) => {
+test('opens and reloads every Svelte shell route with accessible navigation', async ({ page, request }) => {
   test.setTimeout(60_000);
-  const browserSkillsRequests: string[] = [];
-  page.on('request', (browserRequest) => {
-    const pathname = new URL(browserRequest.url()).pathname;
-    if (
-      pathname.startsWith('/rpc/skills/') &&
-      browserRequest.headers()['x-ai-usage-request-owner'] === 'skills-shell'
-    ) {
-      browserSkillsRequests.push(pathname);
-    }
-  });
-  for (const route of shellRoutes) {
-    const response = await request.get(route.path);
-    expect(response.status()).toBe(200);
-    expect(response.headers()['x-ai-usage-sveltekit']).toBe('active');
-    const html = await response.text();
-    if (route.marker === null) {
-      expect(html).toContain('data-skills-workspace');
-    } else {
-      expect(html).toContain(`data-route-shell="${route.marker}"`);
-    }
-    expect(html).toContain(route.heading);
-    expect(headTitleCount(html)).toBe(1);
-  }
-  for (const path of drawerRoutes) {
-    const response = await request.get(path);
-    expect(response.status()).toBe(200);
-    const html = await response.text();
-    // The worktable and its operation host are the server-rendered payload of a per-skill URL.
-    expect(html).toContain('data-skills-workspace');
-    expect(html).toContain('data-skills-worktable');
-    expect(html).toContain('data-skills-management-health-slot');
-    expect(html).toContain('Skills');
-  }
   // The scope and matrix URLs became groups of the worktable (plan 113); their addresses still work.
-  for (const retired of ['/skills/global', '/skills/matrix', '/skills/projects/project%2Fopaque']) {
-    const fallback = await request.get(retired, { maxRedirects: 0 });
-    expect(fallback.status()).toBe(307);
-    expect(fallback.headers().location).toBe('/skills');
+  for (const retired of [
+    '/skills/global',
+    '/skills/matrix',
+    '/skills/projects/%2Ffixture%2Fprojects%2Fopaque-project-source',
+  ]) {
+    await page.goto(retired);
+    await expect(page).toHaveURL('/skills');
+    await expect(page.locator('[data-skills-worktable]')).toBeVisible();
   }
   const trailingSlash = await request.get('/sources/', { maxRedirects: 0 });
   expect(trailingSlash.status()).toBe(308);
@@ -106,8 +69,9 @@ test('server-renders and reloads every Svelte shell route with accessible naviga
   expect(new URL(trailingSlash.headers().location ?? '', 'http://127.0.0.1/sources/').pathname).toBe('/sources');
 
   for (const route of shellRoutes) {
-    await page.goto(route.path);
+    expect((await page.goto(route.path))?.status()).toBe(200);
     await expect(page).toHaveTitle(route.title);
+    await expect(headTitles(page)).toHaveCount(1);
     await expect(page.getByRole('heading', { level: 1, name: route.heading })).toBeVisible();
     if (route.marker === null) {
       await expect(page.locator('[data-skills-workspace]')).toBeAttached();
@@ -128,18 +92,22 @@ test('server-renders and reloads every Svelte shell route with accessible naviga
     expect(axe.violations).toEqual([]);
   }
   for (const path of drawerRoutes) {
-    await page.goto(path);
+    expect((await page.goto(path))?.status()).toBe(200);
     await expect(page.locator('[data-skills-workspace]')).toHaveAttribute('data-skills-hydrated', 'true');
+    await expect(page.locator('[data-skills-worktable]')).toBeAttached();
+    await expect(page.locator('[data-skills-management-health-slot]')).toBeAttached();
     await expect(page.getByRole('dialog')).toBeVisible();
     const drawerAxe = await new AxeBuilder({ page }).analyze();
     expect(drawerAxe.violations).toEqual([]);
   }
 
-  await page.goto('/skills/projects/project%2Fopaque/skill-name?foreign=kept#anchor');
+  await page.goto('/skills/projects/%2Ffixture%2Fprojects%2Fopaque-project-source/skill-name?foreign=kept#anchor');
   await expect(page.locator('[data-skills-workspace]')).toHaveAttribute('data-skills-hydrated', 'true');
   await page.reload();
   await expect(page.locator('[data-skills-workspace]')).toHaveAttribute('data-skills-hydrated', 'true');
-  expect(page.url()).toContain('/skills/projects/project%2Fopaque/skill-name?foreign=kept#anchor');
+  expect(page.url()).toContain(
+    '/skills/projects/%2Ffixture%2Fprojects%2Fopaque-project-source/skill-name?foreign=kept#anchor',
+  );
 
   await page.goto('/');
   const dock = page.getByRole('complementary', { name: 'Application navigation' });
@@ -175,7 +143,6 @@ test('server-renders and reloads every Svelte shell route with accessible naviga
   await page.getByRole('link', { name: 'Sources', exact: true }).click();
   await expect(page).toHaveURL('/sources');
   await expect(page.getByRole('navigation', { name: 'Manage destinations' })).toHaveCount(0);
-  expect(browserSkillsRequests, 'SSR-hydrated Skills routes must not duplicate Query acquisition').toEqual([]);
 });
 
 const titledDestinations = [
@@ -186,13 +153,12 @@ const titledDestinations = [
   { breadcrumb: 'ai-usage / Work / Session intake', path: '/work/sessions', title: 'Session intake · ai-usage' },
 ] as const;
 
-test('names every destination once, in the tab and in the header breadcrumb', async ({ page, request }) => {
+test('names every destination once, in the tab and in the header breadcrumb', async ({ page }) => {
   const breadcrumb = page.locator('[data-workspace-topbar] [data-shell-breadcrumb]');
   for (const destination of titledDestinations) {
-    const html = await (await request.get(destination.path)).text();
-    expect(headTitleCount(html), destination.path).toBe(1);
     await page.goto(destination.path);
     await expect(page).toHaveTitle(destination.title);
+    await expect(headTitles(page), destination.path).toHaveCount(1);
     await expect(breadcrumb).toHaveText(destination.breadcrumb);
   }
 
@@ -208,10 +174,7 @@ test('names every destination once, in the tab and in the header breadcrumb', as
   expect(axe.violations).toEqual([]);
 });
 
-test('keeps the dock an icon column with instant hover labels at every desktop width', async ({
-  browserFailureGate,
-  page,
-}) => {
+test('keeps the dock an icon column with instant hover labels at every desktop width', async ({ page }) => {
   const rail = page.getByRole('complementary', { name: 'Application navigation' });
   const syncLink = rail.getByRole('link', { name: 'Sync', exact: true });
   const hoverLabel = syncLink.locator('[data-rail-tooltip]');
@@ -235,10 +198,6 @@ test('keeps the dock an icon column with instant hover labels at every desktop w
   await expect(syncLink).toHaveAccessibleName('Sync');
   await expect(syncLink).toHaveText('Sync');
 
-  const releasePreloadAbort = browserFailureGate.allowRequestAbortOnce({
-    pathname: '/sync/__data.json',
-    resourceType: 'fetch',
-  });
   // The widths where a labelled rail used to take over keep the same dock and the same hover label.
   for (const width of [1280, 1440]) {
     await page.mouse.move(0, 0);
@@ -251,7 +210,6 @@ test('keeps the dock an icon column with instant hover labels at every desktop w
     await expect(syncLink).toHaveAccessibleName('Sync');
     await expect(syncLink).not.toHaveAttribute('title', ANY_VALUE_PATTERN);
   }
-  releasePreloadAbort();
 });
 
 test('resolves stored and system theme before paint and toggles the named preference', async ({ page }) => {
@@ -284,10 +242,7 @@ test('resolves stored and system theme before paint and toggles the named prefer
   expect(transitionDuration).toBeLessThanOrEqual(0.001);
 });
 
-test('blocks dirty navigation through Keep, Discard, reload, focus, and cleanup', async ({
-  browserFailureGate,
-  page,
-}) => {
+test('blocks dirty navigation through Keep, Discard, reload, focus, and cleanup', async ({ page }) => {
   await page.setViewportSize({ height: 844, width: 390 });
   await page.goto('/skills/global/alpha-skill');
   await expect(page.locator('[data-skills-workspace]')).toHaveAttribute('data-skills-hydrated', 'true');
@@ -341,19 +296,11 @@ test('blocks dirty navigation through Keep, Discard, reload, focus, and cleanup'
   await expect(page.locator('[data-skills-workspace]')).toHaveAttribute('data-skills-hydrated', 'true');
   const remountedEditor = page.getByLabel('alpha-skill SKILL.md');
   await remountedEditor.fill('Second synthetic draft');
-  const releaseSyncDataAbort = browserFailureGate.allowRequestAbortOnce({
-    pathname: '/sync/__data.json',
-    resourceType: 'fetch',
-  });
-  try {
-    await page.getByRole('link', { name: 'Sync' }).click();
-    await expect(page.getByRole('alertdialog', { name: 'Discard unsaved changes?' })).toHaveCount(1);
-    await expect(page.getByRole('button', { name: 'Keep editing' })).toBeFocused();
-    await page.getByRole('button', { name: 'Keep editing' }).click();
-    await expect(remountedEditor).toBeFocused();
-  } finally {
-    releaseSyncDataAbort();
-  }
+  await page.getByRole('link', { name: 'Sync' }).click();
+  await expect(page.getByRole('alertdialog', { name: 'Discard unsaved changes?' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(remountedEditor).toBeFocused();
 });
 
 test('restores Svelte history and scroll without feedback loops', async ({ page }) => {
@@ -463,14 +410,14 @@ test('a preserve-scroll link keeps the scroll position while it supersedes a pen
   await expect.poll(() => new URL(page.url()).pathname).toBe('/skills');
   expect(await settledScrollY()).toBe(700);
 
-  // Hold the data of a Sync navigation, so the next skill link click starts while it is in flight.
+  // Hold the script of the Sync page, so the next skill link click starts while its navigation is in flight.
   let markSyncHeld: () => void = () => undefined;
   const syncHeld = new Promise<void>((resolve) => {
     markSyncHeld = resolve;
   });
   let releaseSync: () => Promise<void> = () => Promise.resolve();
   await page.route(
-    (url) => url.pathname === '/sync/__data.json',
+    await builtModuleRoute('static-app/routes/sync/+page.svelte'),
     (route) => {
       releaseSync = () => route.continue();
       markSyncHeld();
@@ -506,10 +453,8 @@ test('re-selecting the active report destination keeps the mounted report in pla
   });
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(600);
   const historyLength = await page.evaluate(() => history.length);
-  const refresh = page.waitForResponse((response) => new URL(response.url()).pathname === '/__data.json');
 
   await sessions.click();
-  expect((await refresh).ok()).toBe(true);
   // The refreshed data commits, renders and settles its navigation within a few frames.
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 250)))),
@@ -542,7 +487,7 @@ test('restores Session scroll after a cross-route history remount', async ({ pag
 
 test('reuses one browser cache across Skills children and Report Skills Sync navigation', async ({ page }) => {
   // This measures cache reuse across navigation, so it must not also measure the app's reaction to
-  // a source publication. Publications are broadcast by the shared dev server, so a concurrent
+  // a source publication. Publications are broadcast by the shared server, so a concurrent
   // spec running a source would land one in this page's stream and legitimately refresh the
   // skill-observation identity — a correct refresh, but not the thing under test here. An inert
   // stream removes that cross-test coupling without weakening either behaviour.
@@ -559,11 +504,7 @@ test('reuses one browser cache across Skills children and Report Skills Sync nav
   await waitForHydratedNavigation(page);
   trace.checkpoint('cross-route-navigation');
 
-  await navigateAndWaitForRouteData(
-    page,
-    page.getByRole('link', { exact: true, name: 'Skills' }),
-    '/skills/__data.json',
-  );
+  await page.getByRole('link', { exact: true, name: 'Skills' }).click();
   await waitForHydratedSkills(page);
   await page.locator('a[href="/skills/global/alpha-skill"]').first().click();
   await expect(page).toHaveURL('/skills/global/alpha-skill');
@@ -572,9 +513,9 @@ test('reuses one browser cache across Skills children and Report Skills Sync nav
   // table, and it is a navigation of its own — so this walk closes it before leaving Skills.
   await page.keyboard.press('Escape');
   await expect(page).toHaveURL('/skills');
-  await navigateAndWaitForRouteData(page, page.getByRole('link', { exact: true, name: 'Sync' }), '/sync/__data.json');
+  await page.getByRole('link', { exact: true, name: 'Sync' }).click();
   await expect(page.locator('main[data-route-shell="sync"]')).toBeVisible();
-  await navigateAndWaitForRouteData(page, page.getByRole('link', { exact: true, name: 'Overview' }), '/__data.json');
+  await page.getByRole('link', { exact: true, name: 'Overview' }).click();
   await waitForFocusedReportSettled(page);
 
   const counts = trace.counts('cross-route-navigation');
@@ -588,10 +529,7 @@ test('reuses one browser cache across Skills children and Report Skills Sync nav
       'sync.fleet': 1,
     },
     owners: { 'web-query-browser': 6 },
-    // Three, not four: `/skills` is now a page with no load of its own, so returning to it from a
-    // skill's drawer reuses the layout data already held instead of asking for route data again.
-    // The invariant this gate exists for — one acquisition per Skills operation — is unchanged.
-    routeData: 3,
+    routeData: 0,
     totalRpc: 6,
   });
   process.stdout.write(
@@ -604,17 +542,14 @@ test('reuses one browser cache across Skills children and Report Skills Sync nav
   expect(trace.counts('fresh-skills-revisit')).toEqual({
     operations: {},
     owners: {},
-    // One, not two: the rail's Skills link lands on the worktable directly. It used to redirect
-    // through `/skills/global`, and that hop was the second route-data request.
-    routeData: 1,
+    routeData: 0,
     totalRpc: 0,
   });
   trace.dispose();
 });
 
-test('hydrates the Skills route from its document load without acquiring it again', async ({ page }) => {
-  // The document carries the root quota state and the Skills route delta together; the Skills
-  // observers start only once that merged state covers the route's own delta, and then find it fresh.
+test('opens every Skills route with one request for each part of it', async ({ page }) => {
+  // The first event of the sources refreshes what a collection writes, which is a second request for it.
   await page.route('**/api/source-control', async (route) => {
     if (route.request().method() !== 'GET') {
       await route.fallback();
@@ -623,19 +558,30 @@ test('hydrates the Skills route from its document load without acquiring it agai
     await route.fulfill({ body: '', contentType: 'text/event-stream', status: 200 });
   });
   const trace = createServerStateNetworkTrace(page);
-  trace.checkpoint('skills-document');
-  await page.goto('/skills');
-  await waitForHydratedSkills(page);
-  await expect(page.locator('a[href="/skills/global/alpha-skill"]').first()).toBeVisible();
-
-  expect(trace.counts('skills-document')).toEqual({ operations: {}, owners: {}, routeData: 0, totalRpc: 0 });
+  const shell = { 'quota.history': 1, 'report.activityRange': 1 };
+  const library = {
+    'skills.knownProjectPaths': 1,
+    'skills.observations': 1,
+    'skills.projectInventories': 1,
+    'skills.snapshot': 1,
+  };
+  for (const [address, document] of [
+    ['/skills', {}],
+    [drawerRoutes[0], { 'skills.managedMarkdown': 1 }],
+    [drawerRoutes[1], { 'skills.projectMarkdown': 1 }],
+  ] as const) {
+    trace.checkpoint(address);
+    await page.goto(address);
+    await waitForHydratedSkills(page);
+    await expect(page.locator('a[href="/skills/global/alpha-skill"]').first()).toBeVisible();
+    await expect.poll(() => trace.counts(address).operations).toEqual({ ...shell, ...library, ...document });
+  }
   trace.dispose();
 });
 
-test('renders retryable route errors and the default accessible Not Found shell', async ({ context, page }) => {
-  await context.setExtraHTTPHeaders({ 'x-ai-usage-sveltekit-error': 'once' });
-  const failed = await page.goto('/?foreign=kept');
-  expect(failed?.status()).toBe(503);
+test('renders retryable route errors and the default accessible Not Found shell', async ({ page }) => {
+  await failReportOpenings(page, 1);
+  await page.goto('/?foreign=kept&q=codex');
   await expect(page.locator('[data-error-route][data-hydrated="true"]')).toBeVisible();
   await expect(page.getByRole('heading', { level: 2, name: 'Report unavailable' })).toBeVisible();
   await expect(page.getByText('Synthetic shell route failure')).toBeVisible();
@@ -644,11 +590,11 @@ test('renders retryable route errors and the default accessible Not Found shell'
   await page.getByRole('button', { name: 'Retry' }).click();
   await expect(page.locator('[data-route-shell="report"]')).toBeAttached();
   await expect(page).toHaveTitle('Overview · ai-usage');
-  // The hydrated retry reruns the loads in place: it replaces the failed entry instead of adding one.
+  // The retry reruns the loads in place: it replaces the failed entry instead of adding one.
   expect(await page.evaluate(() => history.length)).toBe(historyLength);
   expect(new URL(page.url()).searchParams.get('foreign')).toBe('kept');
+  expect(new URL(page.url()).searchParams.get('q')).toBe('codex');
 
-  await context.setExtraHTTPHeaders({});
   const missing = await page.goto('/definitely-missing');
   expect(missing?.status()).toBe(404);
   await expect(page.getByRole('heading', { level: 1, name: 'Not Found' })).toBeVisible();
@@ -656,38 +602,12 @@ test('renders retryable route errors and the default accessible Not Found shell'
   await expect(page.getByRole('link', { name: 'Return to report' })).toHaveAttribute('href', '/');
 });
 
-test('retries a failed route through the same URL before JavaScript runs', async ({ baseURL, browser }) => {
-  const context = await browser.newContext({
-    ...(baseURL === undefined ? {} : { baseURL }),
-    extraHTTPHeaders: { 'x-ai-usage-sveltekit-error': 'once' },
-    javaScriptEnabled: false,
-  });
-  try {
-    const page = await context.newPage();
-    const failed = await page.goto('/?foreign=kept&q=codex');
-    expect(failed?.status()).toBe(503);
-    await expect(page.locator('[data-error-route][data-hydrated="false"]')).toBeVisible();
-
-    // The progressive form resubmits the failed URL: its path as the action, its search as fields.
-    const retried = page.waitForResponse((response) => new URL(response.url()).pathname === '/');
-    await page.getByRole('button', { exact: true, name: 'Retry' }).click();
-    expect((await retried).status()).toBe(200);
-    await expect(page.locator('[data-route-shell="report"]')).toBeAttached();
-    const url = new URL(page.url());
-    expect(url.pathname).toBe('/');
-    expect(url.searchParams.get('foreign')).toBe('kept');
-    expect(url.searchParams.get('q')).toBe('codex');
-  } finally {
-    await context.close();
-  }
-});
-
 test('redirects Svelte demo routes before protected acquisition', async ({ context, page, request }) => {
   await context.setExtraHTTPHeaders({ 'x-ai-usage-sveltekit-mode': 'demo' });
   const businessRequests: string[] = [];
   page.on('request', (candidate) => {
     const pathname = new URL(candidate.url()).pathname;
-    if (pathname.startsWith('/rpc') || pathname.startsWith('/api/')) {
+    if (pathname.startsWith('/api/')) {
       businessRequests.push(pathname);
     }
   });
@@ -706,17 +626,14 @@ test('redirects Svelte demo routes before protected acquisition', async ({ conte
   expect(businessRequests).toEqual([]);
 
   for (const path of [
-    '/rpc/report/current',
+    apiPath('report/revisionBootstrap'),
     '/api/source-control',
     '/api/source-control/command',
     '/api/manual-merge/download',
     '/api/manual-merge/upload',
   ]) {
     const protectedResponse = await request.get(path, {
-      headers: {
-        'x-ai-usage-sveltekit-acquisition-tripwire': 'armed',
-        'x-ai-usage-sveltekit-mode': 'demo',
-      },
+      headers: { 'x-ai-usage-sveltekit-mode': 'demo' },
     });
     expect(protectedResponse.status()).toBe(404);
     expect(protectedResponse.headers()['cache-control']).toBe('no-store');
@@ -888,21 +805,15 @@ test.describe('the shell follows the page the router matched', () => {
     await expect(page.locator('html')).toHaveAttribute('data-transition-count', '1');
   });
 
-  // The browser failure gate refuses an unannounced document 404 and only the server marks its own
-  // not-found fixture, so this row reads the server-rendered shell: the rail and the title the
-  // document carries before hydration, from the same routed reading.
-  test('marks no destination on a not-found address below Skills', async ({ request }) => {
-    const response = await request.get('/skills/a/b/c/d');
-    expect(response.status()).toBe(404);
-    const html = await response.text();
-    const head = html.slice(html.indexOf('<head'), html.indexOf('</head>'));
+  test('marks no destination on a not-found address below Skills', async ({ page }) => {
+    const response = await page.goto('/skills/a/b/c/d');
+    expect(response?.status()).toBe(404);
+    await waitForHydratedNavigation(page);
 
-    expect(head).toContain('<title>Not found · ai-usage</title>');
-    expect(html).toContain('data-app-navigation="desktop"');
-    expect(html).not.toContain('aria-current="page"');
+    await expect(page).toHaveTitle('Not found · ai-usage');
+    await expect(page.locator('[aria-current="page"]')).toHaveCount(0);
     // The mobile bar is in the same document (CSS alone hides it above `md`): its Manage button,
     // which stands for the management destinations, is not marked either.
-    const mobileBar = html.slice(html.indexOf('data-app-navigation="mobile"'));
-    expect(mobileBar.slice(0, mobileBar.indexOf('</nav>'))).toContain('Manage');
+    await expect(page.locator('[data-app-navigation="mobile"]')).toContainText('Manage');
   });
 });

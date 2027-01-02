@@ -87,24 +87,23 @@ test('Quotas follows the provider, the machine and the period of its address', a
   await expect(reading(page, 'Codex · Weekly 48% used')).toBeVisible();
 });
 
-const NOT_ANSWERED = [
-  ['/delegation', 'This server does not answer delegation.settings yet.'],
-  ['/work/sessions', 'This server does not answer delegation.jobs yet.'],
-  ['/skills', 'Skills is unavailable.'],
-  ['/skills/global', 'Skills is unavailable.'],
-  ['/skills/matrix', 'Skills is unavailable.'],
-  ['/skills/global/one', 'Skills is unavailable.'],
-  ['/skills/projects/one', 'Skills is unavailable.'],
-  ['/skills/projects/one/two', 'Skills is unavailable.'],
-] as const;
+const LEAD_TO_THE_SKILLS = [
+  // Pages of earlier versions.
+  '/skills/global',
+  '/skills/matrix',
+  '/skills/projects/one',
+  // Skills that are not there.
+  '/skills/global/one',
+  '/skills/projects/one/two',
+];
 
-for (const [address, message] of NOT_ANSWERED) {
-  test(`${address} says in its place what the server does not answer`, async ({ page }) => {
+for (const address of LEAD_TO_THE_SKILLS) {
+  test(`${address} leads to the page of the Skills`, async ({ page }) => {
     const seen = troubles(page);
     const response = await page.goto(address);
     expect(response?.status()).toBe(200);
-    await expect(page.getByRole('main').getByText(message).first()).toBeVisible();
-    await expect(quotaRail(page)).toBeVisible();
+    await expect(page.locator('[data-skills-workspace]')).toBeVisible();
+    await expect(page).toHaveURL('/skills');
     expect(seen).toEqual([]);
   });
 }
@@ -130,12 +129,12 @@ for (const way of ['by its address', 'by a link'] as const) {
   });
 }
 
-test('the panel of a campaign says in its place what the server does not answer', async ({ page }) => {
+test('the panel of a campaign says in its place that this machine has no history of it', async ({ page }) => {
   const seen = troubles(page);
   await page.goto('/campaigns/machine-one:codex:parser');
   const panel = page.getByRole('dialog');
   await expect(panel).toContainText('Rebuild the parser');
-  await expect(panel).toContainText('This server does not answer session.detail yet.');
+  await expect(panel).toContainText('The local Codex history for this session is no longer available.');
   expect(seen).toEqual([]);
 });
 

@@ -8,9 +8,12 @@
 
 pub mod campaigns;
 pub mod checkout;
+pub mod delegation;
 pub mod desktop_session;
 pub mod executor;
 pub mod instant;
+pub mod jira_issue;
+pub mod jira_sync;
 pub mod json_input;
 pub mod json_output;
 pub mod json_parts;
@@ -23,6 +26,7 @@ pub mod provenance;
 pub mod provider;
 pub mod pull_request;
 pub mod quota;
+pub mod review;
 pub mod served_row;
 pub mod skill_observation;
 pub mod source_turn;
@@ -30,6 +34,7 @@ pub mod stored_row;
 pub mod text;
 pub mod text_order;
 pub mod time_zone;
+pub mod unseen;
 pub mod usage_row;
 pub mod vocabulary;
 pub mod work_command;

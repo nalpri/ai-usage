@@ -9,6 +9,7 @@ mod board;
 mod commands;
 mod configuration;
 mod control;
+mod delegations;
 mod engine;
 mod events;
 mod executor;
@@ -23,6 +24,8 @@ mod publication;
 mod recovery;
 mod rendezvous_file;
 mod report;
+mod reviews;
+mod runs;
 mod schedule;
 mod sources;
 mod store;
@@ -56,7 +59,8 @@ use termination::{Parent, Signals};
 const INSTANCE: &str = "AI_USAGE_ENGINE_INSTANCE_ID";
 /// One for the schedule and one for the clients. What takes long has threads of its own.
 const THREADS: usize = 2;
-/// What still blocks a thread when everything else has ended is left to the end of the process.
+/// What still blocks a thread when everything else has ended is left to the end of the process. Also how long an engine
+/// that is forced to end has to drop what it does.
 const LAST_THREADS: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
@@ -144,6 +148,7 @@ fn once(request: CommandRequest, telling: Telling) -> Result<ExitCode, StartupFa
 }
 
 /// Runs what a signal stops, and the end of `parent` too. The second signal ends the process, whatever is still being done.
+/// Only the clients end before it.
 fn until_stopped(
     parent: Option<Parent>,
     work: impl AsyncFnOnce(CancellationToken, &Cell<Option<u8>>) -> Result<ExitCode, StartupFailure>,
@@ -164,16 +169,14 @@ fn until_stopped(
             code
         };
         Ok(tokio::select! {
-            code = Box::pin(to_its_last_word) => (code, false),
-            code = signals.watch(parent, stopping, &stopped_by) => (ExitCode::from(code), true),
+            code = Box::pin(to_its_last_word) => code,
+            code = signals.watch(parent, stopping, &stopped_by) => ExitCode::from(code),
         })
     });
-    let (code, is_forced) = ended?;
-    if is_forced {
-        runtime.shutdown_background();
-    } else {
-        runtime.shutdown_timeout(LAST_THREADS);
-    }
+    let code = ended?;
+    // Also when it is forced: a client is killed when the task that has it is dropped, which the threads do here. It leads
+    // a group of its own, so nothing else would end it with this process.
+    runtime.shutdown_timeout(LAST_THREADS);
     report::journal().finish_at_once(std::io::stderr());
     Ok(code)
 }

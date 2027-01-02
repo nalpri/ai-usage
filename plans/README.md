@@ -115,6 +115,55 @@ Two decisions of that day replace what the plan says:
   alone publishes no report. A report over the limit of 50,000 Sessions fails
   once with a clear error and is not retried for ever.
 
+By 29 December 2026 the parity manifest on main claims 28 scenarios. Main has
+the collectors of the local histories, pull requests and Cursor exports, the
+report with its Sessions, the Work reads, and what the operator does to tasks
+in the engine.
+
+A local campaign on a Mac continued from `3f0f0734`. Its lots were reviewed one by
+one, as the drafts below. They stand on each other and the repository only squashes,
+so one pull request from `mac/rust-integration` brings them to main together. They
+were checked on macOS, and the checks of their pull requests ran on Linux.
+
+On 1 January 2027 the harness judged that branch on Linux x64. With what it found
+corrected, the parity manifest claims 43 of the 46 scenarios of main.
+`config.effective-values` and `mcp.conversation` pass with the correction of the
+harness in #412. `collection.opencode-histories` waits for a decision on the files
+that SQLite leaves beside a history of OpenCode.
+
+| Packet | Local work | State on 30 December 2026 |
+| --- | --- | --- |
+| C3 | Changing tasks through the web server, from #375 | Reviewed, draft #381 |
+| Engine | The test of a second signal while the log is locked | Reviewed, draft #382 |
+| All | The lints of the Rust workspace pass on macOS | Reviewed, draft #383 |
+| C1 | Damaged dates in Cursor exports, a defect of main that #383 met | Reviewed, draft #384 |
+| C1 | Project aliases, project groups and campaign labels, on top of #381 | Reviewed, draft #386 |
+| C3 | The rules of the routes of a delegation, from #376 | Reviewed, draft #385 |
+| C1 | The tickets of Jira as an engine source, from #379 | Reviewed, draft #387 |
+| C4 | Changing the Skills on the disk, from #372 | Reviewed, draft #390 |
+| C3 | Review attempts and delegation jobs in the store | Reviewed, draft #388 |
+| C3 | Starting a review with Claude or Codex | Reviewed, draft #396 |
+| C3 | The engine starts, follows and stops the reviews, on top of #396 and #400 | Reviewed, draft #402 |
+| C3 | The work of a delegation in a program of its own, on top of #396 | Reviewed, draft #399 |
+| C3 | The view of a delegation and the strict reading of a qualification, on top of #385 and #388 | Reviewed, draft #392 |
+| C3 | The attention of the work and the context of a directory, on top of #385 | Reviewed, draft #391 |
+| C3 | The tool server and its registration | Reviewed, draft #398 |
+| C3 | Delegations and the context of a directory on the command line, on top of #391 and #392 | Reviewed, draft #395 |
+| C1 | The pull requests of a Session, asked from the web server | Reviewed, draft #389 |
+| C1 | The course of a Session, read from the local histories | Reviewed, draft #394 |
+| C1 | A Codex Session called whole when a part is missing, a defect of main | Reviewed, draft #393 |
+| C4 | The page of the Skills, through the web server, on top of #390 and #403 | Reviewed, draft #404 |
+| C4 | How each Skill is used, on that page, on top of #397 and #404 | Reviewed, draft #405 |
+| C5 | The pull requests of a Session on its static page, on top of #389 | Reviewed, draft #406 |
+| C3 | Registering the tool server in a `.mcp.json` file, on top of #398 | Reviewed, draft #407 |
+| C3 | What the pages of Work, routing and delegation read, through the web server, on top of #381, #386 and #389 to #392 | Reviewed, draft #400 |
+| C3 | Judging a delegated job and saving the rules of delegation, on top of #400 | Reviewed, draft #401 |
+| C3 | Having the engine do something from the pages of Work and delegation, on top of #400 | Reviewed, draft #403 |
+| C3 | The engine starts, follows and stops the delegated jobs, on top of #399, #401 and #402 | Reviewed, draft #408 |
+| C3 | A delegation through the page, the command line, the tool server and the engine, on top of all of these | Reviewed, draft #409 |
+| C4 | Which Skills the Sessions of this machine used | Reviewed, draft #397 |
+| C1 | The chronology of a Session, read from its local history when a page asks | Reviewed, #411 |
+
 ### December 14 report maintenance
 
 [Plan 162](162-report-maintenance.md) is in review. It covers search and

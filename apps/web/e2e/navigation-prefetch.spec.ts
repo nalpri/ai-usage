@@ -1,4 +1,5 @@
 import { expect, test, waitForHydratedReport } from './browser-test';
+import { apiPath } from './web-api';
 
 test('navigation intent starts the destination Query before clicking the link', async ({ page }) => {
   await page.goto('/');
@@ -10,7 +11,7 @@ test('navigation intent starts the destination Query before clicking the link', 
   // Report/Campaigns are synthetic in this runtime. Sync exercises the same browser-load seam
   // against the isolated e2e fleet fixture, never the operator's store. Assert the request on
   // hover rather than a timing-dependent absence of a single-frame loading placeholder.
-  const response = page.waitForResponse((candidate) => new URL(candidate.url()).pathname === '/rpc/sync/fleet');
+  const response = page.waitForResponse((candidate) => new URL(candidate.url()).pathname === apiPath('sync/fleet'));
   await sync.hover();
   expect((await response).ok()).toBe(true);
   await expect(page).toHaveURL('/');

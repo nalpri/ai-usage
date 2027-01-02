@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use serde_json::{Map, Value};
 
-use ai_usage_domain::json_input::is_out_of_range;
+use ai_usage_domain::json_input::{in_order, infinity_of, is_out_of_range};
 
 use crate::operation::MAXIMUM_BODY_BYTES;
 use crate::request::{Issue, Step};
@@ -73,10 +73,12 @@ impl Reader {
 
     /// Notes each member that is not one of `names`.
     pub(crate) fn known(&mut self, members: &Map<String, Value>, names: &[&str]) {
-        for name in members.keys().filter(|name| !names.contains(&name.as_str())) {
-            self.at(Step::Member(name.clone()), |reader| {
-                reader.note("Expected no excess property".to_owned());
-            });
+        for (name, _) in in_order(members) {
+            if !names.contains(&name.as_str()) {
+                self.at(Step::Member(name.clone()), |reader| {
+                    reader.note("Expected no excess property".to_owned());
+                });
+            }
         }
     }
 
@@ -147,6 +149,29 @@ impl Reader {
         (read.len() == count).then_some(read)
     }
 
+    /// The entries of a list of which no more is told than the first one that is wrong.
+    pub(crate) fn entries_to_a_defect<T>(
+        &mut self,
+        values: Vec<Value>,
+        read: impl Fn(&mut Self, Value) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        (0..)
+            .zip(values)
+            .map(|(index, value)| {
+                self.at(Step::Index(index), |reader| {
+                    reader.without_defect(|reader| read(reader, value))
+                })
+            })
+            .collect()
+    }
+
+    /// What was read, unless something was wrong with it. A member that is not known does not keep the others from being read.
+    pub(crate) fn without_defect<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let before = self.issues.len();
+        let value = read(self)?;
+        (self.issues.len() == before).then_some(value)
+    }
+
     pub(crate) fn text(&mut self, value: Value) -> Option<String> {
         let Value::String(text) = value else {
             return self.refuse("string");
@@ -176,6 +201,25 @@ impl Reader {
         }
     }
 
+    /// A text of at least one unit, in a member that may be null or left out.
+    pub(crate) fn loose_text(&mut self, value: Value, maximum: usize) -> Option<Option<String>> {
+        match value {
+            Value::Null => Some(None),
+            Value::String(_) => self.bounded_text(value, 1, maximum).map(Some),
+            Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+                self.refuse("string | null | undefined")
+            }
+        }
+    }
+
+    /// A text of at least one unit that is only read, in a member that may be left out.
+    pub(crate) fn optional_text(&mut self, value: Value, maximum: usize) -> Option<String> {
+        if value.is_string() {
+            return self.bounded_text(value, 1, maximum);
+        }
+        self.refuse("string | undefined")
+    }
+
     /// A whole number of the range. All that is wrong with another one is told.
     pub(crate) fn whole_within(&mut self, value: &Value, range: RangeInclusive<u32>) -> Option<u32> {
         let number = self.number(value)?;
@@ -194,10 +238,7 @@ impl Reader {
 
     /// JSON may write a number that no double holds.
     pub(crate) fn number(&mut self, value: &Value) -> Option<f64> {
-        if is_out_of_range(value) {
-            return Some(f64::INFINITY);
-        }
-        match value.as_f64() {
+        match infinity_of(value).or_else(|| value.as_f64()) {
             Some(number) => Some(number),
             None => self.refuse("number"),
         }
@@ -213,7 +254,22 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_domain::json_input::from_str;
+
     use super::*;
+
+    #[test]
+    fn a_number_that_no_double_holds_is_past_every_bound_on_its_side() {
+        let told = |number: &str| {
+            let mut reader = Reader::default();
+            let read = reader.whole_within(&from_str(number).unwrap(), 1..=100);
+            let issues = reader.finish(read).unwrap_err();
+            issues.into_iter().map(|issue| issue.message).collect::<Vec<_>>()
+        };
+        let past = |bound: &str| ["Expected an integer".to_owned(), format!("Expected a value {bound}")];
+        assert_eq!(told("1e999"), past("less than or equal to 100"));
+        assert_eq!(told("-1e999"), past("greater than or equal to 1"));
+    }
 
     #[test]
     fn a_refusal_tells_little_more_than_an_answer_holds() {

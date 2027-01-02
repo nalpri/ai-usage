@@ -1,8 +1,9 @@
 /**
- * What the TypeScript application observes of clients that behave in every way, for `../executors.rs`. The clients are the
- * stand-in of `../clients`, which does what a case says. `docs/development.md` has the command.
+ * What the TypeScript application observes of clients that behave in every way, for `../executors.rs`, and what it finds
+ * out when it only asks who is signed in to Claude Code, how somebody is signed in to Codex, or which account that is. The
+ * clients are the stand-in of `../clients`, which does what a case says. `docs/development.md` has the command.
  *
- * Each case runs in a process of its own, whose variables lead to nothing else: no installed client can be started.
+ * Each case runs in processes of its own, whose variables lead to nothing else: no installed client can be started.
  */
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,32 @@ import path from 'node:path';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 
+if (process.argv[2] === 'account') {
+  const { probeClaudeAccount } = await import(
+    path.join(root, 'packages/local-collectors/src/executor-observations.ts')
+  );
+  console.log(JSON.stringify(await probeClaudeAccount({})));
+  process.exit(0);
+}
+if (process.argv[2] === 'codex-sign-in') {
+  const { probeCodexAuth } = await import(path.join(root, 'packages/local-collectors/src/executor-observations.ts'));
+  const { authMethod, authState, evidence } = await probeCodexAuth({});
+  console.log(JSON.stringify({ authMethod, authState, evidence }));
+  process.exit(0);
+}
+if (process.argv[2] === 'codex-account') {
+  const { probeCodexAccount } = await import(
+    path.join(root, 'packages/local-collectors/src/codex-app-server-client.ts')
+  );
+  try {
+    const { accountFingerprint, authMethod, authState, evidence } = await probeCodexAccount({});
+    console.log(JSON.stringify({ accountFingerprint, authMethod, authState, evidence }));
+  } catch {
+    // A start only learns that the account is not known.
+    console.log('null');
+  }
+  process.exit(0);
+}
 if (process.argv[2] === 'observe') {
   const { observeExecutors } = await import(path.join(root, 'packages/local-collectors/src/executor-observations.ts'));
   try {
@@ -141,6 +168,27 @@ const CASES = [
     },
   },
   { name: 'an app server that ends', does: { 'codex app-server --stdio': 'ask; exit 1' } },
+  {
+    name: 'Codex signed in with a key',
+    does: { 'codex login status': `say 'Logged in using an API key - sk-secret' >&2` },
+  },
+  {
+    name: 'Codex signed in with tokens, as its output says',
+    does: { 'codex login status': `say 'LOGGED IN with a Personal Access Token'; say 'ChatGPT, or an api key' >&2` },
+  },
+  {
+    name: 'Codex signed in with another token',
+    does: { 'codex login status': `say 'Using an access token of ChatGPT'` },
+  },
+  {
+    name: 'Codex signed in for a machine',
+    does: { 'codex login status': `say 'Logged in'; say 'Workload identity, person@example.test' >&2` },
+  },
+  { name: 'Codex signed in at a cloud', does: { 'codex login status': `say 'aws ACCESS keys'` } },
+  {
+    name: 'Codex signed in in words of its own',
+    does: { 'codex login status': `say 'Logged in as person@example.test'` },
+  },
   { name: 'an app server that hangs', does: { 'codex app-server --stdio': `${account(PERSON)}; ${HANGS}` } },
   { name: 'no client', clients: [] },
   { name: 'Codex alone', clients: ['codex'] },
@@ -197,6 +245,10 @@ const CASES = [
     variables: { AI_USAGE_CLAUDE_EXECUTABLE: '<root>/home/behaviour', AI_USAGE_CODEX_EXECUTABLE: '<root>/bin/none' },
   },
   {
+    name: 'clients that a variable names and that are gone',
+    variables: { AI_USAGE_CLAUDE_EXECUTABLE: '<root>/bin/gone', AI_USAGE_CODEX_EXECUTABLE: 'gone' },
+  },
+  {
     name: 'clients that a variable leaves without a name',
     variables: { AI_USAGE_CLAUDE_EXECUTABLE: '', AI_USAGE_CODEX_EXECUTABLE: 'é'.repeat(300) },
   },
@@ -232,7 +284,8 @@ const CASES = [
 const files = path.resolve(import.meta.dir, '../clients');
 const tools = `PATH='${process.env.PATH}'\n`;
 
-const observed = async ({ behaviour, clients, files: broken = {}, variables }) => {
+/** What one of the questions above finds out in a place of its own, and what the clients were asked for it. */
+const foundOut = async (question, { behaviour, clients, files: broken = {}, variables }) => {
   const place = await realpath(await mkdtemp(path.join(tmpdir(), 'executors-')));
   try {
     await Promise.all(['bin', 'home'].map((directory) => mkdir(path.join(place, directory))));
@@ -242,14 +295,14 @@ const observed = async ({ behaviour, clients, files: broken = {}, variables }) =
     await writeFile(path.join(place, 'home/behaviour'), behaviour);
     await writeFile(path.join(place, 'home/tools'), tools);
     const placed = Object.entries(variables).map(([name, value]) => [name, value.replaceAll('<root>', place)]);
-    const child = Bun.spawn([process.execPath, '--no-env-file', import.meta.path, 'observe'], {
+    const child = Bun.spawn([process.execPath, '--no-env-file', import.meta.path, question], {
       cwd: place,
       env: { HOME: path.join(place, 'home'), PATH: path.join(place, 'bin'), ...Object.fromEntries(placed) },
       stdout: 'pipe',
     });
-    const observations = JSON.parse((await new Response(child.stdout).text()).replaceAll(place, '<root>'));
+    const found = JSON.parse((await new Response(child.stdout).text()).replaceAll(place, '<root>'));
     const calls = await readFile(path.join(place, 'home/calls'), 'utf8').catch(() => '');
-    return { calls: calls.replaceAll(place, '<root>').split('\n').slice(0, -1), observations };
+    return { calls: calls.replaceAll(place, '<root>').split('\n').slice(0, -1), found };
   } finally {
     // What a client left behind ends with its home.
     await rm(place, { force: true, recursive: true });
@@ -268,6 +321,19 @@ const cases = CASES.map(({ clients = BOTH, does = {}, files: broken, name, varia
   ].join('\n');
   return { behaviour, clients, files: broken, name, variables };
 });
-const results = await Promise.all(cases.map(observed));
-const lines = cases.map((given, index) => JSON.stringify({ ...given, ...results[index] }));
+// One question after the other: a machine that is too busy would make a client miss its time.
+const observed = await Promise.all(cases.map((given) => foundOut('observe', given)));
+const asked = await Promise.all(cases.map((given) => foundOut('account', given)));
+const codexSignIns = await Promise.all(cases.map((given) => foundOut('codex-sign-in', given)));
+const codexAccounts = await Promise.all(cases.map((given) => foundOut('codex-account', given)));
+const lines = cases.map((given, index) =>
+  JSON.stringify({
+    ...given,
+    calls: observed[index].calls,
+    observations: observed[index].found,
+    account: { ...asked[index].found, calls: asked[index].calls },
+    codexSignIn: codexSignIns[index],
+    codexAccount: codexAccounts[index],
+  }),
+);
 await Bun.write(path.join(import.meta.dir, 'executors.json'), `[\n${lines.join(',\n')}\n]\n`);

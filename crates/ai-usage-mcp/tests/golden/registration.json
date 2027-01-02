@@ -1,0 +1,3557 @@
+{
+"codex": "umask 022\ncall=0\nwhile [ -e \"asked-$call\" ]; do call=$((call + 1)); done\nprintf '%s\\n' \"$*\" > \"asked-$call\"\n. \"./answer-$call\"\n",
+"withOpenCode": [
+{
+ "about": "no file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "settings of the person",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n\t\"theme\": \"caf\\u00e9 \\/ \\ud83d\\ude00 é\", \"10\": [], \"2\": {}, \"numbers\": [1.0, 1e3, 0.10, -0, 1E-7, 1e21, 12345678901234567890],\n  \"mcp\": { \"timeout\": null, \"servers\": { \"other\": { \"type\": \"remote\", \"url\": \"https://example.test/mcp\", \"enabled\": false } }, \"more\": [ { \"a\": [ ] } ] },\n  \"last\": true, \"last\": false\n}"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"2\": {},\n  \"10\": [],\n  \"theme\": \"café / 😀 é\",\n  \"numbers\": [\n    1,\n    1000,\n    0.1,\n    0,\n    1e-7,\n    1e+21,\n    12345678901234567000\n  ],\n  \"mcp\": {\n    \"timeout\": null,\n    \"servers\": {\n      \"other\": {\n        \"type\": \"remote\",\n        \"url\": \"https://example.test/mcp\",\n        \"enabled\": false\n      },\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    },\n    \"more\": [\n      {\n        \"a\": []\n      }\n    ]\n  },\n  \"last\": false\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a file that only its owner reads",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{}\n"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "no servers yet",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"timeout\":5}}"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"mcp\": {\n    \"timeout\": 5,\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "registered already",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "registered already, in another order",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"command\":[\"<program>\"],\"type\":\"local\"}}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "another command",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"another\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a member more",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"],\"enabled\":true}}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "one argument more",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\",\"--more\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "an entry that is nothing",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":{\"ai-usage-memory\":null}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "an entry in the older place",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"]}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "an entry in both places",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"]},\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "registered in the other file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  },
+  ".config/opencode/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "// Mine\n{\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"]}}},}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "another command in the other file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  },
+  ".config/opencode/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"another\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "only the other file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\"}"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"theme\": \"x\",\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "both files",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"a\":1}"
+  },
+  ".config/opencode/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  // The colours\n  \"theme\": \"dark\", /* for the evening */\n  \"mcp\": { \"servers\": {} },\n}"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"a\": 1,\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "comments",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  // The colours\n  \"theme\": \"dark\", /* for the evening */\n  \"mcp\": { \"servers\": {} },\n}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (jsonc-not-rewritable): The OpenCode configuration file holds comments or trailing commas that a rewrite would drop.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "comments in the plain file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  // The colours\n  \"theme\": \"dark\", /* for the evening */\n  \"mcp\": { \"servers\": {} },\n}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (jsonc-not-rewritable): The OpenCode configuration file holds comments or trailing commas that a rewrite would drop.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a trailing comma",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\",}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (jsonc-not-rewritable): The OpenCode configuration file holds comments or trailing commas that a rewrite would drop.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a byte order mark",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "﻿{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (jsonc-not-rewritable): The OpenCode configuration file holds comments or trailing commas that a rewrite would drop.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "registered, with comments",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "/* Mine */ {\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "odd values",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"]}"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": [\n    null,\n    null,\n    \"\\ud800\",\n    \"\\ude00\\ud83d\",\n    \"�\"\n  ],\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "odd values beside the registered server",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"],\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "odd values and comments",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "// Mine\n{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"]}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (jsonc-not-rewritable): The OpenCode configuration file holds comments or trailing commas that a rewrite would drop.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: ",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": ""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: no JSON",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "no JSON"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: {\"theme\":\"x\"",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: []",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "[]"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: 3",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "3"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: null",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "null"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: {\"mcp\":3}",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":3}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: {\"mcp\":null}",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":null}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: {\"mcp\":{\"servers\":[]}}",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":[]}}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: {\"mcp\":{\"servers\":1e400}}",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":1e400}}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that is no configuration: {} /*",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{} /*"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "no configuration in the other file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  },
+  ".config/opencode/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "// Mine"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (malformed-document): An OpenCode configuration file is not a JSON or JSONC object with object-valued mcp and mcp.servers.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "the largest file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":\"<x*1048568>\"}"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": \"<x*1048568>\",\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a file that is too large",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":\"<x*1048569>\"}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-too-large): An OpenCode configuration file exceeds the 1 MiB registration limit.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "another file that is too large",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  },
+  ".config/opencode/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":\"<x*1048569>\"}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-too-large): An OpenCode configuration file exceeds the 1 MiB registration limit.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a link in place of the file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "link",
+   "target": "elsewhere.json"
+  },
+  ".config/opencode/elsewhere.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-not-regular-file): An OpenCode configuration file is a symlink or not a regular file.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a link that leads nowhere",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "link",
+   "target": "elsewhere.json"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-not-regular-file): An OpenCode configuration file is a symlink or not a regular file.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a link in place of the other file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  },
+  ".config/opencode/opencode.jsonc": {
+   "kind": "link",
+   "target": "opencode.json"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-not-regular-file): An OpenCode configuration file is a symlink or not a regular file.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a directory in place of the file",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-not-regular-file): An OpenCode configuration file is a symlink or not a regular file.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "no directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {},
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (directory-missing, ENOENT): The OpenCode configuration directory does not exist.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file in place of the directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode": {
+   "kind": "file",
+   "mode": "644",
+   "text": ""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (directory-not-a-directory): The OpenCode configuration directory path, or one of its parents, is not a directory.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file above the directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config": {
+   "kind": "file",
+   "mode": "644",
+   "text": ""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (directory-not-a-directory, ENOTDIR): The OpenCode configuration directory path, or one of its parents, is not a directory.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a link in place of the directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  ".config/opencode": {
+   "kind": "link",
+   "target": "<home>/elsewhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (directory-unsafe): The OpenCode configuration directory is a symlink or is reached through one.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a link above the directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config": {
+   "kind": "link",
+   "target": "elsewhere"
+  },
+  "elsewhere/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (directory-unsafe): The OpenCode configuration directory is a symlink or is reached through one.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a link that leads to no directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode": {
+   "kind": "link",
+   "target": "<home>/elsewhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (directory-unsafe): The OpenCode configuration directory is a symlink or is reached through one.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a directory that nobody may search",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "600"
+  },
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (directory-not-accessible, EACCES): The OpenCode configuration directory cannot be reached or searched.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a closed directory above it",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config": {
+   "kind": "directory",
+   "mode": "0"
+  },
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (directory-not-accessible, EACCES): The OpenCode configuration directory cannot be reached or searched.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that nobody may read",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "0",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-not-readable, EACCES): An OpenCode configuration file cannot be read.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "another file that nobody may read",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  },
+  ".config/opencode/opencode.jsonc": {
+   "kind": "file",
+   "mode": "0",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-not-readable, EACCES): An OpenCode configuration file cannot be read.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that nobody may write",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "444",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-not-writable, EACCES): The OpenCode configuration file or its directory is read-only.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file that nobody may write, registered already",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "444",
+   "text": "{\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"<program>\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a directory that nobody may write",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "555"
+  },
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-not-writable, EACCES): The OpenCode configuration file or its directory is read-only.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "an empty directory that nobody may write",
+ "line": [
+  "opencode"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "555"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (target-not-writable, EACCES): The OpenCode configuration file or its directory is read-only.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "its own variable",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "OPENCODE_CONFIG_DIR": "<home>/elsewhere",
+  "XDG_CONFIG_HOME": "<home>/wrong"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/.config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "elsewhere/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "its own variable, not resolved",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "OPENCODE_CONFIG_DIR": "<home>/x/.././elsewhere/"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/.config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "elsewhere/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a relative path",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "OPENCODE_CONFIG_DIR": "elsewhere"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/.config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "the directory of all configurations",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "OPENCODE_CONFIG_DIR": "",
+  "XDG_CONFIG_HOME": "<home>/other"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/.config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "other/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a relative directory of all configurations",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "XDG_CONFIG_HOME": "other"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/.config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "empty variables",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "OPENCODE_CONFIG_DIR": "",
+  "XDG_CONFIG_HOME": ""
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/.config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "another home",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_HOME": "<home>/other"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/.config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "other/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "other/.config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a file that is named",
+ "line": [
+  "opencode",
+  "<home>/project/opencode.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\"}"
+  }
+ },
+ "after": {
+  "project/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a file with comments that is named",
+ "line": [
+  "opencode",
+  "<home>/project/opencode.jsonc"
+ ],
+ "environment": {},
+ "before": {
+  "project/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\"}"
+  }
+ },
+ "after": {
+  "project/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"theme\": \"x\",\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a path that is not resolved",
+ "line": [
+  "opencode",
+  "<home>/project/../project/./opencode.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\"}"
+  }
+ },
+ "after": {
+  "project/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a relative file",
+ "line": [
+  "opencode",
+  "opencode.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\"}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a file of another name",
+ "line": [
+  "opencode",
+  "<home>/project/config.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\"}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (unsupported-file-name): An OpenCode configuration file must be named opencode.json or opencode.jsonc.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file of no known name in a missing directory",
+ "line": [
+  "opencode",
+  "<home>/missing/config.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\"}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (unsupported-file-name): An OpenCode configuration file must be named opencode.json or opencode.jsonc.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "a file in a missing directory",
+ "line": [
+  "opencode",
+  "<home>/missing/opencode.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/opencode.jsonc": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"theme\":\"x\"}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed (directory-missing, ENOENT): The OpenCode configuration directory does not exist.\nNothing was written. Merge this into your OpenCode configuration by hand:\n{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+},
+{
+ "about": "the other file of the same directory",
+ "line": [
+  "opencode",
+  "<home>/project/opencode.jsonc"
+ ],
+ "environment": {},
+ "before": {
+  "project/opencode.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcp\":{\"servers\":{\"ai-usage-memory\":{\"type\":\"local\",\"command\":[\"another\"]}}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "two files",
+ "line": [
+  "opencode",
+  "<home>/project/opencode.json",
+  "<home>/project/opencode.jsonc"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "an unknown client",
+ "line": [
+  "nothing"
+ ],
+ "environment": {},
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no client",
+ "line": [],
+ "environment": {},
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a relative state directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "state"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no state directory yet",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/made/state"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  },
+  "made": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "made/state": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "made/state/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a state directory that others may read",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a state directory that nobody may write",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "555"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a file in place of the state directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "file",
+   "mode": "644",
+   "text": ""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the state directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "link",
+   "target": "elsewhere"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  },
+  "elsewhere/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "locks that others may read",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a link in place of the locks",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "link",
+   "target": "../elsewhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a file in place of the locks",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "file",
+   "mode": "644",
+   "text": ""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the lock",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "kept/skills-projection-locks/<lock of .config/opencode>.lock": {
+   "kind": "link",
+   "target": "nowhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "the state in the directory of the configuration",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/.config/opencode"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  },
+  ".config/opencode/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "the state in a directory of the configuration that nobody may write",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/.config/opencode"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "555"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+}
+],
+"withCodex": [
+{
+ "about": "Codex has no servers",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[]'",
+  "printf '[mcp_servers.ai-usage-memory]\\n' >> \"$HOME/.codex/config.toml\"; echo Added",
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n[mcp_servers.ai-usage-memory]\n"
+  }
+ },
+ "asked": [
+  "list --json",
+  "add ai-usage-memory -- <program>",
+  "list --json"
+ ],
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "Codex has another server",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"other\",\"enabled\":true,\"transport\":{\"type\":\"streamable_http\",\"url\":\"https://example.test\"}}]'",
+  "printf '[mcp_servers.ai-usage-memory]\\n' >> \"$HOME/.codex/config.toml\"; echo Added",
+  "printf '%s\\n' '[{\"name\":\"other\",\"enabled\":true,\"transport\":{\"type\":\"streamable_http\",\"url\":\"https://example.test\"}},{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n[mcp_servers.ai-usage-memory]\n"
+  }
+ },
+ "asked": [
+  "list --json",
+  "add ai-usage-memory -- <program>",
+  "list --json"
+ ],
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "Codex has no configuration",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[]'",
+  "printf '[mcp_servers.ai-usage-memory]\\n' >> \"$HOME/.codex/config.toml\"; echo Added",
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "644",
+   "text": "[mcp_servers.ai-usage-memory]\n"
+  }
+ },
+ "asked": [
+  "list --json",
+  "add ai-usage-memory -- <program>",
+  "list --json"
+ ],
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "Codex has the server",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"other\",\"enabled\":true,\"transport\":{\"type\":\"streamable_http\",\"url\":\"https://example.test\"}},{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "Codex has another command",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"another\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "Codex has another argument",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"another\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "Codex has the server switched off",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":false,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "Codex has a server of another kind",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"streamable_http\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "Codex has a server without a transport",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":null,\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "Codex does not list its servers",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[]'; exit 1"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "Codex lists something else",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "echo '{}'"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "Codex says something else",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "echo No servers"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "Codex refuses the server",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[]'",
+  "exit 3"
+ ],
+ "after": {},
+ "asked": [
+  "list --json",
+  "add ai-usage-memory -- <program>"
+ ],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "Codex forgets the server",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[]'",
+  "printf '[mcp_servers.ai-usage-memory]\\n' >> \"$HOME/.codex/config.toml\"; echo Added",
+  "printf '%s\\n' '[]'"
+ ],
+ "after": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n[mcp_servers.ai-usage-memory]\n"
+  }
+ },
+ "asked": [
+  "list --json",
+  "add ai-usage-memory -- <program>",
+  "list --json"
+ ],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "Codex adds another command",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[]'",
+  "printf '[mcp_servers.ai-usage-memory]\\n' >> \"$HOME/.codex/config.toml\"; echo Added",
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"another\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n[mcp_servers.ai-usage-memory]\n"
+  }
+ },
+ "asked": [
+  "list --json",
+  "add ai-usage-memory -- <program>",
+  "list --json"
+ ],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "the configuration changes meanwhile",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [
+  "printf 'x = 1\\n' >> \"$HOME/.codex/config.toml\"; printf '%s\\n' '[]'",
+  "printf '[mcp_servers.ai-usage-memory]\\n' >> \"$HOME/.codex/config.toml\"; echo Added"
+ ],
+ "after": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\nx = 1\n"
+  }
+ },
+ "asked": [
+  "list --json"
+ ],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "Codex is not there",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "Codex was never used",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {},
+ "answers": [],
+ "after": {},
+ "asked": [],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the directory of Codex",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex": {
+   "kind": "link",
+   "target": "elsewhere"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "answers": [],
+ "after": {},
+ "asked": [],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the configuration of Codex",
+ "line": [
+  "codex"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "link",
+   "target": "<home>/x"
+  },
+  "x": {
+   "kind": "file",
+   "mode": "644",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [],
+ "after": {},
+ "asked": [],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "another home of Codex",
+ "line": [
+  "codex"
+ ],
+ "environment": {
+  "CODEX_HOME": "<home>/project/.codex"
+ },
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "project/.codex": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [
+  "list --json"
+ ],
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a home of Codex with another name",
+ "line": [
+  "codex"
+ ],
+ "environment": {
+  "CODEX_HOME": "<home>/elsewhere"
+ },
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "project/.codex": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a relative home of Codex",
+ "line": [
+  "codex"
+ ],
+ "environment": {
+  "CODEX_HOME": ".codex"
+ },
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "project/.codex": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "an empty home of Codex",
+ "line": [
+  "codex"
+ ],
+ "environment": {
+  "CODEX_HOME": ""
+ },
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "project/.codex": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "answers": [
+  "printf '%s\\n' '[{\"name\":\"ai-usage-memory\",\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"<command>\",\"args\":[\"<arguments>\"],\"env\":null},\"auth_status\":\"unsupported\"}]'"
+ ],
+ "after": {},
+ "asked": [],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a file for Codex",
+ "line": [
+  "codex",
+  "<home>/.codex/config.toml"
+ ],
+ "environment": {},
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [],
+ "after": {},
+ "asked": [],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the lock of Codex",
+ "line": [
+  "codex"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "kept/skills-projection-locks/<lock of .codex>.lock": {
+   "kind": "link",
+   "target": "nowhere"
+  }
+ },
+ "answers": [],
+ "after": {},
+ "asked": [],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+}
+],
+"withJson": [
+{
+ "about": "no file",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "only the named file",
+ "line": [
+  "json",
+  "<home>/project/mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {
+  "project/mcp.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a path with dots",
+ "line": [
+  "json",
+  "<home>/missing/../project/./.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "an empty object",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a finite number and complete characters",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e300,\"\\ud800\\udc00\",\"�\"]}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": [\n    1e+300,\n    \"𐀀\",\n    \"�\"\n  ],\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "an empty server map",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "664",
+   "text": "{\"mcpServers\":{}}\r\n"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "664",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "other settings and servers",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"b\": 1, \"1\": 2, \"mcp\": null, \"path\": \"caf\\u00e9 \\/ \\ud83d\\ude00\",\n  \"mcpServers\": {\"other\": {\"command\":\"other\",\"args\":[]}, \"10\": true, \"2\": false, \"01\": null},\n  \"last\": [{\"b\":1,\"1\":2},1.0,1e21,0.10,-0,1e-7,12345678901234567890], \"b\": 3\n}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"1\": 2,\n  \"b\": 3,\n  \"mcp\": null,\n  \"path\": \"café / 😀\",\n  \"mcpServers\": {\n    \"2\": false,\n    \"10\": true,\n    \"other\": {\n      \"command\": \"other\",\n      \"args\": []\n    },\n    \"01\": null,\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  },\n  \"last\": [\n    {\n      \"1\": 2,\n      \"b\": 1\n    },\n    1,\n    1e+21,\n    0.1,\n    0,\n    1e-7,\n    12345678901234567000\n  ]\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a read-only file in a writable directory",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "444",
+   "text": "{}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "444",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "registered already",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "registered in another order",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"command\":\"<command>\",\"args\":[\"<arguments>\"]}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "another command",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"another\"}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "other arguments",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"another\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a member more",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\",\"enabled\":true}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "no arguments member",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":{\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a null entry",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{\"ai-usage-memory\":null}}"
+  }
+ },
+ "after": {},
+ "code": 2,
+ "output": "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "comments",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "// Mine\n{\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a trailing comma",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":{},}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a byte order mark",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "﻿{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "odd values",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"]}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": [\n    null,\n    null,\n    \"\\ud800\",\n    \"\\ude00\\ud83d\",\n    \"�\"\n  ],\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "odd values beside the registered server",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":[1e400,-1e400,\"\\ud800\",\"\\ude00\\ud83d\",\"<ff>\"],\"mcpServers\":{\"ai-usage-memory\":{\"args\":[\"<arguments>\"],\"command\":\"<command>\"}}}"
+  }
+ },
+ "after": {},
+ "code": 0,
+ "output": "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "no configuration: ",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": ""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: []",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "[]"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: null",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "null"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: 3",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "3"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: {\"mcpServers\":null}",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":null}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: {\"mcpServers\":[]}",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":[]}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: {\"mcpServers\":3}",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":3}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no configuration: {\"mcpServers\":1e400}",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"mcpServers\":1e400}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "the largest file",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":\"<x*1048568>\"}"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\n  \"x\": \"<x*1048568>\",\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a file that is too large",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{\"x\":\"<x*1048568>\"} "
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a file that nobody may read",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "0",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a directory that nobody may write",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "555"
+  },
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the file",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "link",
+   "target": "actual"
+  },
+  "project/actual": {
+   "kind": "file",
+   "mode": "644",
+   "text": "{}"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a directory in place of the file",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project/.mcp.json": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the directory",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "project": {
+   "kind": "link",
+   "target": "elsewhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link above the directory",
+ "line": [
+  "json",
+  "<home>/parent/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "elsewhere/project": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "parent": {
+   "kind": "link",
+   "target": "elsewhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no directory",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {},
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "another name",
+ "line": [
+  "json",
+  "<home>/project/settings.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a relative path",
+ "line": [
+  "json",
+  "../project/.mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "no path",
+ "line": [
+  "json"
+ ],
+ "environment": {},
+ "before": {},
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "two paths",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json",
+  "<home>/project/mcp.json"
+ ],
+ "environment": {},
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the lock of project",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "kept/skills-projection-locks/<lock of project>.lock": {
+   "kind": "link",
+   "target": "nowhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the lock of .codex",
+ "line": [
+  "json",
+  "<home>/project/.mcp.json"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  "project": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "kept/skills-projection-locks/<lock of .codex>.lock": {
+   "kind": "link",
+   "target": "nowhere"
+  }
+ },
+ "after": {
+  "project/.mcp.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcpServers\": {\n    \"ai-usage-memory\": {\n      \"args\": [\"<arguments>\"],\n      \"command\": \"<command>\"\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+}
+]
+}

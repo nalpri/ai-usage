@@ -3,6 +3,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { usageStorePath } from '@ai-usage/usage-store/reader';
+import { readE2ESkillManagementSnapshot } from '../../e2e/fixtures/skills-e2e-fixture.server';
 import {
   createSkillsServerAdapter,
   createSkillsServerDependencies,
@@ -12,7 +13,6 @@ import {
   type SkillsServerAdapterDependencies,
   skillManagementSnapshotForClient,
 } from './skills.server';
-import { readE2ESkillManagementSnapshot } from './skills-e2e-fixture.server';
 
 /** The production adapter over the project's directory, with the given config and no known project source. */
 const readProjectMarkdownWithConfig = (
@@ -28,16 +28,17 @@ const readProjectMarkdownWithConfig = (
 };
 
 test('client skill snapshots omit markdown bodies without mutating the domain snapshot', () => {
-  const result = readE2ESkillManagementSnapshot();
-  if (!result.ok) {
-    throw new Error(result.error.message);
-  }
+  const { skills, ...library } = readE2ESkillManagementSnapshot().data;
+  const snapshot = {
+    ...library,
+    skills: skills.map((skill) => ({ ...skill, manifest: { ...skill.manifest, markdown: `# ${skill.name}\n` } })),
+  };
 
-  const clientSnapshot = skillManagementSnapshotForClient(result.data);
+  const clientSnapshot = skillManagementSnapshotForClient(snapshot);
 
   expect(clientSnapshot.skills.map((skill) => skill.manifest.markdown)).toEqual(['', '']);
   expect(clientSnapshot.skills.map((skill) => skill.manifest.name)).toEqual(['alpha-skill', 'beta-skill']);
-  expect(result.data.skills.map((skill) => skill.manifest.markdown)).toEqual(['# alpha-skill\n', '# beta-skill\n']);
+  expect(snapshot.skills.map((skill) => skill.manifest.markdown)).toEqual(['# alpha-skill\n', '# beta-skill\n']);
 });
 
 const writeProjectSkill = async (directory: string, name: string, content = `# ${name}\n`) => {

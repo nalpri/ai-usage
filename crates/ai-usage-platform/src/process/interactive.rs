@@ -17,7 +17,7 @@ const CHUNK: usize = 64 * 1024;
 /// for. So the caller's deadline for an answer is also the one for the question.
 pub struct InteractiveProcess {
     group: ProcessGroup,
-    /// `None` once the program closed it, or its output.
+    /// Absent after a failed write or the end of the conversation.
     input: Option<ChildStdin>,
     output: ChildStdout,
     /// How many bytes it may still write.
@@ -25,6 +25,7 @@ pub struct InteractiveProcess {
     to_send: Vec<u8>,
     /// How many bytes the system took for it.
     sent: usize,
+    reads_before_write: u8,
     chunk: Vec<u8>,
     received: Received,
 }
@@ -42,13 +43,13 @@ impl InteractiveProcess {
             output_left: maximum_output_bytes,
             to_send: Vec::new(),
             sent: 0,
+            reads_before_write: 0,
             chunk: vec![0; CHUNK],
             received: Received::default(),
         })
     }
 
-    /// Sends a text that holds no line break, and ends the line. A program that closed its input or its output does not
-    /// get it.
+    /// Queues a text with no line break and ends the line. Once the conversation ends, nothing is queued.
     ///
     /// Gives what [`InteractiveProcess::sent`] reaches once the line is written whole. Nothing answers it before.
     pub fn send(&mut self, line: &str) -> usize {
@@ -60,6 +61,10 @@ impl InteractiveProcess {
         end
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.group.pid()
+    }
+
     /// How many bytes were written to the program.
     pub fn sent(&self) -> usize {
         self.sent
@@ -68,8 +73,13 @@ impl InteractiveProcess {
     /// Writes all that waits to be sent, as far as the program takes it. What it writes meanwhile is kept.
     pub async fn flush(&mut self) {
         while !self.to_send.is_empty() {
-            if !matches!(self.exchange().await, Ok(true)) {
-                return;
+            match self.exchange().await {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.hang_up();
+                    return;
+                }
+                Err(_) => return,
             }
         }
     }
@@ -87,6 +97,34 @@ impl InteractiveProcess {
     /// It fails with [`ProcessError::Closed`] once, when the program does not take what was sent. What it wrote can still
     /// be read then.
     pub async fn next_line(&mut self) -> Result<Option<Vec<u8>>, ProcessError> {
+        let line = self.read_line().await?;
+        if line.is_none() {
+            self.hang_up();
+        }
+        Ok(line)
+    }
+
+    /// Like next_line, but keep the input open at EOF and wait for the process to exit.
+    /// A client that closed stdout may still need an interrupt on stdin.
+    pub async fn next_line_until_exit(&mut self) -> Result<Option<Vec<u8>>, ProcessError> {
+        if let Some(line) = self.read_line().await? {
+            return Ok(Some(line));
+        }
+        loop {
+            tokio::select! {
+                biased;
+                () = self.group.ended() => {
+                    self.hang_up();
+                    return Ok(None);
+                }
+                written = write_some(&mut self.input, &self.to_send), if !self.to_send.is_empty() => {
+                    self.wrote(written)?;
+                }
+            }
+        }
+    }
+
+    async fn read_line(&mut self) -> Result<Option<Vec<u8>>, ProcessError> {
         loop {
             if let Some(line) = self.received.next_line() {
                 return Ok(Some(line));
@@ -102,34 +140,60 @@ impl InteractiveProcess {
         self.received.rest()
     }
 
-    /// Writes a part of what is to be sent or reads a part of what there is, whichever can be done first. `false` when the
-    /// output is closed.
+    /// Whether the program itself ended. What it wrote may still be there to be read.
+    pub fn has_ended(&self) -> bool {
+        self.group.has_ended()
+    }
+
+    /// Stops a client that broke the protocol, even while the owner is waiting for a durable record.
+    pub fn kill_group(&self) {
+        self.group.signal(rustix::process::Signal::KILL);
+    }
+
+    /// Prefer a read, so that a program that was dead before it is asked gives EOF before a refused write: a pipe holds less
+    /// than four full reads. After four reads with a pending question, give the writer the first chance. A program that
+    /// dies only then may refuse the write first.
     async fn exchange(&mut self) -> Result<bool, ProcessError> {
-        tokio::select! {
-            written = write_some(&mut self.input, &self.to_send), if !self.to_send.is_empty() => {
-                let Ok(written) = written else {
-                    self.hang_up();
-                    return Err(ProcessError::Closed);
-                };
-                self.to_send.drain(..written);
-                self.sent += written;
+        let waiting = !self.to_send.is_empty();
+        let read = self.output.read(&mut self.chunk);
+        let write = write_some(&mut self.input, &self.to_send);
+        let size = if waiting && self.reads_before_write >= 4 {
+            tokio::select! {
+                biased;
+                written = write => return self.wrote(written),
+                size = read => size,
             }
-            read = self.output.read(&mut self.chunk) => {
-                // An output that cannot be read has nothing more to give either.
-                let chunk = self.chunk.get(..read.unwrap_or(0)).unwrap_or_default();
-                if chunk.is_empty() {
-                    self.hang_up();
-                    return Ok(false);
-                }
-                let Some(output_left) = self.output_left.checked_sub(chunk.len()) else {
-                    // Whatever comes next is too much as well.
-                    self.output_left = 0;
-                    return Err(ProcessError::OutputLimit);
-                };
-                self.output_left = output_left;
-                self.received.push(chunk);
+        } else {
+            tokio::select! {
+                biased;
+                size = read => size,
+                written = write, if waiting => return self.wrote(written),
             }
+        };
+        let chunk = self.chunk.get(..size.unwrap_or(0)).unwrap_or_default();
+        if chunk.is_empty() {
+            return Ok(false);
         }
+        let Some(output_left) = self.output_left.checked_sub(chunk.len()) else {
+            self.output_left = 0;
+            return Err(ProcessError::OutputLimit);
+        };
+        self.output_left = output_left;
+        self.received.push(chunk);
+        if waiting {
+            self.reads_before_write = self.reads_before_write.saturating_add(1);
+        }
+        Ok(true)
+    }
+
+    fn wrote(&mut self, written: Result<usize, ProcessError>) -> Result<bool, ProcessError> {
+        self.reads_before_write = 0;
+        let Ok(written) = written else {
+            self.hang_up();
+            return Err(ProcessError::Closed);
+        };
+        self.to_send.drain(..written);
+        self.sent += written;
         Ok(true)
     }
 
@@ -142,12 +206,17 @@ impl InteractiveProcess {
     /// Closes the input of the program, waits this long for it to end by itself, asks its group to end and waits this
     /// long again, then kills what is left. Returns once it is reaped.
     pub async fn stop(self, leaves_within: Duration, terminates_within: Duration) {
+        self.stop_and_wait(leaves_within, terminates_within).await;
+    }
+
+    /// Like stop, but reports whether we saw the child reaped.
+    pub async fn stop_and_wait(self, leaves_within: Duration, terminates_within: Duration) -> bool {
         // Its output is closed as well, so a program that is still writing does not wait for a reader.
         let Self {
             group, input, output, ..
         } = self;
         drop((input, output));
-        group.end(leaves_within, terminates_within).await;
+        group.end(leaves_within, terminates_within).await
     }
 }
 

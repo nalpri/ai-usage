@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands for `gh`. It does what the test wrote in its home. No test writes the program itself: Linux does not start a file
+# that is still open for writing, and a program that another test starts at that moment holds it open.
+
+. "$HOME/behaviour"

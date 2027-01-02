@@ -3,10 +3,10 @@
 //! JavaScript programs write the histories, and accept two things that `serde_json` refuses:
 //!
 //! - Half of a surrogate pair, which is what a program leaves when it cuts a text inside a character. It reads as
-//!   U+FFFD. That is also what SQLite holds once the TypeScript application stored such a text.
+//!   U+FFFD, but for [`from_str_apart`]. That is also what SQLite holds once the TypeScript application stored such a text.
 //! - A number out of the range of a double. JavaScript reads an infinity, which its checks for a finite number refuse
 //!   and which it writes back as `null`. A [`Value`] cannot hold one, so it holds an object in its place that
-//!   [`is_out_of_range`] knows. Whoever expects a number, a null, a text or a list refuses it, and whoever does not look
+//!   [`infinity_of`] knows. Whoever expects a number, a null, a text or a list refuses it, and whoever does not look
 //!   at that member never meets it. Whoever takes an object without a required member has to ask.
 //!   [`json_output::stringify`](crate::json_output::stringify) writes it as `null`; `serde_json` would write the object.
 //!
@@ -15,11 +15,13 @@
 //! - JSON written again from a cut text, and a digest over it: `JSON.stringify` spells the half that is left, `\ud800`,
 //!   and here it is U+FFFD. What one application stored is new to the other, once.
 //! - Two members whose names differ only in the half that is left are one here, with the value of the last.
-//! - A value nested deeper than 127 levels is refused, but by [`members`]. A number out of range counts as one level.
+//! - A value nested deeper than 127 levels is refused, but by [`members`] and [`down_to`]. A number out of range counts as
+//!   one level.
 //! - A whole number written `1.0` or `1e3` is no integer to a derived type. Read a double where that may come.
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::LazyLock;
@@ -30,8 +32,8 @@ use serde::de::{
 };
 use serde_json::{Map, Value};
 
-/// The only member of the object that stands for a number out of range. Each run of the program has a name of its own for
-/// it, so nobody can write a text that is taken for one.
+/// The only member of the object that stands for a number out of range. It tells whether that is negative. Each run of
+/// the program has a name of its own for it, so nobody can write a text that is taken for one.
 static OUT_OF_RANGE: LazyLock<String> = LazyLock::new(|| {
     let run = RandomState::new().hash_one(0_u64);
     format!("ai-usage: number out of range {run:016x}")
@@ -40,9 +42,24 @@ static OUT_OF_RANGE: LazyLock<String> = LazyLock::new(|| {
 /// Reads one value, and refuses whatever else JavaScript refuses. A member that is repeated has its last value. The error
 /// has a position only if it is one in `text`.
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    with_halves(text, &|_| char::REPLACEMENT_CHARACTER)
+}
+
+/// Like [`from_str`], for texts that decide something when they are the same: no half is taken for another one or for
+/// U+FFFD. Each is a private character that is as long in UTF-16, from U+E000 on in the order of the halves.
+pub fn from_str_apart<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    with_halves(text, &private_character)
+}
+
+fn private_character(half: u16) -> char {
+    const TO_PRIVATE: u32 = 0xE000 - 0xD800;
+    char::from_u32(u32::from(half) + TO_PRIVATE).unwrap_or(char::REPLACEMENT_CHARACTER)
+}
+
+fn with_halves<T: DeserializeOwned>(text: &str, read_as: &dyn Fn(u16) -> char) -> Result<T, serde_json::Error> {
     // Nearly every text is read at once. Only one that was refused is searched for what JavaScript accepts.
     serde_json::from_str(text).or_else(|refused| {
-        let replaced = replaced(text, &|_| "\u{fffd}".to_owned());
+        let replaced = replaced(text, &|half| read_as(half).to_string());
         // A derived type refuses a repeated member, and a value does not.
         match serde_json::from_str::<Value>(replaced.as_deref().unwrap_or(text)) {
             Ok(value) => serde_json::from_value(value),
@@ -57,10 +74,24 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
 /// They are read down to the `levels` that are asked for: a list or an object below them is empty. What is left out may be
 /// nested as deep as it likes, and takes no memory.
 pub fn members(text: &str, names: &[&str], levels: usize) -> Result<Value, serde_json::Error> {
+    read_part(text, |json| json.deserialize_map(Members { names, levels }))
+}
+
+/// Reads any value, and like [`members`] only down to the `levels` that are asked for.
+pub fn down_to(text: &str, levels: usize) -> Result<Value, serde_json::Error> {
+    read_part(text, |json| Down(levels).deserialize(json))
+}
+
+type Json<'text> = serde_json::Deserializer<serde_json::de::StrRead<'text>>;
+
+fn read_part(
+    text: &str,
+    read: impl Fn(&mut Json<'_>) -> Result<Value, serde_json::Error>,
+) -> Result<Value, serde_json::Error> {
     let read = |text: &str| {
         let mut json = serde_json::Deserializer::from_str(text);
-        let object = json.deserialize_map(Members { names, levels })?;
-        json.end().map(|()| object)
+        let value = read(&mut json)?;
+        json.end().map(|()| value)
     };
     read(text).or_else(|refused| match replaced(text, &|_| "\u{fffd}".to_owned()) {
         Some(replaced) => read(&replaced).map_err(|error| without_position(&error)),
@@ -215,9 +246,14 @@ pub fn has_half(json: &str) -> bool {
 
 /// Whether the value stands for a number out of the range of a double, which is an infinity to JavaScript.
 pub fn is_out_of_range(value: &Value) -> bool {
-    value
-        .as_object()
-        .is_some_and(|members| members.len() == 1 && members.contains_key(OUT_OF_RANGE.as_str()))
+    infinity_of(value).is_some()
+}
+
+/// The infinity that JavaScript reads, when the value stands for a number out of the range of a double.
+pub fn infinity_of(value: &Value) -> Option<f64> {
+    let members = value.as_object().filter(|members| members.len() == 1)?;
+    let is_negative = members.get(OUT_OF_RANGE.as_str())?.as_bool()?;
+    Some(if is_negative { f64::NEG_INFINITY } else { f64::INFINITY })
 }
 
 /// JSON whose digest JavaScript wrote, which can be written again byte for byte: the halves that a cut left are told
@@ -292,19 +328,43 @@ impl ExactJson {
 
     /// A value from elsewhere, to be written with parts of this one: a mark in its texts is that character, and no half.
     pub fn adopted(&self, value: Value) -> Value {
+        self.adopted_from_apart(value, &[])
+    }
+
+    /// A page sends back names it read through [`from_str_apart`]. Restore only the halves found in the
+    /// original sections. Any other private character stands for itself.
+    pub fn adopted_from_apart(&self, value: Value, sections: &[&str]) -> Value {
         let Halves(Some(mark)) = self.halves else {
             return value;
         };
-        let adopted = |text: String| text.replace(mark, &format!("{mark}{}", digits_of(mark)));
-        match value {
-            Value::String(text) => Value::String(adopted(text)),
-            Value::Array(items) => items.into_iter().map(|item| self.adopted(item)).collect(),
-            Value::Object(members) => members
-                .into_iter()
-                .map(|(name, member)| (adopted(name), self.adopted(member)))
-                .collect(),
-            Value::Null | Value::Bool(_) | Value::Number(_) => value,
+        let mut halves = HashMap::new();
+        for section in sections {
+            if let Some(part) = self.value.get(*section) {
+                for_each_text(part, &mut |text| {
+                    for suffix in text.split(mark).skip(1) {
+                        if let Some(digits) = suffix.get(..4)
+                            && let Ok(half @ 0xd800..=0xdfff) = u16::from_str_radix(digits, 16)
+                        {
+                            halves.insert(private_character(half), digits);
+                        }
+                    }
+                });
+            }
         }
+        let literal = digits_of(mark);
+        halves.insert(mark, &literal);
+        map_texts(value, &|text| {
+            let mut written = String::with_capacity(text.len());
+            for character in text.chars() {
+                if let Some(digits) = halves.get(&character) {
+                    written.push(mark);
+                    written.push_str(digits);
+                } else {
+                    written.push(character);
+                }
+            }
+            written
+        })
     }
 
     /// Whether a half is left in a text of this value.
@@ -340,6 +400,36 @@ impl ExactJson {
                 .collect(),
             Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
         }
+    }
+}
+
+fn for_each_text<'a>(value: &'a Value, visit: &mut impl FnMut(&'a str)) {
+    match value {
+        Value::String(text) => visit(text),
+        Value::Array(items) => {
+            for item in items {
+                for_each_text(item, visit);
+            }
+        }
+        Value::Object(members) => {
+            for (name, member) in members {
+                visit(name);
+                for_each_text(member, visit);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn map_texts(value: Value, change: &impl Fn(String) -> String) -> Value {
+    match value {
+        Value::String(text) => Value::String(change(text)),
+        Value::Array(items) => items.into_iter().map(|item| map_texts(item, change)).collect(),
+        Value::Object(members) => members
+            .into_iter()
+            .map(|(name, member)| (change(name), map_texts(member, change)))
+            .collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => value,
     }
 }
 
@@ -409,9 +499,10 @@ fn replaced(text: &str, in_place_of: &dyn Fn(u16) -> String) -> Option<String> {
             }
             b'-' | b'0'..=b'9' if !is_in_string => {
                 let (length, is_out_of_range) = number_at(text.get(position..)?);
+                let is_negative = *byte == b'-';
                 (
                     length,
-                    is_out_of_range.then(|| format!(r#"{{"{}":null}}"#, *OUT_OF_RANGE)),
+                    is_out_of_range.then(|| format!(r#"{{"{}":{is_negative}}}"#, *OUT_OF_RANGE)),
                 )
             }
             _ => (1, None),
@@ -474,7 +565,9 @@ mod tests {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use super::{ExactJson, Halves, from_str, in_order, is_out_of_range, members};
+    use super::{
+        ExactJson, Halves, down_to, from_str, from_str_apart, in_order, infinity_of, is_out_of_range, members,
+    };
 
     #[test]
     fn a_text_that_was_written_with_the_replacement_character_has_no_half() {
@@ -510,10 +603,32 @@ mod tests {
     }
 
     #[test]
+    fn every_half_can_be_told_from_the_others() {
+        let halves: Vec<String> = (0xD800..=0xDFFF).map(|half| format!("\"\\u{half:04x}\"")).collect();
+        let mut texts: Vec<String> = from_str_apart(&format!("[{}]", halves.join(","))).unwrap();
+        assert!(texts.iter().all(|text| text.encode_utf16().count() == 1));
+        assert!(texts.is_sorted(), "in the order of JavaScript");
+        texts.dedup();
+        assert_eq!(texts.len(), halves.len());
+        assert!(!texts.contains(&char::REPLACEMENT_CHARACTER.to_string()));
+        // Nothing else reads otherwise.
+        let whole = r#"{"\ufffd": ["\ud83d\ude00 \\ud800", 1.5, 1e400]}"#;
+        assert_eq!(
+            from_str_apart::<Value>(whole).unwrap(),
+            from_str::<Value>(whole).unwrap()
+        );
+    }
+
+    #[test]
     fn a_number_out_of_range_is_marked_and_is_neither_a_number_nor_a_null_nor_a_text() {
-        for text in ["1e400", "-1E+400", &"9".repeat(400)] {
+        for (text, infinity) in [
+            ("1e400", f64::INFINITY),
+            ("-1E+400", f64::NEG_INFINITY),
+            (&"9".repeat(400), f64::INFINITY),
+        ] {
             let value: Value = from_str(text).unwrap();
             assert!(is_out_of_range(&value), "{text}");
+            assert_eq!(infinity_of(&value), Some(infinity), "{text}");
             assert!(!value.is_null() && !value.is_number() && !value.is_string() && !value.is_array());
         }
         let value: Value = from_str(r#"{"a":1e400,"b":"1e400","c":[-1.5e999, 1e308, 1e-400]}"#).unwrap();
@@ -598,6 +713,22 @@ mod tests {
     }
 
     #[test]
+    fn only_a_half_in_the_named_sections_returns_from_its_private_character() {
+        let file = ExactJson::read(r#"{"one":[{"\ud800":["\udfff"]}],"two":"\ud83d","other":"\udc00"}"#).unwrap();
+        // The first and last private characters came from halves, in a key and a value.
+        // The mark of the file can also occur literally in the new text.
+        let page = json!({ "\u{e7ff}": ["\u{e000}\u{e03d}", "\u{e400}\u{e800}", "\u{fdd0}d800"] });
+        let saved = file.adopted_from_apart(page.clone(), &["one", "two"]);
+        let written = file.spelled(&saved.to_string()).into_owned();
+        assert_eq!(
+            written,
+            "{\"\\udfff\":[\"\\ud800\\ud83d\",\"\u{e400}\u{e800}\",\"\u{fdd0}d800\"]}"
+        );
+        assert_eq!(from_str_apart::<Value>(&written).unwrap(), page);
+        assert_eq!(file.spelled(&file.adopted(page.clone()).to_string()), page.to_string());
+    }
+
+    #[test]
     fn a_value_from_elsewhere_keeps_its_texts_beside_a_cut_one() {
         let json = ExactJson::read(r#"["\ud83d"]"#).unwrap();
         let half = json.value()[0].clone();
@@ -642,6 +773,28 @@ mod tests {
             let error = from_str::<Value>(text).unwrap_err();
             assert_eq!(error.to_string(), "key must be a string", "{text}");
             assert_eq!((error.line(), error.column()), (0, 0));
+        }
+    }
+
+    #[test]
+    fn any_value_is_read_down_to_the_levels_that_are_asked_for() {
+        let deep = format!("{}{}", "[".repeat(5_000), "]".repeat(5_000));
+        for (text, levels, expected) in [
+            (format!(r#"[{{"a":1,"b":{deep}}}]"#), 2, json!([{ "a": 1, "b": [] }])),
+            (
+                format!(r#" {{"a":[{deep},"cut \ud83d"]}} "#),
+                2,
+                json!({ "a": [[], "cut \u{fffd}"] }),
+            ),
+            (deep.clone(), 1, json!([[]])),
+            (deep, 0, json!([])),
+            ("1".to_owned(), 0, json!(1)),
+        ] {
+            assert_eq!(down_to(&text, levels).unwrap(), expected, "{levels}");
+        }
+        assert!(is_out_of_range(&down_to("[1e999]", 2).unwrap()[0]));
+        for text in ["", "[1,]", "[] []", r#"["\ud800",]"#] {
+            assert!(down_to(text, 1).is_err(), "{text}");
         }
     }
 

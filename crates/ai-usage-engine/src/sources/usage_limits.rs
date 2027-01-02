@@ -361,6 +361,55 @@ mod tests {
         (date(asked), date(answered))
     }
 
+    /// A client that was never used here would show its first questions, and wait for somebody to answer them.
+    #[tokio::test]
+    async fn a_client_that_was_never_used_here_is_not_started() {
+        // It writes down that it was started.
+        let client = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/acli");
+        for (quota, source, name, history) in [
+            (
+                LiveQuota::Claude,
+                SourceId::ClaudeUsageLimits,
+                "claude",
+                ".claude/projects",
+            ),
+            (
+                LiveQuota::OpenCode,
+                SourceId::OpencodeUsageLimits,
+                "opencode",
+                ".local/share/opencode/opencode.db",
+            ),
+        ] {
+            let machine = Fixture::new().await;
+            for directory in ["empty", "programs"] {
+                std::fs::create_dir(machine.path(directory)).unwrap();
+            }
+            std::os::unix::fs::symlink(&client, machine.path("programs").join(name)).unwrap();
+            let was_started = || machine.path("programs/asked").exists();
+            let run = async |programs: &str| {
+                let source_of_it = Arc::new(UsageLimits::new(quota, machine.with_programs(programs)));
+                let found = source_of_it.detect();
+                let (run, _progress) = run_of(source);
+                (
+                    found.is_detected(),
+                    timeout(Duration::from_secs(60), source_of_it.run(run)).await.unwrap(),
+                )
+            };
+            let is_gone = |ended: &RunResult| matches!(ended, Err(RunFailure::Unavailable(..)));
+
+            let (is_found, ended) = run("programs").await;
+            assert!(!is_found && is_gone(&ended) && !was_started(), "{name}");
+
+            let history = machine.path(history);
+            std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+            std::fs::create_dir(&history).unwrap();
+            let (is_found, ended) = run("empty").await;
+            assert!(!is_found && is_gone(&ended), "{name}");
+            let (is_found, ended) = run("programs").await;
+            assert!(is_found && !is_gone(&ended) && was_started(), "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn a_provider_is_not_asked_before_its_last_answer() {
         let machine = Fixture::new().await;

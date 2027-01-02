@@ -28,6 +28,12 @@ pub struct ProcessGroup {
 impl ProcessGroup {
     /// Starts the program with its output open. The other two are up to the caller.
     pub fn start(command: &ProcessCommand, input: Stdio, errors: Stdio) -> Result<Self, ProcessError> {
+        Self::start_with_os_error(command, input, errors).map_err(|error| why_not_started(&error))
+    }
+
+    /// Like start, retaining the OS error for callers that report a symbolic error code.
+    /// Never forward the OS message, which might contain private arguments.
+    pub fn start_with_os_error(command: &ProcessCommand, input: Stdio, errors: Stdio) -> io::Result<Self> {
         let mut process = Command::new(&command.program);
         process.process_group(0);
         Self::spawn(process, command, input, errors)
@@ -37,15 +43,10 @@ impl ProcessGroup {
     /// with [`session::enter`]. When the child cannot be started, its end says so: [`session::is_not_started`].
     pub fn start_session(command: &ProcessCommand, input: Stdio, errors: Stdio) -> Result<Self, ProcessError> {
         let process = session::first_step(&command.program).map_err(|_| ProcessError::Unavailable)?;
-        Self::spawn(process, command, input, errors)
+        Self::spawn(process, command, input, errors).map_err(|error| why_not_started(&error))
     }
 
-    fn spawn(
-        mut process: Command,
-        command: &ProcessCommand,
-        input: Stdio,
-        errors: Stdio,
-    ) -> Result<Self, ProcessError> {
+    fn spawn(mut process: Command, command: &ProcessCommand, input: Stdio, errors: Stdio) -> io::Result<Self> {
         process
             .args(&command.arguments)
             .env_clear()
@@ -58,8 +59,9 @@ impl ProcessGroup {
             process.current_dir(directory);
         }
         // Before the child exists, so that its end cannot be missed.
-        let child_ends = signal(SignalKind::child()).map_err(|_| ProcessError::Unavailable)?;
-        let child = process.spawn().map_err(|error| why_not_started(&error))?;
+        // A missing signal handler is an unavailable supervisor, never a refused executable.
+        let child_ends = signal(SignalKind::child()).map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+        let child = process.spawn()?;
         let leader = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
         Ok(Self {
             child,
@@ -68,7 +70,12 @@ impl ProcessGroup {
         })
     }
 
-    pub(super) fn take_input(&mut self) -> Option<ChildStdin> {
+    /// The group leader, until reaped.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    pub fn take_input(&mut self) -> Option<ChildStdin> {
         self.child.stdin.take()
     }
 
@@ -90,13 +97,13 @@ impl ProcessGroup {
 
     /// Waits this long for the child to end by itself, asks the group to end and waits this long again, then kills what
     /// is left of it and reaps the child.
-    pub(super) async fn end(mut self, leaves_within: Duration, terminates_within: Duration) {
+    pub(super) async fn end(mut self, leaves_within: Duration, terminates_within: Duration) -> bool {
         if timeout(leaves_within, self.ended()).await.is_err() {
             self.signal(Signal::TERM);
             // Killed below, whether or not it took the hint.
             let _is_on_time = timeout(terminates_within, self.ended()).await.is_ok();
         }
-        self.kill().await;
+        self.kill().await.is_some()
     }
 
     /// Kills the group, reaps the child and tells how it ended. `None` when somebody else reaped it.
@@ -107,7 +114,7 @@ impl ProcessGroup {
         status.ok()
     }
 
-    fn has_ended(&self) -> bool {
+    pub(super) fn has_ended(&self) -> bool {
         let Some(leader) = self.leader else {
             return true;
         };

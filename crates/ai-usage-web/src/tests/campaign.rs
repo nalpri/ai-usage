@@ -15,7 +15,7 @@ use super::{Server, answer_of};
 const LABELS: &str = "/api/v1/campaign/labelOverrides";
 
 /// What the configuration file of an exchange holds. A long list is told by what it repeats.
-fn text_of(exchange: &Value) -> Option<String> {
+pub(super) fn text_of(exchange: &Value) -> Option<String> {
     let Some(count) = exchange["count"].as_u64() else {
         return exchange["text"].as_str().map(str::to_owned);
     };
@@ -25,12 +25,16 @@ fn text_of(exchange: &Value) -> Option<String> {
     Some(json!({ "campaignLabelOverrides": labels }).to_string())
 }
 
-fn save(files: &ConfigFiles, text: &str) {
-    let file = files.home_config();
+pub(super) fn save(files: &ConfigFiles, text: &str) {
+    write_private(&files.home_config(), text);
+}
+
+/// Writes a file that only its owner reads, in a directory of the same kind.
+pub(super) fn write_private(file: &Path, text: &str) {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::set_permissions(file.parent().unwrap(), Permissions::from_mode(0o700)).unwrap();
-    fs::write(&file, text).unwrap();
-    fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+    fs::write(file, text).unwrap();
+    fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap();
 }
 
 #[tokio::test]

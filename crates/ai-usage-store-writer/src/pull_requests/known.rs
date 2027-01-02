@@ -6,10 +6,10 @@ use std::collections::HashSet;
 use ai_usage_domain::desktop_session::{MAX_ID, MAX_SHORT};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
-use ai_usage_domain::pull_request::{MAX_MILESTONES, PullRequestLink};
+use ai_usage_domain::pull_request::{MAX_MILESTONES, PullRequestLink, State};
 use ai_usage_domain::work_link::{PullRequestKey, SessionKey};
 use ai_usage_platform::time_zone;
-use ai_usage_store::work::threads::open_pull_request_keys;
+use ai_usage_store::work::threads::{OpenLinks, open_link_keys};
 use ai_usage_store::{StoreError, StoreFailure};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -73,7 +73,7 @@ impl Declared {
 /// with everything that happened to it, unless a task still waits for its review.
 pub fn task_links(writer: &mut StoreWriter, machine_id: &str, most: usize) -> Result<Linked, StoreError> {
     writer.transaction(READ_TASKS, |store| {
-        let (keys, is_truncated) = open_pull_request_keys(store, machine_id, most)?;
+        let (keys, is_truncated) = open_link_keys(store, machine_id, OpenLinks::PullRequestsToRead, most)?;
         Ok(Linked {
             links: keys.iter().filter_map(|key| PullRequestLink::of_key(key)).collect(),
             is_truncated,
@@ -133,7 +133,7 @@ pub fn without_merged(
         let zone = time_zone::of_host();
         let mut merged = HashSet::new();
         for link in &links {
-            if is_merged(store, machine_id, link, &zone)? {
+            if stored_look(store, machine_id, link, false, &zone)?.is_some_and(|last| last.is_over) {
                 merged.insert(link.identity());
             }
         }
@@ -260,11 +260,22 @@ const LOOK: &[(&str, Rule)] = &[
     ("merged_at", MAYBE_INSTANT),
     ("number", Rule::Positive),
     ("observed_at", Rule::Instant),
-    ("outcome", Rule::Word(&["observed"])),
+    (
+        "outcome",
+        Rule::Word(&[
+            "observed",
+            "disabled",
+            "invalid",
+            "network",
+            "not-found",
+            "timeout",
+            "unauthenticated",
+        ]),
+    ),
     ("outcome_message", MAYBE_DETAIL),
     ("repository", Rule::Named(MAX_SHORT)),
     ("review_decision", MAYBE_SHORT),
-    ("state", Rule::Word(&["MERGED"])),
+    ("state", Rule::Maybe(&Rule::Word(&["OPEN", "CLOSED", "MERGED"]))),
     ("title", MAYBE_SHORT),
     ("unresolved_review_threads", Rule::Maybe(&Rule::Count)),
     ("updated_at", MAYBE_INSTANT),
@@ -295,27 +306,71 @@ const HISTORY: Rule = Rule::Members(&[
     ),
 ]);
 
-/// Whether the last look at it found it merged, and read everything that happened to it.
-fn is_merged(
+/// What the store has of a look.
+struct StoredLook {
+    looked_at: String,
+    /// Whether it told something.
+    is_observed: bool,
+    /// Whether it was merged, and everything that happened to it is known: nothing changes there any more.
+    is_over: bool,
+    head: Option<String>,
+}
+
+/// The last look at one, or the last one that told something. `None` also for a row that breaks a rule.
+fn stored_look(
     store: &Connection,
     machine_id: &str,
     link: &PullRequestLink,
+    has_told: bool,
     zone: &TimeZone,
-) -> Result<bool, rusqlite::Error> {
-    let is_merged = |row: &Row<'_>| {
+) -> Result<Option<StoredLook>, rusqlite::Error> {
+    let look = |row: &Row<'_>| {
         let history = value_of(row.get_ref("history")?);
-        let history = history
-            .as_str()
-            .and_then(|text| json_input::from_str::<Value>(text).ok());
-        Ok(history.is_some_and(|history| HISTORY.accepts(&history, zone)) && keeps(row, LOOK, zone)?)
+        let is_history = |text: &str| {
+            let history = json_input::from_str::<Value>(text).ok();
+            history.is_some_and(|history| HISTORY.accepts(&history, zone))
+        };
+        if !(history.is_null() || history.as_str().is_some_and(is_history)) || !keeps(row, LOOK, zone)? {
+            return Ok(None);
+        }
+        let state: Option<String> = row.get("state")?;
+        let is_observed = row.get::<_, String>("outcome")? == "observed";
+        Ok(Some(StoredLook {
+            looked_at: row.get("observed_at")?,
+            is_observed,
+            is_over: is_observed && state.as_deref() == Some(State::Merged.as_str()) && !history.is_null(),
+            head: row.get("head_ref")?,
+        }))
     };
     store
         .prepare_cached(
             "SELECT * FROM pull_request_observations
-             WHERE machine_id = ? AND host = ? AND repository = ? AND number = ?
+             WHERE machine_id = ? AND host = ? AND repository = ? AND number = ? AND (NOT ? OR outcome = 'observed')
              ORDER BY observed_at DESC, id DESC LIMIT 1",
         )?
-        .query_row(params![machine_id, link.host, link.repository, link.number], is_merged)
+        .query_row(
+            params![machine_id, link.host, link.repository, link.number, has_told],
+            look,
+        )
         .optional()
-        .map(|merged| merged.unwrap_or(false))
+        .map(Option::flatten)
+}
+
+/// When somebody looked at it last, as the store writes it, and the branch that the last look which told something found it
+/// to come from.
+pub(crate) fn last_head(
+    store: &Connection,
+    machine_id: &str,
+    link: &PullRequestLink,
+    zone: &TimeZone,
+) -> Result<Option<(String, Option<String>)>, rusqlite::Error> {
+    let Some(last) = stored_look(store, machine_id, link, false, zone)? else {
+        return Ok(None);
+    };
+    let head = if last.is_observed {
+        last.head
+    } else {
+        stored_look(store, machine_id, link, true, zone)?.and_then(|told| told.head)
+    };
+    Ok(Some((last.looked_at, head)))
 }

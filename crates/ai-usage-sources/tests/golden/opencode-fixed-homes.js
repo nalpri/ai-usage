@@ -2,7 +2,7 @@
  * Homes with databases of OpenCode, one for each rule of a collection. A home is a list of passes, each with what changed
  * before it. `{home}` in a statement, in a text or in a link is the home itself.
  */
-import { insert, LIVE, OF_MACOS, STABLE, START, tables } from './opencode-records';
+import { sql as inSql, insert, LIVE, OF_MACOS, STABLE, START, tables } from './opencode-records';
 
 const home = (name, ...passes) => ({ name, passes });
 const made = (path, layouts, ...rows) => ({
@@ -593,6 +593,307 @@ const locked = () =>
     [written(LIVE, call('two', { seconds: 60 }))],
   );
 
+/** A call of the tool that loads a Skill, in the state that OpenCode leaves it in. */
+const stateOf = ({ skill = 'deploy', status = 'completed', seconds = 0, dir = `/skills/${skill}`, ...more } = {}) => ({
+  status,
+  input: { name: skill },
+  metadata: { name: skill, dir },
+  time: { start: START + seconds * 1000, end: START + seconds * 1000 + 5 },
+  output: '# What to do',
+  ...more,
+});
+const used = (callID, said, more) => ({ type: 'tool', tool: 'skill', callID, state: stateOf(said), ...more });
+/** The current layout has what the Skill says in a list, and no `output`. */
+const currentUsed = (id, said, more) => {
+  const { output: text, ...state } = stateOf(said);
+  return { type: 'tool', name: 'skill', id, state: { ...state, content: [{ type: 'text', text }] }, ...more };
+};
+/** A part with an id and a date of its own, which count when it says neither. */
+const datedPart = (of, id, date, data) => insert('part', id, nextId(), of, date, data.sql ? data : json(data));
+
+/** JSON that was written as bytes. */
+const sqlBytes = (data) => ({ sql: `CAST('${JSON.stringify(data)}' AS BLOB)` });
+const LONG_NAMES = ['é'.repeat(512), 'é'.repeat(513), '😀'.repeat(257)];
+const LONG_PATHS = ['/é'.repeat(2048), `${'/é'.repeat(2048)}x`];
+
+const skillsUsed = () =>
+  home('Skills that were used', [
+    first(
+      session('one'),
+      call('one'),
+      // In the order of their dates, whatever the order of the rows.
+      datedPart('one', 'p-2', START + 2, used('second', { skill: 'review' })),
+      datedPart('one', 'p-1', START + 1, used('first', { seconds: 60 })),
+      Object.entries({ completed: 'completed', failed: 'error', running: 'running', unsaid: null, odd: true }).map(
+        ([name, status]) => part('one', nextId(), used(name, { status })),
+      ),
+      // The first one counts of two with one id, in one Session.
+      part('one', nextId(), used('twice', { skill: 'review' })),
+      part('one', nextId(), used('twice', { skill: 'other' })),
+      session('two', { folder: '/work/beta ' }),
+      part('two', nextId(), used('twice', { skill: 'other' })),
+      // Neither a call nor a row is needed.
+      part('not-described', nextId(), used('call')),
+      call('all-of-claude', { provider: 'claude-agent' }, 'msg_claude'),
+      part('all-of-claude', 'msg_claude', used('call')),
+      part(' one ', nextId(), used('blanks around its Session')),
+      // No uses, though the first one has the name of one.
+      part('one', nextId(), { ...TOOL, name: 'skill' }),
+      part('one', nextId(), { type: 'text', tool: 'skill' }),
+      part('one', nextId(), '{"type":"tool","tool":"skill"'),
+      part('one', nextId(), [used('in a list')]),
+    ),
+  ]);
+
+const skillNames = () => {
+  const said = (input, metadata) => stateOf({ input, metadata });
+  const states = {
+    'from the metadata': said({}, { name: 'deploy' }),
+    'blank in the input': said({ name: ' ' }, { name: 'deploy' }),
+    'too long in the input': said({ name: LONG_NAMES[1] }, { name: 'deploy' }),
+    'another type in the input': said({ name: 7 }, { name: 'deploy' }),
+    'both, and the input counts': said({ name: 'deploy' }, { name: 'review' }),
+    trimmed: said({ name: '\u{feff} deploy\n' }, { dir: '\t/skills/deploy ' }),
+    longest: said({ name: LONG_NAMES[0] }, null),
+    'two units each': said({ name: LONG_NAMES[2] }, null),
+    none: said({}, {}),
+    'no input and no metadata': said(null, null),
+    'lists in their place': said([], []),
+    'no directory': said({ name: 'deploy' }, {}),
+    'a blank directory': said({ name: 'deploy' }, { dir: ' ' }),
+    'a directory of another type': said({ name: 'deploy' }, { dir: 7 }),
+    'the longest directory': said({ name: 'deploy' }, { dir: LONG_PATHS[0] }),
+    'a directory that is too long': said({ name: 'deploy' }, { dir: LONG_PATHS[1] }),
+    'no state': null,
+    'a state of another type': 'completed',
+  };
+  return home('names and directories of Skills', [
+    first(
+      session('one'),
+      Object.entries(states).map(([name, state]) => datedPart('one', nextId(), START, used(name, {}, { state }))),
+    ),
+  ]);
+};
+
+const skillKeysAndDates = () => {
+  const keys = { 'an id': undefined, blank: ' ', 'too long': 'x'.repeat(513), trimmed: ' call ', 'another type': 7 };
+  const at = (start, more) => [stateOf({ time: { start } }), more];
+  const times = {
+    text: at('2026-08-20T12:00:05.250+02:00'),
+    // With their zone: the collector takes that of the machine for the others.
+    'as a spreadsheet writes it': at('7/15/2026 13:00 GMT+0200'),
+    'a month': at('2026-07'),
+    'a number in a text': at('5 GMT'),
+    half: at(START + 0.9),
+    'before 1970': at(-1.5),
+    'far from now': at(8_640_000_000_000_000),
+    'before the year 0': at(-62_200_000_000_000),
+    'past the end of time': at(8_640_000_000_000_001),
+    'of the item': at(null, { time: { created: START + 7 } }),
+    'of both': at(START + 9, { time: { created: START + 7 } }),
+    'of the row': at('soon', { time: { created: 'later' } }),
+    'of the row, without a state for it': [stateOf({ time: 7 }), { time: [] }],
+  };
+  return home('what tells a use from the others, and when it was', [
+    first(
+      session('keys'),
+      Object.entries(keys).map(([name, callID]) => [
+        datedPart('keys', `row, ${name}`, START, used(callID)),
+        datedPart('keys', `row with an item id, ${name}`, START, used(callID, {}, { id: `item, ${name}` })),
+      ]),
+      datedPart('keys', ' ', START, used(null)),
+      datedPart('keys', 'x'.repeat(513), START, used(null)),
+      datedPart('keys', null, START, used(null)),
+      session('dates'),
+      Object.entries(times).map(([name, [state, more]]) =>
+        datedPart('dates', nextId(), START + 1, used(name, {}, { state, ...more })),
+      ),
+      [null, 'soon', '2026-08-20T10:00:05Z', START + 0.5].map((date, index) =>
+        datedPart('dates', nextId(), date, used(`row ${index}`, { time: null })),
+      ),
+    ),
+  ]);
+};
+
+const skillPlaces = () =>
+  home('where Skills were used', [
+    first(
+      Object.entries({
+        'in the home': '{home}/work/alpha',
+        'with blanks around it': ' /work/alpha\n',
+        root: '/',
+        longest: LONG_PATHS[0],
+        // A Session that is described without a folder has no use of a Skill.
+        none: null,
+        empty: '',
+        blank: ' ',
+        'too long': LONG_PATHS[1],
+      }).map(([name, folder]) => [session(name, { folder }), part(name, nextId(), used('call'))]),
+      // It is not described, since its lines make no sense.
+      session('odd-lines', { added: -1 }),
+      part('odd-lines', nextId(), used('call')),
+      ['', ' ', LONG_NAMES[0], LONG_NAMES[1], null].map((id) => part(id, nextId(), used('call'))),
+    ),
+  ]);
+
+const damagedUses = () =>
+  home('uses of Skills that are damaged', [
+    first(
+      session('one'),
+      call('one'),
+      [
+        // SQLite finds the first of two members, and JavaScript the last one.
+        '{"type":"tool","tool":"skill","tool":"read","callID":"a","state":{"input":{"name":"deploy"}}}',
+        '{"type":"tool","tool":"read","tool":"skill","callID":"b","state":{"input":{"name":"deploy"}}}',
+        '{"type":"tool","tool":"skill","tool":null,"name":"skill","callID":"c","state":{"input":{"name":"deploy"}}}',
+        '{"type":"tool","tool":"skill","callID":"d","callID":"e","state":{"input":{"name":"a","name":"b"}}}',
+        '{"type":"tool","tool":"skill","callID":"f","state":{"input":{"name":"deploy"},"time":{"start":1e400}}}',
+        '{"type":"tool","tool":"skill","callID":1e400,"id":"g","state":{"input":{"name":"deploy"},"metadata":1e400}}',
+        `{"type":"tool","tool":"skill","callID":"h","state":{"input":{"name":"deploy"},"more":${'['.repeat(500)}${']'.repeat(500)}}}`,
+        '{"type":"tool","tool":"skill","callID":"\\u0041\\ud83d\\ude00","state":{"input":{"name":"deploy"}}}',
+        '{"type":"tool","tool":"skill","callID":"i","state":{"output":"a","input":{"name":"a"}},"state":{"output":"b","input":{"name":"b"}}}',
+      ].map((data) => part('one', nextId(), data)),
+      // It is JSON to SQLite, and no text to JavaScript.
+      datedPart('one', nextId(), START, sqlBytes(used('bytes'))),
+      // JSON to SQLite, which stops at the zero byte.
+      datedPart('one', nextId(), START, { sql: `${inSql(json(used('more behind it')))} || char(0) || 'x'` }),
+      // A byte that is no character.
+      datedPart('one', nextId(), START, {
+        sql: `replace(${inSql(json(used('odd byte', { skill: 'a?b' })))}, '?', CAST(x'ff' AS TEXT))`,
+      }),
+      part('one', nextId(), used('whole')),
+    ),
+  ]);
+
+const currentUses = () =>
+  home('Skills that were used, in the current layout', [
+    current(
+      currentSession('one'),
+      event('one', 'assistant', {
+        ...nested(usage()),
+        content: [
+          currentUsed('first'),
+          SAID,
+          currentUsed('second', { skill: 'review', status: 'error', seconds: 5 }),
+          currentUsed('first', { skill: 'other' }),
+          // Here the name of the tool is somewhere else.
+          used('of the first layout'),
+          { ...currentUsed('two names'), tool: 'read' },
+          { ...currentUsed('two names, one of them none'), tool: null },
+          { ...currentUsed('with an id of a call'), callID: 'the id of the call' },
+          // Nothing else tells it from the others.
+          currentUsed(undefined),
+          currentUsed('without a name', { input: {}, metadata: {} }),
+          currentUsed('date of the item', { time: null }, { time: { created: START + 3000 } }),
+          currentUsed('date of the message', { time: null }),
+        ],
+      }),
+      // Only the answers of a model call a tool.
+      event('one', 'user', { content: [currentUsed('of a person')] }),
+      event('one', 'synthetic', { content: [currentUsed('of nobody')] }),
+      event('one', 'assistant', { content: currentUsed('no list') }),
+      event('one', 'assistant', { content: [currentUsed('of a message without tokens')] }),
+      event('not-described', 'assistant', { content: [currentUsed('call')] }),
+      event('all-of-claude', 'assistant', {
+        ...nested(usage({ provider: 'claude-agent' })),
+        content: [currentUsed('call')],
+      }),
+    ),
+  ]);
+
+const usesInBothLayouts = () => {
+  const [answered, asked] = [nextId(), nextId()];
+  return home('Skills that were used, in a database with both layouts', [
+    made(
+      LIVE,
+      ['first', 'current'],
+      session('both', { folder: '/work/before' }),
+      currentSession('both', { folder: '/work/now' }),
+      call('both', {}, answered),
+      part('both', answered, used('first')),
+      part('both', answered, used('in both', { skill: 'as it was' })),
+      // The message is a copy, so nothing of it counts.
+      event('both', 'assistant', { ...nested(usage()), content: [currentUsed('in the copy')] }, answered),
+      // Only the part says that there was a message.
+      part('both', asked, used('without its message')),
+      event('both', 'assistant', { content: [currentUsed('in the copy of what is gone')] }, asked),
+      event('both', 'assistant', {
+        ...nested(usage({ seconds: 60 })),
+        content: [currentUsed('later'), currentUsed('in both', { skill: 'as it is' })],
+      }),
+    ),
+  ]);
+};
+
+const usesInSeveralDatabases = () =>
+  home(
+    'Skills that were used, in several databases',
+    [
+      made(
+        LIVE,
+        ['first'],
+        session('both', { folder: '/work/live' }),
+        call('both'),
+        part('both', nextId(), used('same', { skill: 'of the live one' })),
+        part('both', nextId(), used('live')),
+        part('both', nextId(), used(null, { input: null, metadata: null })),
+      ),
+      made(
+        STABLE,
+        ['current'],
+        currentSession('both', { folder: '/work/stable' }),
+        event('both', 'assistant', {
+          ...nested(usage()),
+          content: [
+            currentUsed('same', { skill: 'of the stable one' }),
+            // The row of the Session is the one of the other database, and this is told all the same.
+            currentUsed('stable'),
+            currentUsed(undefined),
+          ],
+        }),
+      ),
+    ],
+    // What it told is gone with it, and nobody knows what the next one holds.
+    [{ path: LIVE, isGone: true }],
+    [{ path: LIVE, text: 'no database' }],
+    [{ path: STABLE, isGone: true }],
+  );
+
+const fewerUses = () =>
+  home(
+    'a history of Skills that shrinks',
+    [first(session('one'), call('one'), part('one', nextId(), used('a')), part('one', nextId(), used('b')))],
+    [written(LIVE, "DELETE FROM part WHERE json_extract(data, '$.callID') = 'a';")],
+    [written(LIVE, "UPDATE session SET directory = '' WHERE id = 'one';")],
+    [written(LIVE, 'DELETE FROM part;')],
+    [written(LIVE, tables('current'), event('one', 'assistant', { content: [currentUsed('c')] }))],
+  );
+
+/** More than this is not read of a database. Most of them make no sense here, and count all the same. */
+const MOST_PARTS = 100_000;
+const numbers = (most) => `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${most})`;
+const senselessParts = (most) => `${numbers(most)} INSERT INTO part
+  SELECT printf('prt_%06d', i), NULL, 'many', ${START}, '{"type":"tool","tool":"skill"}' FROM n;`;
+/** One message with so many of them, and with two that make sense: one before them, and one after. */
+const senselessItems = (most) => `${numbers(most)} INSERT INTO session_message
+  SELECT 'msg_many', 'many', 'assistant', ${START}, json_object('content', json(
+    '[' || ${inSql(json(currentUsed('the first')))} || ',' || group_concat('{"type":"tool","name":"skill"}') || ','
+    || ${inSql(json(currentUsed('the last')))} || ']')) FROM n;`;
+const boundOfUses = () => [
+  home(
+    'as many calls for Skills as are read, and then one more',
+    [made(LIVE, ['first'], senselessParts(MOST_PARTS - 1), datedPart('many', 'the last', START + 1, used(null)))],
+    // It is the first one by its date, so now the last one is not read.
+    [written(LIVE, datedPart('many', 'the first', START - 1, used(null)))],
+  ),
+  home('more calls for Skills in the current layout than are read', [
+    made(LIVE, ['current'], senselessItems(MOST_PARTS - 1)),
+  ]),
+  home('more calls for Skills in both layouts than are read, and not in one of them', [
+    made(LIVE, ['first', 'current'], part('a', nextId(), used('of the first layout')), senselessItems(MOST_PARTS - 2)),
+  ]),
+];
+
 export const fixedHomes = () => [
   counters(),
   refusedCounters(),
@@ -617,4 +918,14 @@ export const fixedHomes = () => [
   repositories(),
   ...noDatabases(),
   locked(),
+  skillsUsed(),
+  skillNames(),
+  skillKeysAndDates(),
+  skillPlaces(),
+  damagedUses(),
+  currentUses(),
+  usesInBothLayouts(),
+  usesInSeveralDatabases(),
+  fewerUses(),
+  ...boundOfUses(),
 ];

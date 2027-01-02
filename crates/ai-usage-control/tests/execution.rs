@@ -6,6 +6,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_control::client::Timing;
 use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::execution::Execution;
@@ -13,8 +14,8 @@ use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
 use serde_json::{Value, json};
 use support::{
-    Answer, Engine, NEXT_INSTANCE, QUICK, accepted, cancelled, completed_event, json, open_events, published_event,
-    status, status_event,
+    Answer, Engine, NEXT_INSTANCE, QUICK, accepted, cancelled, completed_event, events, json, open_events,
+    open_events_after, published_event, respond, status, status_event,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -62,6 +63,43 @@ async fn the_events_are_open_before_the_command_is_sent() {
     assert_eq!(engine.requests(), FOLLOWED);
 }
 
+/// The engine closes the events before it answers. It answers once somebody asks for them again, and tells them after that.
+#[tokio::test]
+async fn the_events_are_followed_while_the_engine_admits_the_command() {
+    let first = status_event("status-1", 0, &status());
+    let engine = Engine::start([
+        json(&status()),
+        events(std::slice::from_ref(&first)),
+        Answer::OnceFollowedAgain(respond(200, "application/json", accepted("command-1").to_string())),
+        json(&status()),
+        open_events_after(
+            Duration::from_millis(200),
+            &[first, completed_event("detect-all", "command-1", 1)],
+        ),
+    ])
+    .await;
+    // The answer waits for the client to ask again. Whoever asks once more gets no events, and would wait for them.
+    let patience = Duration::from_secs(60);
+    let execution = Execution {
+        timeout: patience,
+        ..detect_all()
+    };
+    let client = engine.client(Timing {
+        request: patience,
+        event_idle: patience,
+        ..QUICK
+    });
+    let completed = client.complete(&execution, &CancellationToken::new()).await.unwrap();
+    assert_eq!(completed.output, Output::None);
+    let asked = engine.requests();
+    assert_eq!(
+        asked.iter().filter(|request| *request == "POST /v1/commands").count(),
+        1
+    );
+    // The connection that was being made when the answer came is the one that told the end.
+    assert_eq!(asked.len(), 5, "{asked:?}");
+}
+
 #[tokio::test]
 async fn a_command_that_takes_too_long_is_cancelled() {
     let engine = engine([], [json(&cancelled("command-1"))]).await;
@@ -83,7 +121,7 @@ async fn a_command_that_takes_too_long_is_cancelled() {
 /// Neither an engine that refuses to cancel nor one that says nothing hides why the wait ended.
 #[tokio::test]
 async fn a_cancelled_command_is_told_as_cancelled() {
-    for answer in [support::respond(500, "text/plain", "").into(), Answer::Never] {
+    for answer in [respond(500, "text/plain", "").into(), Answer::Never] {
         let engine = engine([], [answer]).await;
         let client = engine.client(QUICK);
         let cancelled = CancellationToken::new();
@@ -114,6 +152,31 @@ async fn a_command_that_was_cancelled_before_is_not_sent() {
         .unwrap_err();
     assert_eq!(error.code(), ErrorCode::Aborted);
     assert!(engine.requests().is_empty());
+}
+
+/// Nothing is there to take back as long as the engine has not said how it is.
+#[tokio::test]
+async fn a_command_that_is_cancelled_before_it_is_sent_is_not_taken_back() {
+    let engine = Engine::start([json(&status()), Answer::Never]).await;
+    let patience = Duration::from_secs(60);
+    let client = engine.client(Timing {
+        request: patience,
+        event_idle: patience,
+        ..QUICK
+    });
+    let cancelled = CancellationToken::new();
+    let execution = detect_all();
+    let (outcome, ()) = tokio::join!(client.complete(&execution, &cancelled), async {
+        let follows = async {
+            while engine.requests().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(patience, follows).await.unwrap();
+        cancelled.cancel();
+    });
+    assert_eq!(outcome.unwrap_err().code(), ErrorCode::Aborted);
+    assert_eq!(engine.requests(), FOLLOWED[..2]);
 }
 
 #[tokio::test]

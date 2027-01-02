@@ -1,16 +1,21 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page, Route } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
-import { encodeRpcResponseBody } from './rpc-test-transport';
+import {
+  type ApiOperation,
+  answered,
+  apiPath,
+  apiRoute,
+  askedIn,
+  EXPECTED_FAILURE,
+  refuseUntilReleased,
+} from './web-api';
 
 // The fixture server keeps the settings in memory for the whole run, and some tests below write
 // them (one briefly saves no route annotation at all). Every test of this file therefore runs in
 // order in one worker, so no read-only test observes another test's write in flight.
 test.describe.configure({ mode: 'serial' });
 
-const SAVE_SETTINGS_RPC_PATH = '/rpc/delegation/saveSettings';
-const SETTINGS_RPC_PATH = '/rpc/delegation/settings';
-const SIMULATE_RPC_PATH = '/rpc/delegation/simulate';
 /** The fixture machine every declaration without a machine is on; a declared route's card is keyed by it. */
 const FIXTURE_MACHINE_ID = 'fixture-machine';
 const PERSONAL_ROUTE_KEY = `${FIXTURE_MACHINE_ID}/claude-code/personal`;
@@ -32,9 +37,12 @@ interface SettingsRead {
   routes: unknown[];
 }
 
+/** The parts of a save that a scenario reads. */
+interface SettingsSave {
+  readonly delegation?: { readonly routes?: readonly { readonly accountScope: string }[] };
+}
+
 const stringOrEmpty = (value: number | undefined): string => (value === undefined ? '' : String(value));
-/** The browser failure gate forgives a ≥ 400 answer that carries this header; see browser-test.ts. */
-const EXPECTED_ERROR_HEADER = 'x-ai-usage-expected-error';
 const STALE_REVISION = 'stale00000000000';
 const SECTION_TABS = 'Delegation sections';
 
@@ -93,13 +101,11 @@ test('reaches Delegation from the Manage rail with the keyboard and reads the ro
 const recordSavedRouteScopes = (page: Page): string[][] => {
   const saved: string[][] = [];
   page.on('request', (request) => {
-    if (request.method() !== 'POST' || new URL(request.url()).pathname !== SAVE_SETTINGS_RPC_PATH) {
+    if (request.method() !== 'POST' || new URL(request.url()).pathname !== apiPath('delegation/saveSettings')) {
       return;
     }
-    const body = JSON.parse(request.postData() ?? '{}') as {
-      json?: { delegation?: { routes?: { accountScope: string }[] } };
-    };
-    saved.push((body.json?.delegation?.routes ?? []).map((route) => route.accountScope));
+    const { delegation } = askedIn(request) as SettingsSave;
+    saved.push((delegation?.routes ?? []).map((route) => route.accountScope));
   });
   return saved;
 };
@@ -109,38 +115,29 @@ const recordSavedRouteScopes = (page: Page): string[][] => {
  * report; the tests below expect such answers, so each is marked for the gate (see browser-test.ts).
  */
 const expectRefusedSaves = async (page: Page): Promise<void> => {
-  await page.route(
-    (url) => url.pathname === SAVE_SETTINGS_RPC_PATH,
-    async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({
-        headers:
-          response.status() >= 400
-            ? { ...response.headers(), [EXPECTED_ERROR_HEADER]: 'shell-route' }
-            : response.headers(),
-        response,
-      });
-    },
-  );
+  await page.route(apiRoute('delegation/saveSettings'), async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      headers: response.status() >= 400 ? { ...response.headers(), ...EXPECTED_FAILURE } : response.headers(),
+      response,
+    });
+  });
 };
 
 /**
- * Holds every request to `pathname` until `release()`, then lets them reach the server: the state a
+ * Holds every request of `operation` until `release()`, then lets them reach the server: the state a
  * command shows while it is in flight stays on screen for as long as the test needs it.
  */
-const holdRequests = (page: Page, pathname: string): { release: () => Promise<void> } => {
+const holdRequests = (page: Page, operation: ApiOperation): { release: () => Promise<void> } => {
   const held: Route[] = [];
   let released = false;
-  const routed = page.route(
-    (url) => url.pathname === pathname,
-    async (route) => {
-      if (released) {
-        await route.continue();
-        return;
-      }
-      held.push(route);
-    },
-  );
+  const routed = page.route(apiRoute(operation), async (route) => {
+    if (released) {
+      await route.continue();
+      return;
+    }
+    held.push(route);
+  });
   return {
     release: async () => {
       await routed;
@@ -239,7 +236,7 @@ test.describe('settings writes', () => {
   });
 
   test('a save in flight says Saving… and holds the form until the engine answers', async ({ page }) => {
-    const answer = holdRequests(page, SAVE_SETTINGS_RPC_PATH);
+    const answer = holdRequests(page, 'delegation/saveSettings');
     const models = await openModels(page);
     const stamp = Date.now().toString(36);
     await models.locator('[data-delegation-model="0"]').getByRole('textbox', { name: 'Note' }).fill(`Held ${stamp}`);
@@ -274,23 +271,16 @@ test.describe('settings writes', () => {
     // The next save travels with a revision that is no longer the current one: the fixture answers the
     // conflict with the revision now on disk, and the page keeps the draft.
     let rewritten = false;
-    await page.route(
-      (url) => url.pathname === SAVE_SETTINGS_RPC_PATH,
-      async (route) => {
-        if (rewritten || route.request().method() !== 'POST') {
-          await route.continue();
-          return;
-        }
-        rewritten = true;
-        const body = JSON.parse(route.request().postData() ?? '{}') as { json?: { expectedRevision?: string } };
-        if (!body.json) {
-          throw new Error('Expected an oRPC JSON envelope on the save request.');
-        }
-        body.json.expectedRevision = STALE_REVISION;
-        const response = await route.fetch({ postData: JSON.stringify(body) });
-        await route.fulfill({ headers: { ...response.headers(), [EXPECTED_ERROR_HEADER]: 'shell-route' }, response });
-      },
-    );
+    await page.route(apiRoute('delegation/saveSettings'), async (route) => {
+      if (rewritten) {
+        await route.continue();
+        return;
+      }
+      rewritten = true;
+      const asked = askedIn(route.request()) as SettingsSave;
+      const response = await route.fetch({ postData: { ...asked, expectedRevision: STALE_REVISION } });
+      await route.fulfill({ headers: { ...response.headers(), ...EXPECTED_FAILURE }, response });
+    });
     await label.fill('Claude personal (conflicting edit)');
     await form.getByRole('button', { name: 'Save route contexts' }).click();
     const conflict = form.locator('[data-delegation-conflict]');
@@ -493,15 +483,10 @@ test.describe('settings writes', () => {
     const released = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await page.route(
-      (url) => url.pathname === SAVE_SETTINGS_RPC_PATH,
-      async (route) => {
-        if (route.request().method() === 'POST') {
-          await released;
-        }
-        await route.continue();
-      },
-    );
+    await page.route(apiRoute('delegation/saveSettings'), async (route) => {
+      await released;
+      await route.continue();
+    });
     const revisionBefore = await revisionOf(page);
     await save.click();
     await expect(status).toHaveText('Saving…');
@@ -549,15 +534,10 @@ test.describe('settings writes', () => {
     const released = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await page.route(
-      (url) => url.pathname === SAVE_SETTINGS_RPC_PATH,
-      async (route) => {
-        if (route.request().method() === 'POST') {
-          await released;
-        }
-        await route.continue();
-      },
-    );
+    await page.route(apiRoute('delegation/saveSettings'), async (route) => {
+      await released;
+      await route.continue();
+    });
     const revisionBefore = await revisionOf(page);
     await save.click();
     await expect(status).toHaveText('Saving…');
@@ -592,21 +572,16 @@ test.describe('settings writes', () => {
     let annotationsRead: RouteAnnotationRead[] = [];
     const presentOneAnnotation = async (route: Route): Promise<void> => {
       const response = await route.fetch();
-      const body = (await response.json()) as { json?: SettingsRead };
-      if (!body.json) {
-        throw new Error('Expected an oRPC JSON envelope on the settings response.');
-      }
+      const settings: SettingsRead = await response.json();
       if (annotationsRead.length === 0) {
-        annotationsRead = body.json.delegation.config.routes;
+        annotationsRead = settings.delegation.config.routes;
       }
-      body.json.executors.declarations = [];
-      body.json.routes = [];
-      body.json.delegation.config.routes = body.json.delegation.config.routes.slice(0, 1);
-      await route.fulfill({ headers: { 'content-type': 'application/json' }, json: body, status: response.status() });
+      settings.executors.declarations = [];
+      settings.routes = [];
+      settings.delegation.config.routes = settings.delegation.config.routes.slice(0, 1);
+      await route.fulfill(answered(settings));
     };
-    const isSettingsRead = (url: URL): boolean => url.pathname === SETTINGS_RPC_PATH;
-    await page.route(isSettingsRead, presentOneAnnotation);
-    // A client-side entry reads the settings through the RPC the scenario answers.
+    await page.route(apiRoute('delegation/settings'), presentOneAnnotation);
     await page.goto('/sources');
     await waitForHydratedNavigation(page);
     await page
@@ -630,7 +605,7 @@ test.describe('settings writes', () => {
     await save.click();
     await expect(form.getByRole('status')).toContainText('Saved.');
     expect(savedScopes).toEqual([[]]);
-    await page.unroute(isSettingsRead, presentOneAnnotation);
+    await page.unroute(apiRoute('delegation/settings'), presentOneAnnotation);
 
     // Re-read from the fixture: no annotation is left; the declared routes have no context until set.
     await page.goto('/delegation');
@@ -705,7 +680,7 @@ test('simulates a qualification, reads an exclusion and keeps the active section
 });
 
 test('a simulation in flight says Qualifying… and keeps its button disabled until the answer', async ({ page }) => {
-  const answer = holdRequests(page, SIMULATE_RPC_PATH);
+  const answer = holdRequests(page, 'delegation/simulate');
   await page.goto('/delegation?section=rules');
   await waitForDelegation(page);
   const simulator = page.locator('[data-delegation-form="simulator"]');
@@ -747,54 +722,12 @@ for (const theme of ['light', 'dark'] as const) {
 const SETTINGS_REGION = 'Delegation settings';
 const SETTINGS_FAILURE_MESSAGE = 'Delegation settings could not be read safely.';
 
-/**
- * Answers every settings read with the server's defined `Unavailable` failure until `release()`; a held
- * failure waits until its gate opens, so the state a Retry shows while it runs stays on screen.
- */
-const failSettingsReadsUntilReleased = async (page: Page) => {
-  let failing = true;
-  let failures = 0;
-  let held: Promise<void> | null = null;
-  await page.route(
-    (url) => url.pathname === SETTINGS_RPC_PATH,
-    async (route) => {
-      if (!failing) {
-        await route.fallback();
-        return;
-      }
-      failures += 1;
-      if (held) {
-        await held;
-      }
-      await route.fulfill({
-        body: encodeRpcResponseBody({
-          code: 'Unavailable',
-          data: { reason: 'delegation-settings-unavailable' },
-          defined: true,
-          message: SETTINGS_FAILURE_MESSAGE,
-          status: 503,
-        }),
-        contentType: 'application/json',
-        headers: { [EXPECTED_ERROR_HEADER]: 'shell-route' },
-        status: 503,
-      });
-    },
-  );
-  return {
-    failures: () => failures,
-    holdFailures: () => {
-      const gate = Promise.withResolvers<void>();
-      held = gate.promise;
-      return () => {
-        held = null;
-        gate.resolve();
-      };
-    },
-    release: () => {
-      failing = false;
-    },
-  };
-};
+const failSettingsReadsUntilReleased = (page: Page) =>
+  refuseUntilReleased(page, 'delegation/settings', {
+    code: 'Unavailable',
+    data: { reason: 'delegation-settings-unavailable' },
+    message: SETTINGS_FAILURE_MESSAGE,
+  });
 
 const enterDelegationFromTheRail = async (page: Page): Promise<void> => {
   await page.goto('/sources');
