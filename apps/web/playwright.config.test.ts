@@ -22,7 +22,7 @@ test('owns the functional server even outside CI', async () => {
   expect({ exitCode, stderr, stdout }).toEqual({ exitCode: 0, stderr: '', stdout: 'false' });
 });
 
-test('waits for the strict Vite listener without racing an early HTTP probe', async () => {
+test('builds the pages of the tests and waits for the server that has the port', async () => {
   const child = Bun.spawn(
     [
       'bun',
@@ -33,10 +33,11 @@ test('waits for the strict Vite listener without racing an early HTTP probe', as
         const ready = server?.wait?.stdout;
         process.stdout.write(JSON.stringify({
           hasEarlyNetworkProbe: server?.url !== undefined || server?.port !== undefined,
-          acceptsOwnedListener: ready?.test('  ➜  Local:   http://127.0.0.1:4174/'),
-          acceptsOtherPort: ready?.test('  ➜  Local:   http://127.0.0.1:41740/'),
-          acceptsOtherHost: ready?.test('  ➜  Local:   http://0.0.0.0:4174/'),
-          acceptsInitialization: ready?.test('VITE v8.2.0 initializing'),
+          acceptsOwnedListener: ready?.test('The pages of the browser tests are on http://127.0.0.1:4174/'),
+          acceptsOtherPort: ready?.test('The pages of the browser tests are on http://127.0.0.1:41740/'),
+          acceptsOtherHost: ready?.test('The pages of the browser tests are on http://0.0.0.0:4174/'),
+          acceptsInitialization: ready?.test('vite v8.2.0 building client environment for e2e...'),
+          command: server?.command,
           stdout: server?.stdout,
           timeout: server?.timeout,
           gracefulShutdown: server?.gracefulShutdown,
@@ -57,14 +58,17 @@ test('waits for the strict Vite listener without racing an early HTTP probe', as
     acceptsOtherHost: false,
     acceptsOtherPort: false,
     acceptsOwnedListener: true,
+    command:
+      'bun --no-env-file static-app/build.ts --e2e && bun --no-env-file static-app/build.ts --demo && ' +
+      'exec bun --no-env-file e2e/web-server.ts --port 4174',
     gracefulShutdown: { signal: 'SIGTERM', timeout: 8000 },
     hasEarlyNetworkProbe: false,
     stdout: 'pipe',
-    timeout: 20_000,
+    timeout: 240_000,
   });
 });
 
-test('leaves the production-only Manage spec out of the dev suite', async () => {
+test('leaves the production-only Manage spec out of the functional suite', async () => {
   const child = Bun.spawn(
     [
       'bun',

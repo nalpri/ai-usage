@@ -41,22 +41,22 @@ import {
   mergeWorkThreadLinks,
   type WorkThreadFactRecords,
   type WorkThreadRowScope,
-  type WorkThreadRunStates,
   workThreadRowFacts,
-} from '@ai-usage/report-data/work-thread-read';
-import type { WorkThreadSessionEvidence } from '@ai-usage/usage-store/reader';
-import type { WorkThreadServerPorts } from './work-threads.server';
+} from './work-thread-assembly.server';
+import type {
+  SyntheticWorkThreads,
+  WorkThreadRunStates,
+  WorkThreadSessionEvidence,
+} from './work-thread-records.server';
 
 /**
  * The synthetic composition of `workThreads` for the default e2e suite and the demo. It holds the
  * records the store would hold (tasks, links, history, served sessions, the latest source
  * observations keyed as the store keys them, and the fact producers' run states) and answers reads
- * through the production assembly of `@ai-usage/report-data/work-thread-read`. The web app may not
- * import the store writer, so what this fixture keeps of its own is the store's selection: the page
- * (filters, ordering, cursor), which sessions a link reads (a linked session and its declared or
- * attested children, unless detached), the Jira intake and the combination preview with its
- * blockers, and the command half. Every row, episode, mark, fact event and source status is the
- * production code.
+ * through `work-thread-assembly.server.ts`, which makes every row, episode, mark, fact event and
+ * source status. This module has what a store does besides: the page (filters, ordering, cursor),
+ * which sessions a link reads (a linked session and its declared or attested children, unless
+ * detached), the Jira intake and the combination preview with its blockers, and the command half.
  */
 
 export const WORK_THREADS_SYNTHETIC_LABEL = 'Synthetic demo';
@@ -801,7 +801,7 @@ export const createSyntheticWorkThreadStore = (
     readonly runStates?: WorkThreadRunStates;
     readonly seed?: boolean;
   } = {},
-): WorkThreadServerPorts => {
+): SyntheticWorkThreads => {
   const sources = emptySources();
   const ids = recordIdentities();
   const initial = options.seed === false ? [] : seedRecords(sources, ids);
@@ -1303,9 +1303,9 @@ export const createSyntheticWorkThreadStore = (
   };
 };
 
-const processStores = new Map<'demo' | 'e2e', WorkThreadServerPorts>();
+const processStores = new Map<'demo' | 'e2e', SyntheticWorkThreads>();
 /** Shared within this server process so browser tabs observe the same revisions; never persisted. */
-export const getSyntheticWorkThreadPorts = (mode: 'demo' | 'e2e'): WorkThreadServerPorts => {
+export const getSyntheticWorkThreadPorts = (mode: 'demo' | 'e2e'): SyntheticWorkThreads => {
   let store = processStores.get(mode);
   if (!store) {
     store = createSyntheticWorkThreadStore();

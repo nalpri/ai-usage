@@ -3,16 +3,16 @@ import { parseWorkThreadsCommandOutput, workThreadsListInputSchema } from '@ai-u
 import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { expect, test } from './browser-test';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
+import { apiPath, apiRoute, askedIn, refused } from './web-api';
 
 // A list request the contract refuses fails the journey loudly.
 const parseListInput = ownedParser(workThreadsListInputSchema, 'Work threads list request');
 
 // Each journey creates more tasks than one page holds. playwright.work-pagination.config.ts runs this
-// file on its own dev server, so these tasks never push another spec's seeds off the first page.
+// file on its own server, so these tasks never push another spec's seeds off the first page.
 const createTask = async (request: APIRequestContext, projectLabel: string, title: string): Promise<void> => {
-  const response = await request.post('/rpc/workThreads/command', {
-    data: encodeRpcResponseBody({
+  const response = await request.post(apiPath('workThreads/command'), {
+    data: {
       commandId: crypto.randomUUID(),
       intent: 'analysis',
       links: [],
@@ -20,11 +20,11 @@ const createTask = async (request: APIRequestContext, projectLabel: string, titl
       op: 'create',
       projectLabel,
       title,
-    }),
+    },
     headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
   });
   expect(response.status()).toBe(200);
-  const created = parseWorkThreadsCommandOutput(decodeRpcResponseBody(await response.text()));
+  const created = parseWorkThreadsCommandOutput(await response.json());
   if (!created.ok) {
     throw new Error(created.message);
   }
@@ -50,8 +50,8 @@ test('scrolling appends tasks once, preserves the viewport and restores the load
   const { project } = await createPaginatedTasks(request);
   let nextPageRequests = 0;
   const { promise: pendingPage, resolve: releasePage } = Promise.withResolvers<void>();
-  await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+  await page.route(apiRoute('workThreads/list'), async (route) => {
+    const input = parseListInput(askedIn(route.request()));
     if (input.project === project && input.cursor) {
       nextPageRequests += 1;
       await pendingPage;
@@ -113,24 +113,12 @@ test('infinite scroll keeps loaded tasks on error and resumes only after retry',
   const { project } = await createPaginatedTasks(request);
   let failing = true;
   let nextPageRequests = 0;
-  await page.route('**/rpc/workThreads/list', async (route) => {
-    const input = parseListInput(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+  await page.route(apiRoute('workThreads/list'), async (route) => {
+    const input = parseListInput(askedIn(route.request()));
     if (input.project === project && input.cursor) {
       nextPageRequests += 1;
       if (failing) {
-        // The procedure's defined error (no status of its own, so 500), as the server answers a failed read.
-        await route.fulfill({
-          body: encodeRpcResponseBody({
-            code: 'Unavailable',
-            data: {},
-            defined: true,
-            message: 'Pagination unavailable.',
-            status: 500,
-          }),
-          contentType: 'application/json',
-          headers: { 'x-ai-usage-expected-error': 'shell-route' },
-          status: 500,
-        });
+        await route.fulfill(refused('workThreads/list', { code: 'Unavailable', message: 'Pagination unavailable.' }));
         return;
       }
     }

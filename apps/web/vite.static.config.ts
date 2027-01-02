@@ -6,6 +6,7 @@ import { shellManagementDestinations } from './src/lib/features/shell/navigation
 import { staticShellAdapter } from './static-app/shell-adapter.ts';
 import { resolveSvelteKitVersionName } from './sveltekit-output-paths.ts';
 import { webClientModuleManifest } from './vite-client-module-manifest.ts';
+import { modulesForTests, withoutModulesForTests } from './vite-test-modules.ts';
 
 /**
  * The same application as files, for the Rust web server: no server render, and the generated API in the place of the
@@ -13,6 +14,9 @@ import { webClientModuleManifest } from './vite-client-module-manifest.ts';
  *
  * `--mode demo` builds the demo, whose report is made up in the browser. It is a build of its own, so that the files of the
  * application have nothing that makes one up, and no address or setting turns one into the other.
+ *
+ * `--mode e2e` builds the pages that the browser tests open. Their report is made up too, and a test may hold or break
+ * parts of it. The server of `e2e/` answers the rest. No other program takes these pages (`ShellDescription`).
  *
  * `bun run dev` serves the same pages from their sources. Their questions go to the web server that it runs beside them, at
  * the address in `AI_USAGE_DEVELOPMENT_API`.
@@ -134,18 +138,20 @@ export const developmentServer = (target: string | undefined): ServerOptions => 
 
 export default defineConfig(({ command, mode }) => {
   const isDemo = mode === 'demo';
+  const isForTests = mode === 'e2e';
+  const runtimeMode = isDemo || isForTests ? mode : 'live';
   const isServed = command === 'serve';
-  const buildName = isDemo ? 'static-demo' : 'static';
+  const buildName = runtimeMode === 'live' ? 'static' : `static-${runtimeMode}`;
   const name = isServed ? 'static-dev' : buildName;
   const intermediateDirectory = `.svelte-kit/${name}`;
   const demo = isDemo ? { managementPaths: shellManagementDestinations.map(({ href }) => href) } : null;
   return {
     cacheDir: `${intermediateDirectory}/vite`,
-    define: { 'import.meta.env.RUNTIME_MODE': JSON.stringify(isDemo ? 'demo' : 'live') },
+    define: { 'import.meta.env.RUNTIME_MODE': JSON.stringify(runtimeMode) },
     plugins: [
-      replacedModules(new Map(isDemo ? [CLIENT, REPORT_OF_THE_DEMO] : [CLIENT])),
+      replacedModules(new Map(runtimeMode === 'live' ? [CLIENT] : [CLIENT, REPORT_OF_THE_DEMO])),
       sveltekit({
-        adapter: staticShellAdapter({ demo, out: `.output-build/${name}` }),
+        adapter: staticShellAdapter({ demo, isForTests, out: `.output-build/${name}` }),
         files: {
           appTemplate: documentTemplate(intermediateDirectory),
           // There is no such file: the hooks of the TypeScript server are not part of these pages.
@@ -156,6 +162,7 @@ export default defineConfig(({ command, mode }) => {
         version: { name: resolveSvelteKitVersionName(), pollInterval: 0 },
       }),
       webClientModuleManifest({ manifestFile: `${intermediateDirectory}/private/client-modules.json` }),
+      isForTests ? modulesForTests() : withoutModulesForTests(),
     ],
     ...(isServed ? { server: developmentServer(process.env.AI_USAGE_DEVELOPMENT_API) } : {}),
   };

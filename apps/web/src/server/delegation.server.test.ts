@@ -12,6 +12,10 @@ import { UsageStoreError } from '@ai-usage/usage-store/reader';
 import { DELEGATION_WEB_BOUNDS, delegationJobViewSchema } from '@ai-usage/web-contract/delegation';
 import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
 import {
+  E2E_DELEGATION_SESSION_ROW_ID,
+  resetE2EDelegationFixture,
+} from '../../e2e/fixtures/delegation-e2e-fixture.server';
+import {
   cancelDelegationForServer,
   createDelegationServerReaders,
   type DelegationDeclarationsRead,
@@ -25,7 +29,6 @@ import {
   saveDelegationSettingsForServer,
   simulateDelegationForServer,
 } from './delegation.server';
-import { E2E_DELEGATION_SESSION_ROW_ID, resetE2EDelegationFixture } from './delegation-e2e-fixture.server';
 
 // The job view has no parser of its own on the wire; the jobs list parses each view with this schema.
 const parseDelegationJobView = ownedParser(delegationJobViewSchema, 'Delegation job view');

@@ -1,8 +1,14 @@
+import { rpcErrorFamilies } from '@ai-usage/web-contract/rpc-error-families';
 import type { Page, Request } from '@playwright/test';
 import { isRpcPathname } from './rpc-test-transport';
+import { API_PATH_PREFIX, type ApiOperation } from './web-api';
 
 const ROUTE_DATA_SUFFIX = '/__data.json';
 const REQUEST_OWNER_HEADER = 'x-ai-usage-request-owner';
+
+type Dotted<Operation> = Operation extends `${infer Namespace}/${infer Name}` ? `${Namespace}.${Name}` : never;
+/** An operation of the contract, as `quota.history`. */
+export type RpcOperation = Dotted<ApiOperation>;
 
 const RPC_OPERATIONS = {
   '/rpc/campaign/labelOverrides': 'campaign.labelOverrides',
@@ -49,9 +55,7 @@ const RPC_OPERATIONS = {
   '/rpc/skills/targets': 'skills.createTargetDirectory',
   '/rpc/skills/toggle': 'skills.toggleProjection',
   '/rpc/sync/fleet': 'sync.fleet',
-} as const satisfies Readonly<Record<string, string>>;
-
-export type RpcOperation = (typeof RPC_OPERATIONS)[keyof typeof RPC_OPERATIONS];
+} as const satisfies Readonly<Record<string, RpcOperation>>;
 
 export interface ServerStateRequestRecord {
   readonly method: string;
@@ -77,7 +81,20 @@ const sortedCounts = (values: readonly string[]): Readonly<Record<string, number
   return Object.fromEntries([...counts].sort(([left], [right]) => left.localeCompare(right)));
 };
 
+const isContractOperation = (name: string): name is ApiOperation => Object.hasOwn(rpcErrorFamilies, name);
+
+const dotted = (operation: ApiOperation): RpcOperation =>
+  // One slash between two names is all that an operation has.
+  operation.replace('/', '.') as RpcOperation;
+
 export const rpcOperationForPathname = (pathname: string): RpcOperation | undefined => {
+  if (pathname.startsWith(API_PATH_PREFIX)) {
+    const name = pathname.slice(API_PATH_PREFIX.length);
+    if (!isContractOperation(name)) {
+      throw new Error(`The web API has no operation at ${pathname}`);
+    }
+    return dotted(name);
+  }
   if (!isRpcPathname(pathname)) {
     return;
   }
@@ -128,7 +145,7 @@ export const createServerStateNetworkTrace = (page: Page): ServerStateNetworkTra
   const checkpoints = new Map<string, number>();
   const observe = (request: Request): void => {
     const pathname = new URL(request.url()).pathname;
-    if (isRpcPathname(pathname) || pathname.endsWith(ROUTE_DATA_SUFFIX)) {
+    if (isRpcPathname(pathname) || pathname.startsWith(API_PATH_PREFIX) || pathname.endsWith(ROUTE_DATA_SUFFIX)) {
       requests.push(recordFromRequest(request));
     }
   };

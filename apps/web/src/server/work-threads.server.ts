@@ -96,7 +96,7 @@ const portsFor = async (options: WorkThreadServerOptions): Promise<WorkThreadSer
   if (mode === 'live') {
     return bindLiveWorkThreadPorts();
   }
-  const fixture = await import('./work-threads-e2e-fixture.server');
+  const fixture = await import('../../e2e/fixtures/work-threads-e2e-fixture.server');
   return fixture.getSyntheticWorkThreadPorts(mode);
 };
 

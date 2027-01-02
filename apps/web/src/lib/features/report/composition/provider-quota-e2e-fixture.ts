@@ -23,6 +23,7 @@ const fixtureQuotaPoint = (input: FixtureQuotaPointInput): ProviderQuotaHistoryP
     limitSeconds: input.window === '5h' ? 18_000 : 604_800,
     machineId: 'fixture-machine',
     machineLabel: 'Fixture Machine',
+    plan: null,
     providerKey,
     providerLabel: input.providerLabel ?? 'Codex',
     resetAt: input.resetAt,

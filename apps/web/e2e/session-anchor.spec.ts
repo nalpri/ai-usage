@@ -7,7 +7,7 @@ for (const viewport of [
   test(`preserves the visible Session identity and focus after inserted rows on ${viewport.mode}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await openHydratedReport(page, '/');
-    await page.addScriptTag({ type: 'module', url: '/src/lib/features/sessions/table/session-anchor.e2e-fixture.ts' });
+    await page.addScriptTag({ type: 'module', url: '/_app/tests/session-anchor.js' });
     const surface = page.locator(`[data-session-surface="${viewport.mode}"]`);
     await expect(surface).toBeVisible();
     await surface.hover();

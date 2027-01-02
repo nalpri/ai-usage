@@ -26,7 +26,7 @@ import { isSuccess } from 'effect/Result';
 import {
   createSyntheticWorkThreadStore,
   WORK_THREADS_FIXTURE_IDS,
-} from '../../../server/work-threads-e2e-fixture.server';
+} from '../../../../e2e/fixtures/work-threads-e2e-fixture.server';
 import { threadDisplayMarkers, threadSessionsLabel } from './work-thread-facts';
 import {
   THREAD_LIFECYCLE_STEPS,

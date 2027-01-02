@@ -1,9 +1,3 @@
-import type { SkillObservation } from '@ai-usage/report-core/skill-observation';
-import { COMPLETE_SKILL_OBSERVATION_EVIDENCE } from '@ai-usage/report-core/skill-observation-evidence';
-import {
-  createSkillObservationDataset,
-  type SkillObservationDataset,
-} from '@ai-usage/report-core/skill-observation-summary';
 import type {
   Projection,
   ProjectionAction,
@@ -18,16 +12,36 @@ import type {
   SourceSkill,
   UnmanagedEntry,
 } from '@ai-usage/skills';
-import type { SkillObservations } from '@ai-usage/web-contract/skills';
-import { joinSkillObservations } from './skill-observation-join';
-import type {
-  KnownSkillProjectPath,
-  ProjectSkillMarkdownDocument,
-  ProjectSkillMarkdownInput,
-  SkillMarkdownSaveResult,
-  SkillReconcileServerResult,
-  SkillsServerResult,
-} from './skills-contracts';
+import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
+import {
+  type ProjectSkillMarkdownDocument,
+  type ProjectSkillMarkdownInput,
+  type SkillObservations,
+  skillObservationsSchema,
+} from '@ai-usage/web-contract/skills';
+import recordedObservations from './skill-observations.json' with { type: 'json' };
+
+interface Answer<Data> {
+  data: Data;
+  ok: true;
+}
+
+interface KnownProject {
+  label: string;
+  path: string;
+  project: string;
+  sessions: number;
+}
+
+interface SkillMarkdownSaved {
+  document: SkillMarkdownDocument;
+  snapshot: SkillManagementSnapshot;
+}
+
+interface SkillReconciled {
+  actions: readonly ProjectionAction[];
+  snapshot: SkillManagementSnapshot;
+}
 
 const target = (id: string, label: string, missing = false): SkillTarget => ({
   enabled: true,
@@ -47,7 +61,8 @@ const skill = (name: string): SourceSkill => ({
   manifest: {
     description: `${name} deterministic Playwright fixture`,
     fields: [],
-    markdown: `# ${name}\n`,
+    // The library leaves it out: a page reads the text of one Skill by itself.
+    markdown: '',
     name,
   },
   name,
@@ -66,6 +81,7 @@ const projection = (skillName: string, targetId: string, state: Projection['stat
 });
 
 const unmanagedEntry = (entryName: string, targetId: string, state: UnmanagedEntry['state']): UnmanagedEntry => ({
+  actualPath: `/fixture/targets/${targetId}/${entryName}`,
   diagnostics: [],
   entryName,
   expectedPath: `/fixture/targets/${targetId}/${entryName}`,
@@ -142,20 +158,21 @@ const reconciledAction: ProjectionAction = {
   skillName: 'alpha-skill',
   sourcePath: '/fixture/source/skills/alpha-skill',
   targetId: 'codex',
+  targetIdentity: { canonicalPath: '/fixture/targets/codex', dev: '1', ino: '2' },
   type: 'create-symlink',
 };
 
-const reconcileResult = (actions: readonly ProjectionAction[]): SkillsServerResult<SkillReconcileServerResult> => ({
+const reconcileResult = (actions: readonly ProjectionAction[]): Answer<SkillReconciled> => ({
   data: { actions, snapshot: snapshotCopy() },
   ok: true,
 });
 
-export const readE2ESkillManagementSnapshot = (): SkillsServerResult<SkillManagementSnapshot> => ({
+export const readE2ESkillManagementSnapshot = (): Answer<SkillManagementSnapshot> => ({
   data: snapshotCopy(),
   ok: true,
 });
 
-export const readE2ERefreshedSkillManagementSnapshot = (): SkillsServerResult<SkillManagementSnapshot> => {
+export const readE2ERefreshedSkillManagementSnapshot = (): Answer<SkillManagementSnapshot> => {
   const remainingSkills = skills.filter((entry) => entry.name !== 'alpha-skill');
   return {
     data: snapshotCopy({
@@ -173,7 +190,7 @@ export const readE2ERefreshedSkillManagementSnapshot = (): SkillsServerResult<Sk
     ok: true,
   };
 };
-export const readE2EKnownSkillProjectPaths = (): SkillsServerResult<readonly KnownSkillProjectPath[]> => ({
+export const readE2EKnownSkillProjectPaths = (): Answer<readonly KnownProject[]> => ({
   data: [
     {
       label: 'customer-analytics-platform-with-an-exceptionally-long-scope-name',
@@ -185,24 +202,20 @@ export const readE2EKnownSkillProjectPaths = (): SkillsServerResult<readonly Kno
   ok: true,
 });
 
-export const readE2ESkillProjectInventories = (): SkillsServerResult<readonly ProjectSkillInventory[]> => ({
+export const readE2ESkillProjectInventories = (): Answer<readonly ProjectSkillInventory[]> => ({
   data: [],
   ok: true,
 });
 
-export const readExtendedE2EKnownSkillProjectPaths = (): SkillsServerResult<readonly KnownSkillProjectPath[]> => ({
+export const readExtendedE2EKnownSkillProjectPaths = (): Answer<readonly KnownProject[]> => ({
   data: [
     {
-      groupId: 'project/opaque',
-      groupLabel: 'Opaque project',
       label: 'opaque-project-source',
       path: '/fixture/projects/opaque-project-source',
       project: 'opaque-project',
       sessions: 1,
     },
     {
-      groupId: 'project/opaque-twin',
-      groupLabel: 'Opaque project',
       label: 'opaque-project-source',
       path: '/fixture/work/opaque-project-source',
       project: 'opaque-project-twin',
@@ -218,7 +231,7 @@ export const readExtendedE2EKnownSkillProjectPaths = (): SkillsServerResult<read
   ok: true,
 });
 
-export const readExtendedE2ESkillProjectInventories = (): SkillsServerResult<readonly ProjectSkillInventory[]> => ({
+export const readExtendedE2ESkillProjectInventories = (): Answer<readonly ProjectSkillInventory[]> => ({
   data: [
     {
       diagnostics: [],
@@ -262,14 +275,12 @@ export const readExtendedE2ESkillProjectInventories = (): SkillsServerResult<rea
   ok: true,
 });
 
-export const writeE2ESkillManagementConfig = (
-  config: SkillManagementConfig,
-): SkillsServerResult<SkillManagementSnapshot> => ({
+export const writeE2ESkillManagementConfig = (config: SkillManagementConfig): Answer<SkillManagementSnapshot> => ({
   data: snapshotCopy({ config: { ...snapshot.config, ...config } }),
   ok: true,
 });
 
-export const toggleE2ESkill = (input: SkillToggleInput): SkillsServerResult<SkillReconcileServerResult> => {
+export const toggleE2ESkill = (input: SkillToggleInput): Answer<SkillReconciled> => {
   const nextSkills = skills.map((entry) =>
     entry.name === input.skillName ? { ...entry, enabled: input.enabled } : entry,
   );
@@ -288,18 +299,13 @@ export const toggleE2ESkill = (input: SkillToggleInput): SkillsServerResult<Skil
   };
 };
 
-export const reconcileE2ESkill = (_skillName: string): SkillsServerResult<SkillReconcileServerResult> =>
-  reconcileResult([reconciledAction]);
+export const reconcileE2ESkill = (_skillName: string): Answer<SkillReconciled> => reconcileResult([reconciledAction]);
 
-export const reconcileAllE2ESkills = (): SkillsServerResult<SkillReconcileServerResult> =>
-  reconcileResult([reconciledAction]);
+export const reconcileAllE2ESkills = (): Answer<SkillReconciled> => reconcileResult([reconciledAction]);
 
-export const previewE2EReconcileAllSkills = (): SkillsServerResult<SkillReconcileServerResult> =>
-  reconcileResult([reconciledAction]);
+export const previewE2EReconcileAllSkills = (): Answer<SkillReconciled> => reconcileResult([reconciledAction]);
 
-export const createE2ESkillTargetDirectory = (
-  input: SkillTargetDirectoryInput,
-): SkillsServerResult<SkillManagementSnapshot> => ({
+export const createE2ESkillTargetDirectory = (input: SkillTargetDirectoryInput): Answer<SkillManagementSnapshot> => ({
   data: snapshotCopy({
     targets: targets.map((entry) =>
       entry.id === input.targetId ? { ...entry, missing: false, observed: true } : entry,
@@ -310,7 +316,7 @@ export const createE2ESkillTargetDirectory = (
 
 export const readE2EProjectSkillMarkdown = (
   input: ProjectSkillMarkdownInput,
-): SkillsServerResult<ProjectSkillMarkdownDocument> => ({
+): Answer<ProjectSkillMarkdownDocument> => ({
   data: {
     content: `# ${input.skillName}\n\nDeterministic project fixture.\n`,
     path: `${input.projectPath}/.agents/skills/${input.skillName}/SKILL.md`,
@@ -321,121 +327,16 @@ export const readE2EProjectSkillMarkdown = (
 });
 
 /**
- * The skill names of the shared synthetic home (`seedHarnessHome({ skillSignals: true })`) that
- * resolve to no managed inventory entry: a Claude Code bundled skill, a Codex skill both offered
- * and read, and a Codex skill offered but never read. Kept in step with that fixture by
- * `skills-e2e-fixture.server.test.ts`, so what the browser renders here is the same vocabulary a
- * real collection over that home produces.
+ * What harnesses were seen to do with these skills, as the server joins it with the inventory above. It has every reading
+ * that the page has to get right: a managed skill seen in more than one way, one that nothing ever used, unmanaged ones
+ * that were used, one that was offered and never read, and Cursor, which cannot tell and is never drawn as a zero.
  */
-const E2E_UNMANAGED_OBSERVED_SKILLS = {
-  claudeBundled: 'artifact-design',
-  codexOfferedAndRead: 'pr-review',
-  codexOfferedOnly: 'imagegen',
-} as const;
-
-/**
- * The project-local skill the project inventory above already carries. Kept out of
- * `E2E_UNMANAGED_OBSERVED_SKILLS`, which is pinned to the names the shared synthetic harness home
- * seeds; this one is a fixture of *this* runtime's project inventory, not of that home.
- */
-const E2E_PROJECT_OBSERVED_SKILL = 'skill-name';
-
-/**
- * The unmanaged runtime-directory entry the snapshot already carries. Naming it here as an observed
- * skill is what turns it into a runtime-installed adoption candidate through the real join.
- */
-const E2E_RUNTIME_INSTALLED_OBSERVED_SKILL = 'legacy-local-copy';
-
-const e2eObservation = (
-  harnessKey: string,
-  tier: SkillObservation['tier'],
-  skillName: string,
-  ordinal: number,
-  resolvedPath: string | null = null,
-): SkillObservation => ({
-  argsPresent: null,
-  harnessKey,
-  observationKey: `${harnessKey}-${tier}-${skillName}-${ordinal}`,
-  observedAt: new Date(Date.UTC(2026, 7, 1, 9, ordinal)).toISOString(),
-  projectPath: '/fixture/projects/alpha',
-  resolvedPath,
-  sessionId: `${harnessKey}-fixture-session`,
-  skillName,
-  success: null,
-  tier,
-});
-
-/**
- * A deterministic observation set covering every reading the surface has to get right:
- * a mixed-tier managed skill, a managed skill nothing observed (deletion candidate), unmanaged
- * skills that were observed (adoption candidates), a skill offered but never read, and Cursor —
- * which contributes nothing because it cannot observe, and must never be drawn as a zero.
- */
-const e2eObservations: readonly SkillObservation[] = [
-  e2eObservation('claude', 'declared', 'alpha-skill', 1, '/fixture/source/skills/alpha-skill'),
-  e2eObservation('claude', 'declared', 'alpha-skill', 2, '/fixture/source/skills/alpha-skill'),
-  e2eObservation('claude', 'declared', 'alpha-skill', 3, '/fixture/source/skills/alpha-skill'),
-  e2eObservation('opencode', 'declared', 'alpha-skill', 4),
-  e2eObservation('codex', 'exposed', 'alpha-skill', 5),
-  e2eObservation('codex', 'exposed', 'alpha-skill', 6),
-  e2eObservation('codex', 'inferred', 'alpha-skill', 7),
-  e2eObservation('claude', 'declared', E2E_UNMANAGED_OBSERVED_SKILLS.claudeBundled, 8),
-  e2eObservation('codex', 'exposed', E2E_UNMANAGED_OBSERVED_SKILLS.codexOfferedAndRead, 9),
-  e2eObservation('codex', 'inferred', E2E_UNMANAGED_OBSERVED_SKILLS.codexOfferedAndRead, 10),
-  e2eObservation('codex', 'exposed', E2E_UNMANAGED_OBSERVED_SKILLS.codexOfferedOnly, 11),
-  // A skill that lives in a project's own runtime directory rather than the managed source
-  // repository. Deliberately named for the project inventory above, so selecting it in the tree
-  // exercises the project-skill detail branch — the branch that shipped with no observations at all
-  // because every fixture before this one selected a global skill.
-  e2eObservation(
-    'opencode',
-    'declared',
-    E2E_PROJECT_OBSERVED_SKILL,
-    12,
-    '/fixture/projects/opaque-project-source/.agents/skills/skill-name',
-  ),
-  e2eObservation('codex', 'inferred', E2E_PROJECT_OBSERVED_SKILL, 13),
-  // The adoptable backlog: a copy sitting in a runtime skills directory with no managed source
-  // behind it, which some harness recorded being used. Without this the "To adopt" group had no
-  // population at all, so nothing exercised the ranked backlog or its gated action.
-  e2eObservation(
-    'claude',
-    'declared',
-    E2E_RUNTIME_INSTALLED_OBSERVED_SKILL,
-    14,
-    '/fixture/targets/codex/legacy-local-copy',
-  ),
-  e2eObservation('codex', 'inferred', E2E_RUNTIME_INSTALLED_OBSERVED_SKILL, 15),
-];
-
-export const e2eSkillObservationDataset = (): SkillObservationDataset =>
-  createSkillObservationDataset(e2eObservations, COMPLETE_SKILL_OBSERVATION_EVIDENCE, '2099-01-01T00:00:00.000Z');
-
-/**
- * The fixture runs the real join, so the e2e surface exercises the same verdict rules production
- * does rather than a hand-written answer that could disagree with them.
- */
-const e2eJoinedObservations = (): SkillObservations =>
-  joinSkillObservations({
-    observations: e2eSkillObservationDataset(),
-    // The same residence inputs production wires: the snapshot's runtime-directory entries and the
-    // scan's project roots, so `skill-name` classifies as project-owned and the bundled ones as
-    // external — through the real rules, not a hand-written answer.
-    projectPathPrefixes: ['/fixture/projects/opaque-project-source', '/fixture/work/opaque-project-source'],
-    projections,
-    skills,
-    targets,
-    unmanagedEntryNames: snapshot.unmanagedEntries.map((entry) => entry.entryName),
-  });
-
-export const e2eUnmanagedObservedSkillNames = (): readonly string[] => Object.values(E2E_UNMANAGED_OBSERVED_SKILLS);
-
-export const readE2ESkillObservations = (): SkillsServerResult<SkillObservations> => ({
-  data: e2eJoinedObservations(),
+export const readE2ESkillObservations = (): Answer<SkillObservations> => ({
+  data: ownedParser(skillObservationsSchema, 'Skill observations')(recordedObservations),
   ok: true,
 });
 
-export const readE2ESkillMarkdown = (skillName: string): SkillsServerResult<SkillMarkdownDocument> => ({
+export const readE2ESkillMarkdown = (skillName: string): Answer<SkillMarkdownDocument> => ({
   data: {
     content: `# ${skillName}\n\nDeterministic Playwright fixture.\n`,
     path: `/fixture/source/skills/${skillName}/SKILL.md`,
@@ -445,7 +346,7 @@ export const readE2ESkillMarkdown = (skillName: string): SkillsServerResult<Skil
   ok: true,
 });
 
-export const writeE2ESkillMarkdown = (input: SkillMarkdownWriteInput): SkillsServerResult<SkillMarkdownSaveResult> => ({
+export const writeE2ESkillMarkdown = (input: SkillMarkdownWriteInput): Answer<SkillMarkdownSaved> => ({
   data: {
     document: {
       content: input.content,

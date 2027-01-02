@@ -1,0 +1,2961 @@
+{
+  "coverage": {
+    "checkouts": {
+      "failed": 0,
+      "lastRunAt": "2026-10-20T11:20:00.000Z",
+      "observed": 1
+    },
+    "jira": {
+      "disabled": false,
+      "failed": 1,
+      "lastRunAt": "2026-10-20T11:30:00.000Z",
+      "observed": 2,
+      "reason": null
+    },
+    "pullRequests": {
+      "disabled": false,
+      "failed": 1,
+      "lastRunAt": "2026-10-20T11:30:00.000Z",
+      "observed": 4
+    },
+    "codexSessions": {
+      "campaignsInWindow": 3,
+      "campaignsRead": 3
+    },
+    "desktopSessions": {
+      "collectedAt": "2026-10-20T12:00:00.000Z",
+      "filesParsed": 49,
+      "filesSeen": 50,
+      "truncated": false,
+      "unsupported": 1,
+      "refusedRows": 0,
+      "sessionsRead": 50,
+      "sessionsStored": 50
+    },
+    "sessions": {
+      "joined": 0,
+      "revision": "e2e-codex-revision",
+      "unmatched": 0
+    },
+    "window": {
+      "excludedRoots": 1,
+      "sinceDays": 30
+    }
+  },
+  "generatedAt": "2026-10-20T12:00:00.000Z",
+  "machineId": null,
+  "roots": [
+    {
+      "age": {
+        "createdAt": "2026-10-20T09:00:00.000Z",
+        "declaredAt": "2026-10-20T11:00:00.000Z",
+        "lastActivityAt": "2026-10-20T11:00:00.000Z",
+        "lastObservedAt": "2026-10-20T11:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 2,
+        "count": 3,
+        "reviewReady": 1,
+        "titles": [
+          "Enquête",
+          "Fixture: child two",
+          "Fixture: grandchild of checkout 3"
+        ]
+      },
+      "declared": {
+        "at": "2026-10-20T11:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Confirm whether the fixture should keep checkout 3 or delete it.",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-blocked-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T11:00:00.000Z",
+          "desktopSessionId": "local_fixture-blocked-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-blocked-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Confirm whether the fixture should keep checkout 3 or delete it.",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        },
+        {
+          "at": "2026-10-20T11:00:00.000Z",
+          "id": "local_fixture-blocked-root:wrap-up",
+          "kind": "wrap-up",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "text": "Wrapped up with an open question."
+        },
+        {
+          "at": "2026-10-20T11:00:00.000Z",
+          "id": "local_fixture-blocked-root:turn-report",
+          "kind": "turn-report",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "text": "Report of the last fixture turn."
+        },
+        {
+          "ahead": 1,
+          "behind": 0,
+          "branch": "fixture/checkout-3",
+          "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+          "dirty": true,
+          "id": "local_fixture-blocked-root:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z",
+          "kind": "checkout-status",
+          "lastCommitAt": "2026-10-20T07:00:00.000Z",
+          "modifiedCount": 2,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:20:00.000Z",
+            "source": "local-checkout"
+          },
+          "stagedCount": 0,
+          "untrackedCount": 1
+        },
+        {
+          "branch": "fixture/checkout-3",
+          "id": "local_fixture-blocked-root:branch:fixture/checkout-3",
+          "kind": "written-branch",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:01:00.000Z",
+            "source": "claude-desktop"
+          }
+        },
+        {
+          "at": "2026-10-20T10:40:00.000Z",
+          "id": "local_fixture-blocked-root:note:local_fixture-blocked-child-1:2026-10-20T10:40:00.000Z",
+          "kind": "side-session-note",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "report": "Fixture child report 1.",
+          "sessionId": "local_fixture-blocked-child-1",
+          "title": "Fixture child 1"
+        },
+        {
+          "at": "2026-10-20T10:50:00.000Z",
+          "id": "local_fixture-blocked-root:note:local_fixture-blocked-child-2:2026-10-20T10:50:00.000Z",
+          "kind": "side-session-note",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "report": "Fixture child report 2.",
+          "sessionId": "local_fixture-blocked-child-2",
+          "title": "Fixture child 2"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-blocked-root:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Confirm whether the fixture should keep checkout 3 or delete it.",
+          "uncertainty": "This is the session’s own last declaration; nothing observed since says it was answered."
+        },
+        {
+          "evidence": [
+            "local_fixture-blocked-root:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z"
+          ],
+          "kind": "local-changes-unvalidated",
+          "text": "2 modified · 1 untracked · 1 ahead, observed at 2026-10-20T11:20:00.000Z on fixture/checkout-3 in checkout-3; since when is unknown; validation and delivery unobserved. Checkout shared by 5 roots.",
+          "uncertainty": "The first dirty observation does not date the changes; whether they were tested, committed or pushed elsewhere is not visible. The changes may belong to any of the roots sharing this checkout."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "claude-fixture-025"
+      },
+      "project": {
+        "branch": "fixture/checkout-3",
+        "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": "checkout-3"
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: investigate checkout 3",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T07:00:00.000Z",
+        "declaredAt": "2026-10-20T09:00:00.000Z",
+        "lastActivityAt": "2026-10-20T09:00:00.000Z",
+        "lastObservedAt": "2026-10-20T09:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-20T09:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Delete the superseded layout branch now?",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-answered-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T09:00:00.000Z",
+          "desktopSessionId": "local_fixture-answered-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-answered-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Delete the superseded layout branch now?",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T09:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        },
+        {
+          "declaredAt": "2026-10-20T07:00:00.000Z",
+          "desktopSessionId": "local_fixture-answered-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-answered-root:declared-turn:e2d63c8fcb019d6f",
+          "kind": "declared-turn",
+          "needsAction": "Keep the compact layout or the airy one?",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T07:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-answered-root:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Delete the superseded layout branch now?",
+          "uncertainty": "This is the session’s own last declaration; nothing observed since says it was answered."
+        },
+        {
+          "evidence": [
+            "local_fixture-answered-root:declared-turn:e2d63c8fcb019d6f",
+            "local_fixture-answered-root:declared-turn"
+          ],
+          "kind": "earlier-request-superseded",
+          "text": "Declaration replaced: the question “Keep the compact layout or the airy one?” (asked 2026-10-20T07:00:00.000Z) was replaced by the session’s declaration at 2026-10-20T09:00:00.000Z.",
+          "uncertainty": "A message from you was observed at 2026-10-20T08:00:00.000Z. Its date does not identify an answer to this request; the replacement declaration does not establish a decision or delivery."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-answered-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: settle the layout",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T01:00:00.000Z",
+        "declaredAt": "2026-10-20T03:00:00.000Z",
+        "lastActivityAt": "2026-10-20T03:00:00.000Z",
+        "lastObservedAt": "2026-10-20T03:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 1,
+        "count": 1,
+        "reviewReady": 0,
+        "titles": ["Fixture: tidy the settings copy"]
+      },
+      "declared": {
+        "at": "2026-10-20T03:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Keep the “Sources” label or rename it “Inputs”?",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-unrelated-pr-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T03:00:00.000Z",
+          "desktopSessionId": "local_fixture-unrelated-pr-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-unrelated-pr-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Keep the “Sources” label or rename it “Inputs”?",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T03:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        },
+        {
+          "branch": "fixture/pr-131",
+          "declaredBy": "child",
+          "host": "github.com",
+          "id": "local_fixture-unrelated-pr-child:pr:github.com/fixture/ai-usage#131",
+          "kind": "declared-pull-request",
+          "lastActivityAt": "2026-10-20T04:00:00.000Z",
+          "number": 131,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T04:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "repository": "fixture/ai-usage",
+          "state": "OPEN",
+          "url": "https://github.com/fixture/ai-usage/pull/131"
+        },
+        {
+          "accountLabel": null,
+          "checksRollup": "success",
+          "draft": false,
+          "host": "github.com",
+          "id": "local_fixture-unrelated-pr-root:gh:github.com/fixture/ai-usage#131@2026-10-20T11:00:00.000Z",
+          "kind": "pull-request",
+          "mergedAt": "2026-10-20T07:00:00.000Z",
+          "number": 131,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:00:00.000Z",
+            "source": "github"
+          },
+          "repository": "fixture/ai-usage",
+          "reviewDecision": "APPROVED",
+          "state": "MERGED",
+          "updatedAt": "2026-10-20T07:00:00.000Z",
+          "url": "https://github.com/fixture/ai-usage/pull/131"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-unrelated-pr-root:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Keep the “Sources” label or rename it “Inputs”?",
+          "uncertainty": "This is the session’s own last declaration; nothing observed since says it was answered."
+        },
+        {
+          "evidence": [
+            "local_fixture-unrelated-pr-root:gh:github.com/fixture/ai-usage#131@2026-10-20T11:00:00.000Z"
+          ],
+          "kind": "pull-request-merged",
+          "text": "fixture/ai-usage#131 merged at 2026-10-20T07:00:00.000Z; merge does not prove deployment.",
+          "uncertainty": "Merge is final; what happened after it (deploy, release, revert) is unobserved."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-unrelated-pr-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: settings panel naming",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-19T22:00:00.000Z",
+        "declaredAt": "2026-10-20T00:00:00.000Z",
+        "lastActivityAt": "2026-10-20T00:00:00.000Z",
+        "lastObservedAt": "2026-10-20T00:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 1,
+        "count": 2,
+        "reviewReady": 1,
+        "titles": ["Fixture: review child 1", "Fixture: review child 2"]
+      },
+      "declared": {
+        "at": "2026-10-20T00:00:00.000Z",
+        "detail": "The change is ready for a review.",
+        "needsAction": null,
+        "status": "review_ready"
+      },
+      "desktopSessionId": "local_fixture-review-ready-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T00:00:00.000Z",
+          "desktopSessionId": "local_fixture-review-ready-root",
+          "detail": "The change is ready for a review.",
+          "id": "local_fixture-review-ready-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T00:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "review_ready"
+        },
+        {
+          "commentCount": 2,
+          "id": "local_fixture-review-ready-root:jira:XYZ-2090@2026-10-20T11:00:00.000Z",
+          "key": "XYZ-2090",
+          "kind": "jira-issue",
+          "newCommentsSince": 1,
+          "newestCommentAt": "2026-10-20T06:00:00.000Z",
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:00:00.000Z",
+            "source": "jira"
+          },
+          "status": "In Progress",
+          "statusCategory": "in-progress",
+          "updatedAt": "2026-10-20T06:00:00.000Z",
+          "url": null
+        },
+        {
+          "branch": "feat/XYZ-2090/store-migration",
+          "id": "local_fixture-review-ready-root:branch:feat/XYZ-2090/store-migration",
+          "kind": "written-branch",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T00:01:00.000Z",
+            "source": "claude-desktop"
+          }
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": [
+            "local_fixture-review-ready-root:jira:XYZ-2090@2026-10-20T11:00:00.000Z"
+          ],
+          "kind": "jira-reply-arrived",
+          "text": "1 comment arrived on XYZ-2090 after this session family's last activity (2026-10-20T01:00:00.000Z); no resumption observed.",
+          "uncertainty": "You may have read them in Jira; this view cannot tell. Newest comment 2026-10-20T06:00:00.000Z, observed 2026-10-20T11:00:00.000Z."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-review-ready-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: review the store migration",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T08:30:00.000Z",
+        "declaredAt": "2026-10-20T09:30:00.000Z",
+        "lastActivityAt": "2026-10-20T10:30:00.000Z",
+        "lastObservedAt": "2026-10-20T10:31:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-20T09:30:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Rename the export column to “cost (approx.)”?",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-replied-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T09:30:00.000Z",
+          "desktopSessionId": "local_fixture-replied-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-replied-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Rename the export column to “cost (approx.)”?",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T10:31:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-replied-root:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Rename the export column to “cost (approx.)”?",
+          "uncertainty": "This is the session’s own last declaration; a later message was observed, but no native link identifies it as an answer to this request."
+        },
+        {
+          "evidence": ["local_fixture-replied-root:declared-turn"],
+          "kind": "request-message-observed",
+          "text": "Message observed in Claude Desktop at 2026-10-20T10:00:00.000Z, after the question “Rename the export column to “cost (approx.)”?” (asked 2026-10-20T09:30:00.000Z); no later declaration has been read.",
+          "uncertainty": "Only the message date is available. Whether it answers this question is unknown; it establishes no decision, authorization or delivery."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-replied-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": true,
+      "session": null,
+      "title": "Fixture: export column wording",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T05:00:00.000Z",
+        "declaredAt": "2026-10-20T07:00:00.000Z",
+        "lastActivityAt": "2026-10-20T07:00:00.000Z",
+        "lastObservedAt": "2026-10-20T07:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 1,
+        "count": 1,
+        "reviewReady": 0,
+        "titles": ["Fixture: open the collector pull request"]
+      },
+      "declared": {
+        "at": "2026-10-20T07:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Open the pull request for the collector branch and push it.",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-satisfied-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T07:00:00.000Z",
+          "desktopSessionId": "local_fixture-satisfied-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-satisfied-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Open the pull request for the collector branch and push it.",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T07:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        },
+        {
+          "branch": "fixture/pr-117",
+          "declaredBy": "child",
+          "host": "github.com",
+          "id": "local_fixture-satisfied-child:pr:github.com/fixture/ai-usage#117",
+          "kind": "declared-pull-request",
+          "lastActivityAt": "2026-10-20T09:00:00.000Z",
+          "number": 117,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T09:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "repository": "fixture/ai-usage",
+          "state": "OPEN",
+          "url": "https://github.com/fixture/ai-usage/pull/117"
+        },
+        {
+          "accountLabel": null,
+          "checksRollup": "pending",
+          "draft": false,
+          "host": "github.com",
+          "id": "local_fixture-satisfied-root:gh:github.com/fixture/ai-usage#117@2026-10-19T10:00:00.000Z",
+          "kind": "pull-request",
+          "mergedAt": null,
+          "number": 117,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-19T10:00:00.000Z",
+            "source": "github"
+          },
+          "repository": "fixture/ai-usage",
+          "reviewDecision": null,
+          "state": "OPEN",
+          "updatedAt": "2026-10-19T09:00:00.000Z",
+          "url": "https://github.com/fixture/ai-usage/pull/117"
+        },
+        {
+          "accountLabel": null,
+          "checksRollup": null,
+          "draft": null,
+          "host": "github.com",
+          "id": "local_fixture-satisfied-root:gh:github.com/fixture/ai-usage#117@2026-10-20T11:30:00.000Z",
+          "kind": "pull-request",
+          "mergedAt": null,
+          "number": 117,
+          "outcome": "unauthenticated",
+          "provenance": {
+            "coverage": "partial",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:30:00.000Z",
+            "source": "github"
+          },
+          "repository": "fixture/ai-usage",
+          "reviewDecision": null,
+          "state": null,
+          "updatedAt": null,
+          "url": null
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-satisfied-root:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Open the pull request for the collector branch and push it.",
+          "uncertainty": "This is the session’s own last declaration; a later pull request may be the answer, but nothing confirms it."
+        },
+        {
+          "evidence": [
+            "local_fixture-satisfied-child:pr:github.com/fixture/ai-usage#117"
+          ],
+          "kind": "request-satisfied-elsewhere",
+          "text": "Possibly answered elsewhere: fixture/ai-usage#117 (OPEN) listed by a child session (last active at 2026-10-20T09:00:00.000Z), after the question.",
+          "uncertainty": "This does not prove it is the same work; the question stays yours until you confirm."
+        },
+        {
+          "evidence": [
+            "local_fixture-satisfied-root:gh:github.com/fixture/ai-usage#117@2026-10-19T10:00:00.000Z"
+          ],
+          "kind": "coverage-gap",
+          "text": "fixture/ai-usage#117 was OPEN when last observed at 2026-10-19T10:00:00.000Z; nothing fresher.",
+          "uncertainty": "last observation 2026-10-19T10:00:00.000Z; current state unknown"
+        },
+        {
+          "evidence": [
+            "local_fixture-satisfied-root:gh:github.com/fixture/ai-usage#117@2026-10-20T11:30:00.000Z"
+          ],
+          "kind": "coverage-gap",
+          "text": "GitHub rejected the read of fixture/ai-usage#117 as unauthenticated at 2026-10-20T11:30:00.000Z.",
+          "uncertainty": "Action: sign in gh for github.com. Until then the pull request state is unknown."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-satisfied-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": true,
+      "session": null,
+      "title": "Fixture: collector branch awaiting a pull request",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T04:00:00.000Z",
+        "declaredAt": "2026-10-20T06:00:00.000Z",
+        "lastActivityAt": "2026-10-20T06:00:00.000Z",
+        "lastObservedAt": "2026-10-20T06:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 1,
+        "count": 1,
+        "reviewReady": 0,
+        "titles": ["Fixture: earlier merged fix"]
+      },
+      "declared": {
+        "at": "2026-10-20T06:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Push the fix and merge it.",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-merged-before-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T06:00:00.000Z",
+          "desktopSessionId": "local_fixture-merged-before-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-merged-before-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Push the fix and merge it.",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T06:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        },
+        {
+          "branch": "fix/XYZ-2101/earlier-merged-fix",
+          "declaredBy": "child",
+          "host": "github.com",
+          "id": "local_fixture-merged-before-child:pr:github.com/fixture/ai-usage#90",
+          "kind": "declared-pull-request",
+          "lastActivityAt": "2026-10-19T06:00:00.000Z",
+          "number": 90,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-19T06:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "repository": "fixture/ai-usage",
+          "state": "MERGED",
+          "url": "https://github.com/fixture/ai-usage/pull/90"
+        },
+        {
+          "accountLabel": null,
+          "checksRollup": "success",
+          "draft": false,
+          "host": "github.com",
+          "id": "local_fixture-merged-before-root:gh:github.com/fixture/ai-usage#90@2026-10-20T11:00:00.000Z",
+          "kind": "pull-request",
+          "mergedAt": "2026-10-20T10:00:00.000Z",
+          "number": 90,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:00:00.000Z",
+            "source": "github"
+          },
+          "repository": "fixture/ai-usage",
+          "reviewDecision": "APPROVED",
+          "state": "MERGED",
+          "updatedAt": "2026-10-20T10:00:00.000Z",
+          "url": "https://github.com/fixture/ai-usage/pull/90"
+        },
+        {
+          "commentCount": 0,
+          "id": "local_fixture-merged-before-root:jira:XYZ-2101@2026-10-20T11:00:00.000Z",
+          "key": "XYZ-2101",
+          "kind": "jira-issue",
+          "newCommentsSince": 0,
+          "newestCommentAt": null,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:00:00.000Z",
+            "source": "jira"
+          },
+          "status": "To Do",
+          "statusCategory": "todo",
+          "updatedAt": "2026-10-18T10:00:00.000Z",
+          "url": null
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-merged-before-root:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Push the fix and merge it.",
+          "uncertainty": "This is the session’s own last declaration; a later pull request may be the answer, but nothing confirms it."
+        },
+        {
+          "evidence": [
+            "local_fixture-merged-before-root:gh:github.com/fixture/ai-usage#90@2026-10-20T11:00:00.000Z"
+          ],
+          "kind": "request-satisfied-elsewhere",
+          "text": "Possibly answered elsewhere: fixture/ai-usage#90 (MERGED, merged at 2026-10-20T10:00:00.000Z) observed on GitHub at 2026-10-20T11:00:00.000Z, after the question.",
+          "uncertainty": "This does not prove it is the same work; the question stays yours until you confirm."
+        },
+        {
+          "evidence": [
+            "local_fixture-merged-before-root:gh:github.com/fixture/ai-usage#90@2026-10-20T11:00:00.000Z"
+          ],
+          "kind": "pull-request-merged",
+          "text": "fixture/ai-usage#90 merged at 2026-10-20T10:00:00.000Z; merge does not prove deployment.",
+          "uncertainty": "Merge is final; what happened after it (deploy, release, revert) is unobserved."
+        },
+        {
+          "evidence": [
+            "local_fixture-merged-before-root:jira:XYZ-2101@2026-10-20T11:00:00.000Z"
+          ],
+          "kind": "jira-status-differs",
+          "text": "XYZ-2101 is still To Do (Jira status To Do, observed 2026-10-20T11:00:00.000Z) while fixture/ai-usage#90 is MERGED (GitHub 2026-10-20T10:00:00.000Z); a different status is not automatically an error.",
+          "uncertainty": "Whether the ticket should follow the pull request is a team convention this view does not know; both are dated reads, not current states."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-merged-before-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": true,
+      "session": null,
+      "title": "Fixture: push the merged fix",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T03:00:00.000Z",
+        "declaredAt": "2026-10-20T05:00:00.000Z",
+        "lastActivityAt": "2026-10-20T05:00:00.000Z",
+        "lastObservedAt": "2026-10-20T05:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 1,
+        "reviewReady": 1,
+        "titles": ["Fixture: toolbar icon study"]
+      },
+      "declared": {
+        "at": "2026-10-20T05:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Which icon set should the toolbar use?",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-continued-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T05:00:00.000Z",
+          "desktopSessionId": "local_fixture-continued-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-continued-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Which icon set should the toolbar use?",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T05:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        },
+        {
+          "declaredAt": "2026-10-20T06:30:00.000Z",
+          "desktopSessionId": "local_fixture-continued-child",
+          "detail": "The change is ready for a review.",
+          "id": "local_fixture-continued-child:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T06:31:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "review_ready"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-continued-root:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Which icon set should the toolbar use?",
+          "uncertainty": "This is the session’s own last declaration; work continued in a linked session after it, but nothing confirms it settled the question."
+        },
+        {
+          "evidence": ["local_fixture-continued-child:declared-turn"],
+          "kind": "request-continued-elsewhere",
+          "text": "Older declaration to reconsider: work continued after the question in “Fixture: toolbar icon study” (started from this session at 2026-10-20T05:30:00.000Z; declared review ready at 2026-10-20T06:30:00.000Z).",
+          "uncertainty": "The link to that session is attested, but nothing says it settles this request; the question stays yours."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-continued-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": true,
+      "session": null,
+      "title": "Fixture: toolbar refresh",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T02:00:00.000Z",
+        "declaredAt": "2026-10-20T04:00:00.000Z",
+        "lastActivityAt": "2026-10-20T04:00:00.000Z",
+        "lastObservedAt": "2026-10-20T04:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 1,
+        "count": 1,
+        "reviewReady": 0,
+        "titles": ["Fixture: fix the flaky export test"]
+      },
+      "declared": {
+        "at": "2026-10-20T04:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Fix the flaky export test before the release, or skip it?",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-handled-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T04:00:00.000Z",
+          "desktopSessionId": "local_fixture-handled-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-handled-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Fix the flaky export test before the release, or skip it?",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T04:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        },
+        {
+          "declaredAt": "2026-10-20T06:00:00.000Z",
+          "desktopSessionId": "local_fixture-handled-child",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-handled-child:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T06:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-handled-root:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Fix the flaky export test before the release, or skip it?",
+          "uncertainty": "This is the session’s own last declaration; work continued in a linked session after it, but nothing confirms it settled the question."
+        },
+        {
+          "evidence": ["local_fixture-handled-child:declared-turn"],
+          "kind": "request-continued-elsewhere",
+          "text": "Older declaration to reconsider: work continued after the question in “Fixture: fix the flaky export test” (started from this session at 2026-10-20T04:30:00.000Z; declared completed at 2026-10-20T06:00:00.000Z).",
+          "uncertainty": "The link to that session is attested, but nothing says it settles this request; the question stays yours."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-handled-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": true,
+      "session": null,
+      "title": "Fixture: release checklist",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-04T14:00:00.000Z",
+        "declaredAt": "2026-10-04T16:00:00.000Z",
+        "lastActivityAt": "2026-10-04T16:00:00.000Z",
+        "lastObservedAt": "2026-10-04T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-04T16:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Answer routine question 5.",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-routine-5",
+      "facts": [
+        {
+          "declaredAt": "2026-10-04T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-5",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-routine-5:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Answer routine question 5.",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-04T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-routine-5:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Answer routine question 5.",
+          "uncertainty": "This is the session’s own last declaration; nothing happened in the session since, for more than 7 days, but nothing closed it either."
+        },
+        {
+          "evidence": ["local_fixture-routine-5:declared-turn"],
+          "kind": "request-dormant",
+          "text": "Older declaration to reconsider: the question “Answer routine question 5.” (asked 2026-10-04T16:00:00.000Z) has no session activity since: no later turn, no message from you, no linked session active, for more than 7 days.",
+          "uncertainty": "Nothing closed it either: it stays yours until you answer or archive the session in Claude Desktop."
+        },
+        {
+          "evidence": ["local_fixture-routine-5:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-10-04.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-5"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": true,
+      "session": null,
+      "title": "Fixture: routine session 5",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-09-19T14:00:00.000Z",
+        "declaredAt": "2026-09-19T16:00:00.000Z",
+        "lastActivityAt": "2026-09-19T16:00:00.000Z",
+        "lastObservedAt": "2026-09-19T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-09-19T16:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Answer routine question 10.",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-routine-10",
+      "facts": [
+        {
+          "declaredAt": "2026-09-19T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-10",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-routine-10:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Answer routine question 10.",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-09-19T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-routine-10:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Answer routine question 10.",
+          "uncertainty": "This is the session’s own last declaration; nothing happened in the session since, for more than 7 days, but nothing closed it either."
+        },
+        {
+          "evidence": ["local_fixture-routine-10:declared-turn"],
+          "kind": "request-dormant",
+          "text": "Older declaration to reconsider: the question “Answer routine question 10.” (asked 2026-09-19T16:00:00.000Z) has no session activity since: no later turn, no message from you, no linked session active, for more than 7 days.",
+          "uncertainty": "Nothing closed it either: it stays yours until you answer or archive the session in Claude Desktop."
+        },
+        {
+          "evidence": ["local_fixture-routine-10:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-09-19.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-10"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": true,
+      "session": null,
+      "title": "Fixture: routine session 10",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-09-10T10:00:00.000Z",
+        "declaredAt": "2026-09-10T12:00:00.000Z",
+        "lastActivityAt": "2026-09-10T12:00:00.000Z",
+        "lastObservedAt": "2026-09-10T12:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "human-request",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-09-10T12:00:00.000Z",
+        "detail": "Stopped at a question the fixture cannot answer alone.",
+        "needsAction": "Answer the stale question.",
+        "status": "blocked"
+      },
+      "desktopSessionId": "local_fixture-stale-root",
+      "facts": [
+        {
+          "declaredAt": "2026-09-10T12:00:00.000Z",
+          "desktopSessionId": "local_fixture-stale-root",
+          "detail": "Stopped at a question the fixture cannot answer alone.",
+          "id": "local_fixture-stale-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": "Answer the stale question.",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-09-10T12:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "blocked"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-stale-root:declared-turn"],
+          "kind": "request-open",
+          "text": "The session stopped on a question: Answer the stale question.",
+          "uncertainty": "This is the session’s own last declaration; nothing happened in the session since, for more than 7 days, but nothing closed it either."
+        },
+        {
+          "evidence": ["local_fixture-stale-root:declared-turn"],
+          "kind": "request-dormant",
+          "text": "Older declaration to reconsider: the question “Answer the stale question.” (asked 2026-09-10T12:00:00.000Z) has no session activity since: no later turn, no message from you, no linked session active, for more than 7 days.",
+          "uncertainty": "Nothing closed it either: it stays yours until you answer or archive the session in Claude Desktop."
+        },
+        {
+          "evidence": ["local_fixture-stale-root:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-09-10.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-stale-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": true,
+      "session": null,
+      "title": "Fixture: stale declaration",
+      "titleSource": "tool"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T02:00:00.000Z",
+        "declaredAt": "2026-10-20T04:00:00.000Z",
+        "lastActivityAt": "2026-10-20T04:00:00.000Z",
+        "lastObservedAt": "2026-10-20T04:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "external-wait",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-20T04:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-completed-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T04:00:00.000Z",
+          "desktopSessionId": "local_fixture-completed-root",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-completed-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T04:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "branch": "fixture/pr-118",
+          "declaredBy": "root",
+          "host": "github.com",
+          "id": "local_fixture-completed-root:pr:github.com/fixture/ai-usage#118",
+          "kind": "declared-pull-request",
+          "lastActivityAt": "2026-10-20T04:00:00.000Z",
+          "number": 118,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T04:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "repository": "fixture/ai-usage",
+          "state": "OPEN",
+          "url": "https://github.com/fixture/ai-usage/pull/118"
+        },
+        {
+          "accountLabel": null,
+          "checksRollup": "pending",
+          "draft": false,
+          "host": "github.com",
+          "id": "local_fixture-completed-root:gh:github.com/fixture/ai-usage#118@2026-10-20T10:00:00.000Z",
+          "kind": "pull-request",
+          "mergedAt": null,
+          "number": 118,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T10:00:00.000Z",
+            "source": "github"
+          },
+          "repository": "fixture/ai-usage",
+          "reviewDecision": null,
+          "state": "OPEN",
+          "updatedAt": "2026-10-20T09:00:00.000Z",
+          "url": "https://github.com/fixture/ai-usage/pull/118"
+        },
+        {
+          "branch": "fixture/collector",
+          "id": "local_fixture-completed-root:branch:fixture/collector",
+          "kind": "written-branch",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T04:01:00.000Z",
+            "source": "claude-desktop"
+          }
+        },
+        {
+          "branch": "fixture/collector-docs",
+          "id": "local_fixture-completed-root:branch:fixture/collector-docs",
+          "kind": "written-branch",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T04:01:00.000Z",
+            "source": "claude-desktop"
+          }
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": [
+            "local_fixture-completed-root:gh:github.com/fixture/ai-usage#118@2026-10-20T10:00:00.000Z"
+          ],
+          "kind": "external-review-pending",
+          "text": "fixture/ai-usage#118 is open and awaiting review (no review decision; checks pending) as of 2026-10-20T10:00:00.000Z.",
+          "uncertainty": "Observed 2026-10-20T10:00:00.000Z via GitHub; a review or merge since then is not visible until the next observation."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-completed-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: ship the collector",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T06:00:00.000Z",
+        "declaredAt": "2026-10-20T08:00:00.000Z",
+        "lastActivityAt": "2026-10-20T08:00:00.000Z",
+        "lastObservedAt": "2026-10-20T08:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "optional-lead",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-20T08:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-later-offer-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T08:00:00.000Z",
+          "desktopSessionId": "local_fixture-later-offer-root",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-later-offer-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T08:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "createdAt": "2026-10-20T06:00:00.000Z",
+          "id": "local_fixture-later-offer-root:proposal:task_fixture_offer_26_1",
+          "kind": "proposal",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T08:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "resolution": "open",
+          "suggestionId": "task_fixture_offer_26_1",
+          "title": "Fixture: offer before your message",
+          "tldr": "Short synopsis of fixture: offer before your message."
+        },
+        {
+          "createdAt": "2026-10-12T04:00:00.000Z",
+          "id": "local_fixture-later-offer-root:proposal:task_fixture_offer_26_2",
+          "kind": "proposal",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T08:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "resolution": "open",
+          "suggestionId": "task_fixture_offer_26_2",
+          "title": "Fixture: expired offer",
+          "tldr": "Short synopsis of fixture: expired offer."
+        },
+        {
+          "createdAt": "2026-10-20T07:57:00.000Z",
+          "id": "local_fixture-later-offer-root:proposal:task_fixture_offer_26_3",
+          "kind": "proposal",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T08:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "resolution": "open",
+          "suggestionId": "task_fixture_offer_26_3",
+          "title": "Fixture: latest offer",
+          "tldr": "Short synopsis of fixture: latest offer."
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": [
+            "local_fixture-later-offer-root:proposal:task_fixture_offer_26_1",
+            "local_fixture-later-offer-root:proposal:task_fixture_offer_26_3"
+          ],
+          "kind": "proposal-open",
+          "text": "2 proposals are open and unanswered.",
+          "uncertainty": "Proposals are the session’s suggestions, not tasks; nothing says they are still wanted."
+        },
+        {
+          "evidence": [
+            "local_fixture-later-offer-root:proposal:task_fixture_offer_26_2"
+          ],
+          "kind": "proposal-expired",
+          "text": "One proposal expired in Claude Desktop (latest at 2026-10-19T04:00:00.000Z): “Fixture: expired offer”.",
+          "uncertainty": "The expiry is Claude Desktop’s own; an expired offer can no longer be started from it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-later-offer-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: follow-ups after the import",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T00:00:00.000Z",
+        "declaredAt": "2026-10-20T02:00:00.000Z",
+        "lastActivityAt": "2026-10-20T02:00:00.000Z",
+        "lastObservedAt": "2026-10-20T02:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "optional-lead",
+      "children": {
+        "blocked": 0,
+        "completed": 1,
+        "count": 1,
+        "reviewReady": 0,
+        "titles": ["Enquête"]
+      },
+      "declared": {
+        "at": "2026-10-20T02:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-proposal-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T02:00:00.000Z",
+          "desktopSessionId": "local_fixture-proposal-root",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-proposal-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T02:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "commentCount": 0,
+          "id": "local_fixture-proposal-root:jira:XYZ-1998@2026-10-19T10:00:00.000Z",
+          "key": "XYZ-1998",
+          "kind": "jira-issue",
+          "newCommentsSince": 0,
+          "newestCommentAt": null,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-19T10:00:00.000Z",
+            "source": "jira"
+          },
+          "status": "In Progress",
+          "statusCategory": "in-progress",
+          "updatedAt": "2026-10-20T06:00:00.000Z",
+          "url": null
+        },
+        {
+          "commentCount": 0,
+          "id": "local_fixture-proposal-root:jira:XYZ-1998@2026-10-20T11:30:00.000Z",
+          "key": "XYZ-1998",
+          "kind": "jira-issue",
+          "newCommentsSince": null,
+          "newestCommentAt": null,
+          "outcome": "unauthenticated",
+          "provenance": {
+            "coverage": "partial",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:30:00.000Z",
+            "source": "jira"
+          },
+          "status": null,
+          "statusCategory": null,
+          "updatedAt": null,
+          "url": null
+        },
+        {
+          "createdAt": "2026-10-20T01:59:00.000Z",
+          "id": "local_fixture-proposal-root:proposal:task_fixture_open_10_1",
+          "kind": "proposal",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T02:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "resolution": "open",
+          "suggestionId": "task_fixture_open_10_1",
+          "title": "Fixture: proposal 1",
+          "tldr": "Short synopsis of fixture proposal 1."
+        },
+        {
+          "createdAt": "2026-10-20T01:58:00.000Z",
+          "id": "local_fixture-proposal-root:proposal:task_fixture_open_10_2",
+          "kind": "proposal",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T02:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "resolution": "open",
+          "suggestionId": "task_fixture_open_10_2",
+          "title": "Fixture: proposal 2",
+          "tldr": "Short synopsis of fixture proposal 2."
+        },
+        {
+          "createdAt": null,
+          "id": "local_fixture-proposal-root:proposal:task_fixture_done",
+          "kind": "proposal",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T02:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "resolution": "started_notified",
+          "suggestionId": "task_fixture_done",
+          "title": "task_fixture_done",
+          "tldr": null
+        },
+        {
+          "createdAt": null,
+          "id": "local_fixture-proposal-root:proposal:task_fixture_gone",
+          "kind": "proposal",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T02:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "resolution": "dismissed",
+          "suggestionId": "task_fixture_gone",
+          "title": "task_fixture_gone",
+          "tldr": null
+        },
+        {
+          "branch": "feat/XYZ-1998/proposals",
+          "id": "local_fixture-proposal-root:branch:feat/XYZ-1998/proposals",
+          "kind": "written-branch",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T02:01:00.000Z",
+            "source": "claude-desktop"
+          }
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": [
+            "local_fixture-proposal-root:jira:XYZ-1998@2026-10-19T10:00:00.000Z"
+          ],
+          "kind": "coverage-gap",
+          "text": "XYZ-1998 was In Progress when last observed at 2026-10-19T10:00:00.000Z; nothing fresher.",
+          "uncertainty": "last observation 2026-10-19T10:00:00.000Z; current state unknown"
+        },
+        {
+          "evidence": [
+            "local_fixture-proposal-root:jira:XYZ-1998@2026-10-20T11:30:00.000Z"
+          ],
+          "kind": "coverage-gap",
+          "text": "Jira rejected the read of XYZ-1998 as unauthenticated at 2026-10-20T11:30:00.000Z.",
+          "uncertainty": "Action: sign in to Jira (acli jira auth login). Until then the ticket state is unknown; an earlier successful read, if any, is the last known state."
+        },
+        {
+          "evidence": [
+            "local_fixture-proposal-root:proposal:task_fixture_open_10_1",
+            "local_fixture-proposal-root:proposal:task_fixture_open_10_2"
+          ],
+          "kind": "proposal-open",
+          "text": "2 proposals are open and unanswered.",
+          "uncertainty": "Proposals are the session’s suggestions, not tasks; nothing says they are still wanted."
+        },
+        {
+          "evidence": [
+            "local_fixture-proposal-root:proposal:task_fixture_done",
+            "local_fixture-proposal-root:proposal:task_fixture_gone"
+          ],
+          "kind": "proposal-resolved",
+          "text": "1 proposal started, 1 proposal dismissed",
+          "uncertainty": "“dismissed” is an observed state; the reason is not recorded. “started” says a proposal was launched, not that it finished."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-proposal-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: proposals pending",
+      "titleSource": "tool"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T08:00:00.000Z",
+        "declaredAt": "2026-10-20T10:00:00.000Z",
+        "lastActivityAt": "2026-10-20T10:00:00.000Z",
+        "lastObservedAt": "2026-10-20T10:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-20T10:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-no-transcript-root",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T10:00:00.000Z",
+          "desktopSessionId": "local_fixture-no-transcript-root",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-no-transcript-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T10:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        }
+      ],
+      "interpretations": [],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-missing-transcript"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: no transcript",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T06:00:00.000Z",
+        "declaredAt": "2026-10-20T08:00:00.000Z",
+        "lastActivityAt": "2026-10-20T08:00:00.000Z",
+        "lastObservedAt": "2026-10-20T08:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-20T08:00:00.000Z",
+        "detail": "The change is ready for a review.",
+        "needsAction": null,
+        "status": "review_ready"
+      },
+      "desktopSessionId": "local_fixture-orphan-child",
+      "facts": [
+        {
+          "declaredAt": "2026-10-20T08:00:00.000Z",
+          "desktopSessionId": "local_fixture-orphan-child",
+          "detail": "The change is ready for a review.",
+          "id": "local_fixture-orphan-child:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T08:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "review_ready"
+        },
+        {
+          "desktopSessionId": "local_fixture-missing-parent",
+          "id": "local_fixture-orphan-child:spawned-from",
+          "kind": "spawned-from",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T08:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "taskId": "task_spawn_18",
+          "title": "Fixture spawn 18"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-orphan-child:spawned-from"],
+          "kind": "coverage-gap",
+          "text": "Spawned from a session the registry does not contain; shown as a root for lack of its parent.",
+          "uncertainty": "The parent may have been deleted or may live under another account; this root may be a child."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-orphan-child"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: orphan child",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T03:00:00.000Z",
+        "declaredAt": null,
+        "lastActivityAt": "2026-10-20T05:00:00.000Z",
+        "lastObservedAt": "2026-10-20T05:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": null,
+      "desktopSessionId": "local_fixture-unsupported",
+      "facts": [],
+      "interpretations": [
+        {
+          "evidence": [],
+          "kind": "coverage-gap",
+          "text": "The Desktop registry file has a shape this reader does not support: Unsupported field shape: postTurnSummary.status_category.",
+          "uncertainty": "Only the session’s identity and dates are known; its declaration, if any, was not read."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-unsupported"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: unknown shape",
+      "titleSource": "tool"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-19T19:00:00.000Z",
+        "declaredAt": "2026-10-19T21:00:00.000Z",
+        "lastActivityAt": "2026-10-19T21:00:00.000Z",
+        "lastObservedAt": "2026-10-19T21:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-19T21:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-enquete-1",
+      "facts": [
+        {
+          "declaredAt": "2026-10-19T21:00:00.000Z",
+          "desktopSessionId": "local_fixture-enquete-1",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-enquete-1:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-19T21:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        }
+      ],
+      "interpretations": [],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-enquete-1"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Enquête",
+      "titleSource": "tool"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-19T08:00:00.000Z",
+        "declaredAt": "2026-10-19T10:00:00.000Z",
+        "lastActivityAt": "2026-10-19T10:00:00.000Z",
+        "lastObservedAt": "2026-10-19T10:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-19T10:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-enquete-2",
+      "facts": [
+        {
+          "declaredAt": "2026-10-19T10:00:00.000Z",
+          "desktopSessionId": "local_fixture-enquete-2",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-enquete-2:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-19T10:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        }
+      ],
+      "interpretations": [],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-enquete-2"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Enquête",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-16T14:00:00.000Z",
+        "declaredAt": "2026-10-16T16:00:00.000Z",
+        "lastActivityAt": "2026-10-16T16:00:00.000Z",
+        "lastObservedAt": "2026-10-16T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 1,
+        "completed": 2,
+        "count": 3,
+        "reviewReady": 0,
+        "titles": [
+          "Fixture: routine 1 child 1",
+          "Fixture: routine 1 child 2",
+          "Fixture: routine 1 child 3"
+        ]
+      },
+      "declared": {
+        "at": "2026-10-16T16:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-routine-1",
+      "facts": [
+        {
+          "declaredAt": "2026-10-16T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-1",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-1:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-16T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "declaredAt": "2026-10-16T19:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-1-child-3",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-1-child-3:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-16T19:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        }
+      ],
+      "interpretations": [],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-1"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: routine session 1",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-13T14:00:00.000Z",
+        "declaredAt": "2026-10-13T16:00:00.000Z",
+        "lastActivityAt": "2026-10-13T16:00:00.000Z",
+        "lastObservedAt": "2026-10-13T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 1,
+        "completed": 2,
+        "count": 3,
+        "reviewReady": 0,
+        "titles": [
+          "Fixture: routine 2 child 1",
+          "Fixture: routine 2 child 2",
+          "Fixture: routine 2 child 3"
+        ]
+      },
+      "declared": {
+        "at": "2026-10-13T16:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-routine-2",
+      "facts": [
+        {
+          "declaredAt": "2026-10-13T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-2",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-2:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-13T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "declaredAt": "2026-10-13T19:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-2-child-3",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-2-child-3:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-13T19:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        }
+      ],
+      "interpretations": [],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-2"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: routine session 2",
+      "titleSource": "tool"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-10T14:00:00.000Z",
+        "declaredAt": "2026-10-10T16:00:00.000Z",
+        "lastActivityAt": "2026-10-10T16:00:00.000Z",
+        "lastObservedAt": "2026-10-10T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 1,
+        "completed": 2,
+        "count": 3,
+        "reviewReady": 0,
+        "titles": [
+          "Fixture: routine 3 child 1",
+          "Fixture: routine 3 child 2",
+          "Fixture: routine 3 child 3"
+        ]
+      },
+      "declared": {
+        "at": "2026-10-10T16:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-routine-3",
+      "facts": [
+        {
+          "declaredAt": "2026-10-10T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-3",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-3:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-10T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "declaredAt": "2026-10-10T19:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-3-child-3",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-3-child-3:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-10T19:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "ahead": 1,
+          "behind": 0,
+          "branch": "fixture/checkout-3",
+          "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+          "dirty": true,
+          "id": "local_fixture-routine-3:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z",
+          "kind": "checkout-status",
+          "lastCommitAt": "2026-10-20T07:00:00.000Z",
+          "modifiedCount": 2,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:20:00.000Z",
+            "source": "local-checkout"
+          },
+          "stagedCount": 0,
+          "untrackedCount": 1
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": [
+            "local_fixture-routine-3:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z"
+          ],
+          "kind": "local-changes-unvalidated",
+          "text": "2 modified · 1 untracked · 1 ahead, observed at 2026-10-20T11:20:00.000Z on fixture/checkout-3 in checkout-3; since when is unknown; validation and delivery unobserved. Checkout shared by 5 roots.",
+          "uncertainty": "The first dirty observation does not date the changes; whether they were tested, committed or pushed elsewhere is not visible. The changes may belong to any of the roots sharing this checkout."
+        },
+        {
+          "evidence": ["local_fixture-routine-3:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-10-10.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-3"
+      },
+      "project": {
+        "branch": "fixture/checkout-3",
+        "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": "checkout-3"
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: routine session 3",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-07T14:00:00.000Z",
+        "declaredAt": "2026-10-07T16:00:00.000Z",
+        "lastActivityAt": "2026-10-07T16:00:00.000Z",
+        "lastObservedAt": "2026-10-07T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-07T16:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-routine-4",
+      "facts": [
+        {
+          "declaredAt": "2026-10-07T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-4",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-4:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-07T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "createdAt": null,
+          "id": "local_fixture-routine-4:proposal:task_routine_4",
+          "kind": "proposal",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-07T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "resolution": "started_notified",
+          "suggestionId": "task_routine_4",
+          "title": "task_routine_4",
+          "tldr": null
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-routine-4:proposal:task_routine_4"],
+          "kind": "proposal-resolved",
+          "text": "1 proposal started",
+          "uncertainty": "“started” says a proposal was launched, not that it finished."
+        },
+        {
+          "evidence": ["local_fixture-routine-4:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-10-07.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-4"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: routine session 4",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-01T14:00:00.000Z",
+        "declaredAt": "2026-10-01T16:00:00.000Z",
+        "lastActivityAt": "2026-10-01T16:00:00.000Z",
+        "lastObservedAt": "2026-10-01T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-10-01T16:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-routine-6",
+      "facts": [
+        {
+          "declaredAt": "2026-10-01T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-6",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-6:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-01T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "ahead": 1,
+          "behind": 0,
+          "branch": "fixture/checkout-3",
+          "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+          "dirty": true,
+          "id": "local_fixture-routine-6:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z",
+          "kind": "checkout-status",
+          "lastCommitAt": "2026-10-20T07:00:00.000Z",
+          "modifiedCount": 2,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:20:00.000Z",
+            "source": "local-checkout"
+          },
+          "stagedCount": 0,
+          "untrackedCount": 1
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": [
+            "local_fixture-routine-6:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z"
+          ],
+          "kind": "local-changes-unvalidated",
+          "text": "2 modified · 1 untracked · 1 ahead, observed at 2026-10-20T11:20:00.000Z on fixture/checkout-3 in checkout-3; since when is unknown; validation and delivery unobserved. Checkout shared by 5 roots.",
+          "uncertainty": "The first dirty observation does not date the changes; whether they were tested, committed or pushed elsewhere is not visible. The changes may belong to any of the roots sharing this checkout."
+        },
+        {
+          "evidence": ["local_fixture-routine-6:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-10-01.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-6"
+      },
+      "project": {
+        "branch": "fixture/checkout-3",
+        "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": "checkout-3"
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: routine session 6",
+      "titleSource": "tool"
+    },
+    {
+      "age": {
+        "createdAt": "2026-09-30T10:00:00.000Z",
+        "declaredAt": "2026-09-30T12:00:00.000Z",
+        "lastActivityAt": "2026-09-30T12:00:00.000Z",
+        "lastObservedAt": "2026-09-30T12:01:00.000Z"
+      },
+      "archived": true,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-09-30T12:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-archived-root",
+      "facts": [
+        {
+          "declaredAt": "2026-09-30T12:00:00.000Z",
+          "desktopSessionId": "local_fixture-archived-root",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-archived-root:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-09-30T12:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-archived-root:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-09-30.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-archived-root"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: archived investigation",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-09-28T14:00:00.000Z",
+        "declaredAt": "2026-09-28T16:00:00.000Z",
+        "lastActivityAt": "2026-09-28T16:00:00.000Z",
+        "lastObservedAt": "2026-09-28T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-09-28T16:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-routine-7",
+      "facts": [
+        {
+          "declaredAt": "2026-09-28T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-7",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-7:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-09-28T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-routine-7:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-09-28.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-7"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: routine session 7",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-09-25T14:00:00.000Z",
+        "declaredAt": "2026-09-25T16:00:00.000Z",
+        "lastActivityAt": "2026-09-25T16:00:00.000Z",
+        "lastObservedAt": "2026-09-25T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-09-25T16:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-routine-8",
+      "facts": [
+        {
+          "declaredAt": "2026-09-25T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-8",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-8:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-09-25T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "createdAt": null,
+          "id": "local_fixture-routine-8:proposal:task_routine_8",
+          "kind": "proposal",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-09-25T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "resolution": "started_notified",
+          "suggestionId": "task_routine_8",
+          "title": "task_routine_8",
+          "tldr": null
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": ["local_fixture-routine-8:proposal:task_routine_8"],
+          "kind": "proposal-resolved",
+          "text": "1 proposal started",
+          "uncertainty": "“started” says a proposal was launched, not that it finished."
+        },
+        {
+          "evidence": ["local_fixture-routine-8:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-09-25.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-8"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: routine session 8",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-09-22T14:00:00.000Z",
+        "declaredAt": "2026-09-22T16:00:00.000Z",
+        "lastActivityAt": "2026-09-22T16:00:00.000Z",
+        "lastObservedAt": "2026-09-22T16:01:00.000Z"
+      },
+      "archived": false,
+      "attention": "none",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": {
+        "at": "2026-09-22T16:00:00.000Z",
+        "detail": "Finished the requested change.",
+        "needsAction": null,
+        "status": "completed"
+      },
+      "desktopSessionId": "local_fixture-routine-9",
+      "facts": [
+        {
+          "declaredAt": "2026-09-22T16:00:00.000Z",
+          "desktopSessionId": "local_fixture-routine-9",
+          "detail": "Finished the requested change.",
+          "id": "local_fixture-routine-9:declared-turn",
+          "kind": "declared-turn",
+          "needsAction": null,
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-09-22T16:01:00.000Z",
+            "source": "claude-desktop"
+          },
+          "status": "completed"
+        },
+        {
+          "ahead": 1,
+          "behind": 0,
+          "branch": "fixture/checkout-3",
+          "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+          "dirty": true,
+          "id": "local_fixture-routine-9:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z",
+          "kind": "checkout-status",
+          "lastCommitAt": "2026-10-20T07:00:00.000Z",
+          "modifiedCount": 2,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:20:00.000Z",
+            "source": "local-checkout"
+          },
+          "stagedCount": 0,
+          "untrackedCount": 1
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": [
+            "local_fixture-routine-9:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z"
+          ],
+          "kind": "local-changes-unvalidated",
+          "text": "2 modified · 1 untracked · 1 ahead, observed at 2026-10-20T11:20:00.000Z on fixture/checkout-3 in checkout-3; since when is unknown; validation and delivery unobserved. Checkout shared by 5 roots.",
+          "uncertainty": "The first dirty observation does not date the changes; whether they were tested, committed or pushed elsewhere is not visible. The changes may belong to any of the roots sharing this checkout."
+        },
+        {
+          "evidence": ["local_fixture-routine-9:declared-turn"],
+          "kind": "declared-status-stale",
+          "text": "The last declaration dates from 2026-09-22.",
+          "uncertainty": "A declaration this old may no longer describe the session; it is kept because nothing newer replaced it."
+        }
+      ],
+      "key": {
+        "harness": "claude",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "cli-fixture-routine-9"
+      },
+      "project": {
+        "branch": "fixture/checkout-3",
+        "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+        "label": "fixture",
+        "servedLabel": null,
+        "worktreeName": "checkout-3"
+      },
+      "reconsidered": false,
+      "session": null,
+      "title": "Fixture: routine session 9",
+      "titleSource": "auto"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T09:30:00.000Z",
+        "declaredAt": null,
+        "lastActivityAt": "2026-10-20T10:30:00.000Z",
+        "lastObservedAt": "2026-10-20T11:45:00.000Z"
+      },
+      "archived": false,
+      "attention": "not-observable",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": null,
+      "desktopSessionId": null,
+      "facts": [
+        {
+          "ahead": 1,
+          "behind": 0,
+          "branch": "fixture/checkout-3",
+          "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+          "dirty": true,
+          "id": "codex:e90e68e62077989a:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z",
+          "kind": "checkout-status",
+          "lastCommitAt": "2026-10-20T07:00:00.000Z",
+          "modifiedCount": 2,
+          "outcome": "observed",
+          "provenance": {
+            "coverage": "complete",
+            "machineId": "e2e-current-machine",
+            "observedAt": "2026-10-20T11:20:00.000Z",
+            "source": "local-checkout"
+          },
+          "stagedCount": 0,
+          "untrackedCount": 1
+        }
+      ],
+      "interpretations": [
+        {
+          "evidence": [],
+          "kind": "coverage-gap",
+          "text": "Codex records no general turn status: waits beyond the structured requests shown here are unknown — not declared by this harness.",
+          "uncertainty": "Only supported structured requests and exactly linked responses are read. Runtime approvals and requests outside the selected sessions may be absent. Unknown is not \"nothing pending\"."
+        },
+        {
+          "evidence": [
+            "codex:e90e68e62077989a:checkout:2c8078b9262d3c0d@2026-10-20T11:20:00.000Z"
+          ],
+          "kind": "local-changes-unvalidated",
+          "text": "2 modified · 1 untracked · 1 ahead, observed at 2026-10-20T11:20:00.000Z on fixture/checkout-3 in checkout-3; since when is unknown; validation and delivery unobserved. Checkout shared by 5 roots.",
+          "uncertainty": "The first dirty observation does not date the changes; whether they were tested, committed or pushed elsewhere is not visible. The changes may belong to any of the roots sharing this checkout."
+        }
+      ],
+      "key": {
+        "harness": "codex",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "codex-e2e-worktree"
+      },
+      "project": {
+        "branch": "fixture/checkout-3",
+        "checkoutPath": "/e2e/home/work/fixture/.claude/worktrees/checkout-3",
+        "label": "checkout-3",
+        "servedLabel": "checkout-3",
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": {
+        "campaignKey": "e2e-current-machine:codex:codex-e2e-worktree",
+        "rowId": "e2e-codex-row-codex-e2e-worktree"
+      },
+      "title": "Fixture Codex: checkout 3 follow-up",
+      "titleSource": "unknown"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T08:00:00.000Z",
+        "declaredAt": null,
+        "lastActivityAt": "2026-10-20T09:00:00.000Z",
+        "lastObservedAt": "2026-10-20T11:45:00.000Z"
+      },
+      "archived": false,
+      "attention": "not-observable",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 2,
+        "reviewReady": 0,
+        "titles": ["Fixture Codex: delegated slice", "Fixture Codex: review"]
+      },
+      "declared": null,
+      "desktopSessionId": null,
+      "facts": [],
+      "interpretations": [
+        {
+          "evidence": [],
+          "kind": "coverage-gap",
+          "text": "Codex records no general turn status: waits beyond the structured requests shown here are unknown — not declared by this harness.",
+          "uncertainty": "Only supported structured requests and exactly linked responses are read. Runtime approvals and requests outside the selected sessions may be absent. Unknown is not \"nothing pending\"."
+        }
+      ],
+      "key": {
+        "harness": "codex",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "codex-e2e-root"
+      },
+      "project": {
+        "branch": "fixture/main",
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": "fixture",
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": {
+        "campaignKey": "e2e-current-machine:codex:codex-e2e-root",
+        "rowId": "e2e-codex-row-codex-e2e-root"
+      },
+      "title": "Fixture Codex: refactor the collector",
+      "titleSource": "unknown"
+    },
+    {
+      "age": {
+        "createdAt": "2026-10-20T06:00:00.000Z",
+        "declaredAt": null,
+        "lastActivityAt": "2026-10-20T07:00:00.000Z",
+        "lastObservedAt": "2026-10-20T11:45:00.000Z"
+      },
+      "archived": false,
+      "attention": "not-observable",
+      "children": {
+        "blocked": 0,
+        "completed": 0,
+        "count": 0,
+        "reviewReady": 0,
+        "titles": []
+      },
+      "declared": null,
+      "desktopSessionId": null,
+      "facts": [],
+      "interpretations": [
+        {
+          "evidence": [],
+          "kind": "coverage-gap",
+          "text": "Codex records no general turn status: waits beyond the structured requests shown here are unknown — not declared by this harness.",
+          "uncertainty": "Only supported structured requests and exactly linked responses are read. Runtime approvals and requests outside the selected sessions may be absent. Unknown is not \"nothing pending\"."
+        },
+        {
+          "evidence": [],
+          "kind": "coverage-gap",
+          "text": "Started from a Codex session that is not in the served report; it stands as its own root.",
+          "uncertainty": "The parent session was not collected; nothing links this session to another root."
+        }
+      ],
+      "key": {
+        "harness": "codex",
+        "machineId": "e2e-current-machine",
+        "sourceSessionId": "codex-e2e-orphan"
+      },
+      "project": {
+        "branch": null,
+        "checkoutPath": "/e2e/home/work/fixture",
+        "label": "fixture",
+        "servedLabel": "fixture",
+        "worktreeName": null
+      },
+      "reconsidered": false,
+      "session": {
+        "campaignKey": "e2e-current-machine:codex:codex-e2e-orphan",
+        "rowId": "e2e-codex-row-codex-e2e-orphan"
+      },
+      "title": "Fixture Codex: orphaned delegate",
+      "titleSource": "unknown"
+    }
+  ],
+  "totalRoots": 33,
+  "truncated": false
+}

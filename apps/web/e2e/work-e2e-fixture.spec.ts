@@ -5,27 +5,27 @@ import { parseWorkRoutingContext } from '@ai-usage/web-contract/work-routing';
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './browser-test';
-import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
+import { apiPath, apiRoute, refused } from './web-api';
 
 /**
  * The Work resume surface in the e2e runtime (no demo header): the page reads `work.attention`
- * through the contract client, and the server answers the representative seeded registry
- * parsed by the collector's own normalizer and assembled by the production read model
- * (`work-attention-e2e-fixture.server.ts`), held in memory, with synthetic external facts shaped
+ * through the client of the web API, and the server gives the recorded answer of a representative
+ * seeded registry (`fixtures/work-attention.json`), with synthetic external facts shaped
  * as the engine's producers store them: an open pull request awaiting review, one merged after
  * the request that asked for it, a dirty shared worktree, a pull request GitHub refused to read,
  * and three Jira issues (a reply that arrived, a status that differs, a read that failed), plus
- * three served Codex families shaped as the store read returns them (ADR 0059). Only the SQLite
- * round trip and the Desktop served-revision join are absent here; the production path is
- * `work-production.spec.ts`.
+ * three served Codex families shaped as the store read returns them (ADR 0059). No store and no
+ * served revision is behind it.
  *
  * Titles and questions are the generator's; ages read against the fixture's fixed clock
  * (2026-10-20T12:00Z) in UTC.
  */
 
-const WORK_ATTENTION_PATH = '/rpc/work/attention';
-/** The oRPC GET shape the browser link emits for an empty input. */
-const ROUTING_CONTEXT_URL = '/rpc/workRouting/context?data=%7B%22json%22%3A%7B%7D%7D';
+const WORK_ATTENTION_PATH = apiPath('work/attention');
+const ATTENTION_UNAVAILABLE = refused('work/attention', {
+  code: 'Unavailable',
+  message: 'Work attention is unavailable.',
+});
 /** 30 seeded roots; the one older root without a pending declaration stays behind the 30-day window. */
 const DESKTOP_ROOTS_SHOWN = 29;
 /** Three served Codex families, after every Desktop root, wait unknown. */
@@ -109,8 +109,8 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   request,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  // The page load's one read is the server-rendered one: the collection-facts policy refetches on
-  // mount only a stale answer, so hydration does not post work.attention a second time.
+  // The page opens with one read: the collection-facts policy refetches on mount only a stale
+  // answer, so the page that is shown does not post work.attention a second time.
   const browserReads: string[] = [];
   page.on('request', (sent) => {
     if (sent.method() === 'POST' && new URL(sent.url()).pathname === WORK_ATTENTION_PATH) {
@@ -120,11 +120,11 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);
   const response = await request.post(WORK_ATTENTION_PATH, {
-    data: encodeRpcResponseBody({ limit: 100, machineId: null }),
+    data: { limit: 100, machineId: null },
     headers: { 'content-type': 'application/json' },
   });
   expect(response.status()).toBe(200);
-  const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
+  const output = parseWorkAttentionOutput(await response.json());
   expect(output.roots.length).toBe(ROOTS_SHOWN);
   expect(output.roots.length).toBeGreaterThanOrEqual(MINIMUM_ROOTS);
   expect(output.coverage.desktopSessions).toMatchObject({ filesParsed: 49, filesSeen: 50, unsupported: 1 });
@@ -161,8 +161,8 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   for (const name of ['Needs you', 'Waiting on others', 'Leads', RESTING_TITLE, CODEX_TITLE]) {
     await expect(main.getByRole('heading', { level: 2, name, exact: true })).toBeVisible();
   }
-  // Hydrated and rendered from the server's answer: the browser has not read the dataset again.
-  expect(browserReads).toEqual([]);
+  // Shown with the answer that the page opened with: the browser has not read the dataset again.
+  expect(browserReads).toHaveLength(1);
   await expect(main.locator('[data-work-section="human-request"] header')).toContainText(
     'Older declarations to reconsider follow: something later may have answered them, without proof, or nothing happened in their session for over 7 days.',
   );
@@ -320,9 +320,9 @@ test('names the pull requests and Jira issues that may answer, wait on or contra
 });
 
 test('serves the e2e routing context with one declared, signed-in Claude Code route', async ({ request }) => {
-  const response = await request.get(ROUTING_CONTEXT_URL);
+  const response = await request.post(apiPath('workRouting/context'), { data: {} });
   expect(response.status()).toBe(200);
-  const context = parseWorkRoutingContext(decodeRpcResponseBody(await response.text()));
+  const context = parseWorkRoutingContext(await response.json());
   expect(context.declarations).toHaveLength(1);
   expect(context.declarations[0]).toMatchObject({
     authorization: 'allowed',
@@ -561,22 +561,16 @@ test('a failed declared-outcomes read names its cause, and its Retry keeps focus
   const retryHeld = new Promise<void>((resolve) => {
     releaseRetry = resolve;
   });
-  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+  await page.route(apiRoute('work/attention'), async (route) => {
     if (failing) {
       failing = false;
       // The procedure's declared error, as the server answers a store this version cannot read.
-      await route.fulfill({
-        body: encodeRpcResponseBody({
+      await route.fulfill(
+        refused('work/attention', {
           code: 'IncompatibleStore',
-          data: {},
-          defined: true,
           message: 'The usage store is not compatible with this version of the application.',
-          status: 500,
         }),
-        contentType: 'application/json',
-        headers: { 'x-ai-usage-expected-error': 'shell-route' },
-        status: 500,
-      });
+      );
       return;
     }
     await retryHeld;
@@ -612,20 +606,9 @@ test('declared outcomes whose refresh fails keep the last ranking and say it may
   await waitForHydratedWork(page);
   await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
   let failing = true;
-  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+  await page.route(apiRoute('work/attention'), async (route) => {
     if (failing) {
-      await route.fulfill({
-        body: encodeRpcResponseBody({
-          code: 'Unavailable',
-          data: {},
-          defined: true,
-          message: 'Work attention is unavailable.',
-          status: 500,
-        }),
-        contentType: 'application/json',
-        headers: { 'x-ai-usage-expected-error': 'shell-route' },
-        status: 500,
-      });
+      await route.fulfill(ATTENTION_UNAVAILABLE);
       return;
     }
     await route.continue();
@@ -653,21 +636,10 @@ test("one history window's failed declared outcomes are not shown while another 
   const nextHeld = new Promise<void>((resolve) => {
     releaseNext = resolve;
   });
-  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+  await page.route(apiRoute('work/attention'), async (route) => {
     if (failing) {
       failing = false;
-      await route.fulfill({
-        body: encodeRpcResponseBody({
-          code: 'Unavailable',
-          data: {},
-          defined: true,
-          message: 'Work attention is unavailable.',
-          status: 500,
-        }),
-        contentType: 'application/json',
-        headers: { 'x-ai-usage-expected-error': 'shell-route' },
-        status: 500,
-      });
+      await route.fulfill(ATTENTION_UNAVAILABLE);
       return;
     }
     await nextHeld;
@@ -691,31 +663,31 @@ test("one history window's failed declared outcomes are not shown while another 
   await expect(failure).toHaveCount(0);
 });
 
-test("the server's declared-outcomes failure is not shown while the browser reads another window", async ({ page }) => {
-  // A document load whose history window is out of bounds: the server load hands the page its failure.
+test("the opening's declared-outcomes failure is not shown while the page reads another window", async ({ page }) => {
+  // An address whose history window is out of bounds: the page opens with the failure of its read.
   await page.goto('/work/sessions?context-days=0');
   await waitForHydratedWork(page);
   const main = page.getByRole('main');
-  const serverMessage = 'Choose a history window from 1 to 3650 days.';
+  const openingMessage = 'Choose a history window from 1 to 3650 days.';
   await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toBeVisible();
   let releaseNext: (() => void) | undefined;
   const nextHeld = new Promise<void>((resolve) => {
     releaseNext = resolve;
   });
-  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+  await page.route(apiRoute('work/attention'), async (route) => {
     await nextHeld;
     await route.continue();
   });
   await main.locator('[data-work-project-context] > summary').click();
   await main.getByRole('combobox', { name: 'History window' }).selectOption('180');
   await main.getByRole('button', { name: 'Read project context', exact: true }).click();
-  // The 180-day window is being read in the browser: the server's failure named another request.
+  // The 180-day window is being read: the opening's failure named another request.
   await expect(main.getByText('Reading declared outcomes…', { exact: true })).toBeVisible();
   await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toHaveCount(0);
-  await expect(main.getByText(serverMessage)).toHaveCount(0);
+  await expect(main.getByText(openingMessage)).toHaveCount(0);
   releaseNext?.();
   await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
-  await expect(main.getByText(serverMessage)).toHaveCount(0);
+  await expect(main.getByText(openingMessage)).toHaveCount(0);
 });
 
 test('a declared-outcomes refresh that fails while the root drawer is open is said in the drawer, with its Retry', async ({
@@ -729,20 +701,9 @@ test('a declared-outcomes refresh that fails while the root drawer is open is sa
   const dialog = page.getByRole('dialog', { name: 'Selected root', exact: true });
   await expect(dialog).toBeVisible();
   let failing = true;
-  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+  await page.route(apiRoute('work/attention'), async (route) => {
     if (failing) {
-      await route.fulfill({
-        body: encodeRpcResponseBody({
-          code: 'Unavailable',
-          data: {},
-          defined: true,
-          message: 'Work attention is unavailable.',
-          status: 500,
-        }),
-        contentType: 'application/json',
-        headers: { 'x-ai-usage-expected-error': 'shell-route' },
-        status: 500,
-      });
+      await route.fulfill(ATTENTION_UNAVAILABLE);
       return;
     }
     await route.continue();
@@ -768,18 +729,6 @@ test('a declared-outcomes refresh that fails while the root drawer is open is sa
 // A Retry that held focus hands it to what came back when its failure leaves the page, whether the Retry or
 // another read made the read answer; focus the reader moved elsewhere stays there.
 test.describe('focus after a declared-outcomes failure leaves', () => {
-  const attentionUnavailable = {
-    body: encodeRpcResponseBody({
-      code: 'Unavailable',
-      data: {},
-      defined: true,
-      message: 'Work attention is unavailable.',
-      status: 500,
-    }),
-    contentType: 'application/json',
-    headers: { 'x-ai-usage-expected-error': 'shell-route' },
-    status: 500,
-  };
   /** Fails declared-outcome reads until released; with `hold`, the read after the release waits for it. */
   const attentionOutage = async (page: Page) => {
     let failing = true;
@@ -788,9 +737,9 @@ test.describe('focus after a declared-outcomes failure leaves', () => {
       releaseHeld = resolve;
     });
     let holding = false;
-    await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    await page.route(apiRoute('work/attention'), async (route) => {
       if (failing) {
-        await route.fulfill(attentionUnavailable);
+        await route.fulfill(ATTENTION_UNAVAILABLE);
         return;
       }
       if (holding) {
