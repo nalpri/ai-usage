@@ -685,5 +685,48 @@ if (seed) {
     },
     [{}],
   );
+  // One session on each side of a rule.
+  await fixture(
+    'the edges of the rules',
+    async (dbPath) => {
+      const asks = (id, hours, needsAction, extra) =>
+        session(id, hours, 'blocked', { turnSummary: { status: 'blocked', detail: 'Stopped', needsAction }, ...extra });
+      const week = 7 * 24;
+      const second = 1 / 3600;
+      await desktop(dbPath, [asks('again', 30, 'Which color?'), asks('answered', 30, 'Which color?')]);
+      const observations = [
+        asks('again', 20, 'Which size?'),
+        asks('answered', 20, 'Which size?', { latestUserFrameAt: at(25) }),
+      ];
+      await desktop(dbPath, observations);
+      await desktop(dbPath, [
+        asks('again', 10, 'Which  COLOR?'),
+        asks('answered', 10, 'Which  COLOR?', { latestUserFrameAt: at(15) }),
+        asks('week', week, 'Which layout?'),
+        asks('over-a-week', week + second, 'Which layout?'),
+        asks('continued', 2 * week, 'Which layout?'),
+        session('continued-child', 1.5 * week, 'completed', { spawnedFrom: { sessionId: 'local_continued' } }),
+        asks('merged', 2 * week, 'Push the PR?', { declaredPullRequests: [{ ...pr, number: 22, branch: null }] }),
+        asks('message', 2 * week, 'Which layout?', { latestUserFrameAt: at(2) }),
+        session('no-message', 9, 'review_ready', { latestUserFrameAt: at(9) }),
+        session('offer', 3, null, {
+          openSuggestions: [
+            { id: 'now', title: 'Ends now', expiresAt: at(0) },
+            { id: 'soon', title: 'Ends soon', expiresAt: at(-second) },
+          ],
+        }),
+        // Its question comes before the review that it waits for.
+        asks('asks-and-waits', 6, 'Which layout?', { declaredPullRequests: [{ ...pr, number: 23, branch: null }] }),
+        session('waits', 5, 'completed', { declaredPullRequests: [{ ...pr, number: 23, branch: null }] }),
+        // The comment was written at the very moment of this activity.
+        session('ticket', 2, 'completed', { branch: ref }),
+      ]);
+      await external(dbPath, [
+        { number: 22, state: 'MERGED', mergedAt: at(1.8 * week) },
+        { number: 23, state: 'OPEN' },
+      ]);
+    },
+    [{}, { sinceDays: 1 }],
+  );
 }
 await Bun.write(seed ? Bun.stdout : path.join(import.meta.dir, 'attention.json'), `[\n${cases.join(',\n')}\n]\n`);
