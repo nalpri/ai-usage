@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -767,6 +767,58 @@ setInterval(() => undefined, 1000);
       await rm(root, { force: true, recursive: true });
     }
   }, 20_000);
+});
+
+describe('root scripts of one program', () => {
+  /** A checkout with the scripts of this one. Each program that is there says how it was started. */
+  const checkoutWith = async (programs: readonly string[]): Promise<string> => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'production program-')));
+    const repository = path.resolve(import.meta.dir, '..');
+    const { scripts } = JSON.parse(await readFile(path.join(repository, 'package.json'), 'utf8'));
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'fixture', private: true, scripts }));
+    await mkdir(path.join(root, 'tools'));
+    const starter = 'tools/start-production-program.sh';
+    await copyFile(path.join(repository, starter), path.join(root, starter));
+    await mkdir(path.join(root, '.output-build/app/bin'), { recursive: true });
+    for (const program of programs) {
+      const says = `#!/bin/sh\nprintf '%s\\n' '${program}' "$@"\nexit 3\n`;
+      await writeFile(path.join(root, '.output-build/app/bin', program), says, { mode: 0o755 });
+    }
+    return root;
+  };
+  const run = async (root: string, ...command: readonly string[]) => {
+    const child = Bun.spawn([process.execPath, 'run', ...command], { cwd: root, stderr: 'pipe', stdin: 'ignore' });
+    const [exitCode, stderr, stdout] = await Promise.all([
+      child.exited,
+      new Response(child.stderr).text(),
+      new Response(child.stdout).text(),
+    ]);
+    return { exitCode, stderr, stdout };
+  };
+
+  test.each([
+    ['cli', ['ai-usage']],
+    ['mcp', ['ai-usage-mcp']],
+    ['mcp:register:codex', ['ai-usage-mcp', 'register', 'codex']],
+    ['mcp:register:opencode', ['ai-usage-mcp', 'register', 'opencode']],
+    ['start:web-only', ['ai-usage-web']],
+  ])('%s is the built program, whose answer alone is on standard output', async (script, expected) => {
+    const root = await checkoutWith(['ai-usage', 'ai-usage-mcp', 'ai-usage-web']);
+    const { exitCode, stdout } = await run(root, script, '--since', '2 days');
+    expect(stdout).toBe(`${[...expected, '--since', '2 days'].join('\n')}\n`);
+    expect(exitCode).toBe(3);
+    await rm(root, { force: true, recursive: true });
+  });
+
+  test('a program that was not built yet is asked for on standard error', async () => {
+    const root = await checkoutWith([]);
+    const { exitCode, stderr, stdout } = await run(root, 'cli');
+    expect({ exitCode, stdout }).toEqual({ exitCode: 1, stdout: '' });
+    expect(stderr).toContain(
+      `There is no ${root}/.output-build/app/bin/ai-usage yet. Build the application with: bun run build`,
+    );
+    await rm(root, { force: true, recursive: true });
+  });
 });
 
 describe('root development composition', () => {

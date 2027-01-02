@@ -2,6 +2,15 @@ import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { buildDemo } from './build-candidate';
+
+/**
+ * `bun run demo`: builds the web server and the pages of the demo, and serves them in a home of their own, which goes with
+ * it. The server takes the address below by itself.
+ *
+ * `--prepare-only` and `--serve-only` are the demo of the TypeScript server with Vite, as long as its browser tests are
+ * here.
+ */
 
 export const DEMO_HOST = '127.0.0.1';
 export const DEMO_PORT = 4176;
@@ -35,11 +44,11 @@ export const createDemoEnvironment = (
   XDG_DATA_HOME: path.join(temporaryHome, '.local', 'share'),
 });
 
-export type DemoRunMode = 'prepare-and-serve' | 'prepare-only' | 'serve-only';
+export type DemoRunMode = 'build-and-serve' | 'prepare-only' | 'serve-only';
 
 export const parseDemoRunMode = (arguments_: readonly string[]): DemoRunMode => {
   if (arguments_.length === 0) {
-    return 'prepare-and-serve';
+    return 'build-and-serve';
   }
   if (arguments_.length === 1 && arguments_[0] === '--prepare-only') {
     return 'prepare-only';
@@ -50,7 +59,9 @@ export const parseDemoRunMode = (arguments_: readonly string[]): DemoRunMode => 
   throw new Error('Usage: run-web-demo.ts [--prepare-only|--serve-only]');
 };
 
-export const runWebDemo = async (mode: DemoRunMode = 'prepare-and-serve'): Promise<number> => {
+export const runWebDemo = async (mode: DemoRunMode, root = rootDirectory): Promise<number> => {
+  // With the environment of whoever asks for it, which is where the compiler is found.
+  const built = mode === 'build-and-serve' ? await buildDemo(root) : undefined;
   const temporaryHome = await mkdtemp(path.join(tmpdir(), 'ai-usage-demo-'));
   let homeRemoved = false;
   const cleanupHome = (): void => {
@@ -124,7 +135,10 @@ export const runWebDemo = async (mode: DemoRunMode = 'prepare-and-serve'): Promi
     if (stopping) {
       return 0;
     }
-    if (mode !== 'serve-only') {
+    if (built !== undefined) {
+      return await runOwnedChild([path.join(built, 'bin', 'ai-usage-web')], temporaryHome, 'Demo server');
+    }
+    if (mode === 'prepare-only') {
       await runOwnedChild(
         ['bun', '--no-env-file', 'run', '--filter', '@ai-usage/design-system', 'build'],
         rootDirectory,

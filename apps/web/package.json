@@ -19,7 +19,6 @@
     "dev:standalone": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun run dev",
     "format": "biome format --write .",
     "lint": "biome check .",
-    "preview": "AI_USAGE_SVELTEKIT_PHASE=build bun --no-env-file --bun vite preview --host 127.0.0.1",
     "start:web-only": "bun --no-env-file start.mjs",
     "test": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun test src ./*.test.ts bundle/initial-closure.test.ts bundle/closure-delta.test.ts static-app/rpc-client.test.ts static-app/shell-adapter.test.ts",
     "test:bundle": "bun test bundle",
