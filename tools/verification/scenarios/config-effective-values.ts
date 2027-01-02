@@ -227,15 +227,16 @@ export const configEffectiveValues: Scenario = {
         besideEngine: true,
         kind: 'steps',
         steps: {
+          // The name of a Campaign starts no publication, since no report has it. Alone, it would come before or after the
+          // last one by chance, and the digest of the settings in that one would be chance too.
           aliases: {
             kind: 'engine-http',
-            requests: [engineCommand(1, { command: 'replace-project-aliases', projectAliases: ALIASES })],
+            requests: [
+              engineCommand(2, { command: 'set-campaign-label-override', ...NAME }),
+              engineCommand(1, { command: 'replace-project-aliases', projectAliases: ALIASES }),
+            ],
           },
           label: cli('machine', 'set-label', 'Study desk'),
-          name: {
-            kind: 'engine-http',
-            requests: [engineCommand(2, { command: 'set-campaign-label-override', ...NAME })],
-          },
           policy: {
             kind: 'engine-http',
             requests: [
