@@ -20,7 +20,7 @@
     "format": "biome format --write .",
     "lint": "biome check .",
     "start:web-only": "bun --no-env-file start.mjs",
-    "test": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun test src ./*.test.ts bundle/initial-closure.test.ts bundle/closure-delta.test.ts static-app/rpc-client.test.ts static-app/shell-adapter.test.ts",
+    "test": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun test src ./*.test.ts bundle/initial-closure.test.ts bundle/closure-delta.test.ts static-app/development-server.test.ts static-app/rpc-client.test.ts static-app/shell-adapter.test.ts",
     "test:bundle": "bun test bundle",
     "test:e2e": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun --bun playwright test",
     "test:e2e-demo": "bun --no-env-file ../../tools/run-web-demo.ts --prepare-only && bun --bun playwright test --config playwright.demo.config.ts",

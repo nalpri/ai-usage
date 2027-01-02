@@ -1,9 +1,15 @@
-import { expect, test } from 'bun:test';
+import { afterEach, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createServer } from 'vite';
-import { developmentServer } from './vite.static.config.ts';
+import { createServer, resolveConfig } from 'vite';
+import { developmentServer } from '../vite.static.config.ts';
+
+const ADDRESS = 'AI_USAGE_DEVELOPMENT_API';
+
+afterEach(() => {
+  delete process.env[ADDRESS];
+});
 
 test('the development server hands the questions of a page to the web server as the browser asked them', async () => {
   let hasLeft = false;
@@ -65,6 +71,18 @@ test('the development server hands the questions of a page to the web server as 
     await server.close();
     await rm(root, { force: true, recursive: true });
   }
+});
+
+test('a build works in no directory of the development server, which goes on meanwhile', async () => {
+  process.env[ADDRESS] = 'http://127.0.0.1:1';
+  const configFile = path.join(import.meta.dirname, '../vite.static.config.ts');
+  const root = path.dirname(configFile);
+  const [served, built] = await Promise.all([
+    resolveConfig({ configFile, logLevel: 'silent', root }, 'serve'),
+    resolveConfig({ configFile, logLevel: 'silent', root }, 'build'),
+  ]);
+  expect(path.relative(root, served.cacheDir)).toBe('.svelte-kit/static-dev/vite');
+  expect(path.relative(root, built.cacheDir)).toBe('.svelte-kit/static/vite');
 });
 
 test('there are no pages without a web server to ask', () => {
