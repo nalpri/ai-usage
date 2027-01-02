@@ -67,26 +67,3 @@ test('builds the pages of the tests and waits for the server that has the port',
     timeout: 240_000,
   });
 });
-
-test('leaves the production-only Manage spec out of the functional suite', async () => {
-  const child = Bun.spawn(
-    [
-      'bun',
-      '-e',
-      `
-        import config from './playwright.config.ts';
-        process.stdout.write(JSON.stringify(config.testIgnore));
-      `,
-    ],
-    { cwd: import.meta.dir, stderr: 'pipe', stdout: 'pipe' },
-  );
-  const [exitCode, stderr, stdout] = await Promise.all([
-    child.exited,
-    new Response(child.stderr).text(),
-    new Response(child.stdout).text(),
-  ]);
-
-  expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' });
-  // It needs the supervised engine and the disposable home production-server.ts seeds.
-  expect(JSON.parse(stdout)).toContain('manage-production.spec.ts');
-});

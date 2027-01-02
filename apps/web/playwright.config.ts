@@ -30,14 +30,6 @@ export default defineConfig({
   testIgnore: [
     'demo-isolation.spec.ts',
     'demo-period-comparison.spec.ts',
-    // Needs the supervised engine and the disposable home of e2e/production-server.ts.
-    'manage-production.spec.ts',
-    'production-report.spec.ts',
-    'work-attempt-production.spec.ts',
-    'work-codex-production.spec.ts',
-    'work-codex-native.spec.ts',
-    'work-production.spec.ts',
-    'work-threads-production.spec.ts',
     // Runs on its own server (playwright.work-pagination.config.ts): its tasks would push
     // other specs' seeded tasks off the first page of the shared synthetic store.
     'work-pagination.spec.ts',
