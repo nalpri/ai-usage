@@ -10,6 +10,7 @@ import { BEFORE_REVIEWS } from './work-reviews';
 import { RULES } from './work-rules';
 import { writesOf } from './work-situations';
 import { FEW_TASKS, OLD_REPORT, TASKS } from './work-tasks';
+import { BEFORE_TICKETS, MANY_TICKETS } from './work-tickets';
 import { sourceRun, type Write } from './work-writes';
 
 const SOURCES = ['checkouts.status', 'github.pull-requests', 'jira.issues'];
@@ -18,11 +19,13 @@ const SOURCES = ['checkouts.status', 'github.pull-requests', 'jira.issues'];
 export const RECORDED_WORK = {
   'work-few': FEW_TASKS,
   'work-found': BEFORE_REQUESTS,
+  'work-many-tickets': MANY_TICKETS,
   'work-more': [...writesOf(MORE), ...SOURCES.map((source) => sourceRun(source))],
   'work-old': OLD_REPORT,
   'work-reviews': BEFORE_REVIEWS,
   'work-rules': [...writesOf([...RULES, ...LINEAGE]), ...SOURCES.map((source) => sourceRun(source))],
   'work-tasks': TASKS,
+  'work-tickets': BEFORE_TICKETS,
 } as const satisfies Readonly<Record<string, readonly Write[]>>;
 
 /** Tells whether a recorded store is the one that was made of these writes. */
@@ -32,6 +35,9 @@ export const recordingOf = (name: keyof typeof RECORDED_WORK): { readonly store:
 });
 
 const STORE = '.config/ai-usage/usage-store.sqlite';
+
+/** The store tells how far a rollout was read by its path, below the home of the implementation that was recorded. */
+export const WITHOUT_PLACES = "DELETE FROM provider_quota_source_state WHERE cursor_key LIKE '/work/home/%'";
 
 /** Such a store in the place of the application's, once these statements changed what no writer would. */
 export const prepared = (name: keyof typeof RECORDED_WORK, statements = ''): Fixture['files'] => {

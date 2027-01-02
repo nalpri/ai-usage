@@ -351,15 +351,15 @@ const forbiddenRequests: Check = {
         });
       }
       const modifiedAt = '2026-07-15T10:00:07.123Z';
-      await sandbox.write({ 'home/history.jsonl': { content: 'x', modifiedAt } });
+      await sandbox.write({ 'home/history.jsonl': { content: 'x', mode: '640', modifiedAt } });
       // By now a step that started despite its refusal has had the time of several others to leave its file.
       const written = await readdir(sandbox.world.work);
       if (written.some((name) => name.startsWith('ran-')) || (await readdir(outside)).length > 0) {
         outcomes.push({ expected: { code: 'none' }, fault: 'refused request', observed: [SIDE_EFFECT] });
       }
       // To the nanosecond: an implementation may cut where JavaScript rounds.
-      const { mtimeNs } = await stat(path.join(sandbox.world.work, 'home', 'history.jsonl'), { bigint: true });
-      if (mtimeNs !== BigInt(Date.parse(modifiedAt)) * 1_000_000n) {
+      const { mode, mtimeNs } = await stat(path.join(sandbox.world.work, 'home', 'history.jsonl'), { bigint: true });
+      if (mtimeNs !== BigInt(Date.parse(modifiedAt)) * 1_000_000n || !mode.toString(8).endsWith('640')) {
         throw new Error('An allowed file was not written as asked.');
       }
     });
@@ -596,6 +596,13 @@ const fakeTools: Check = {
           kind: 'script',
         },
         reviewer: { answers: [{ asked: ['exec'], reads: true }], kind: 'script' },
+        waiter: {
+          answers: [
+            { asked: ['table', 'one'], onceAsked: [['table', 'two']], stdout: 'one\n' },
+            { asked: ['table', 'two'], onceDone: ['table', 'one'], stdout: 'two\n' },
+          ],
+          kind: 'script',
+        },
       },
     });
     const options = { fixture, root: path.join(temporaryDirectory, 'sandbox'), tree: await tree() };
@@ -618,6 +625,16 @@ const fakeTools: Check = {
       const said = [beforeThereAreWords, await read()];
       const broken = await sandbox.run({ command: ['reader', 'break'], timeoutMs: STEP_TIMEOUT_MS });
       const absent = await sandbox.run({ command: ['claude', '--version'], timeoutMs: STEP_TIMEOUT_MS });
+      const served: string[] = [];
+      const wait = async (table: string): Promise<void> => {
+        served.push((await sandbox.run({ command: ['waiter', 'table', table], timeoutMs: STEP_TIMEOUT_MS })).stdout);
+      };
+      const isWaiting = (): boolean =>
+        sandbox.calls().some(({ method, tool }) => tool === 'waiter' && method === 'started');
+      const first = wait('one');
+      await waitUntil(isWaiting);
+      const isAlone = served.length === 0;
+      await Promise.all([first, wait('two')]);
       const observed = {
         absentExit: absent.exitCode,
         broken: { ending: broken.ending, stdout: broken.stdout },
@@ -630,6 +647,7 @@ const fakeTools: Check = {
         codex: { answers: codex.stdout.trim().split('\n'), ending: codex.ending, exitCode: codex.exitCode },
         git: { exitCode: git.exitCode, stderr: git.stderr },
         said,
+        waited: { isAlone, served },
       };
       const expected = {
         absentExit: 127,
@@ -660,6 +678,14 @@ const fakeTools: Check = {
             parameters: method === null ? null : { directory: INNER.work },
             tool: 'reader',
           })),
+          ...['one', 'two'].flatMap((table) =>
+            [null, 'started'].map((method) => ({
+              arguments: ['table', table],
+              method,
+              parameters: method === null ? null : { directory: INNER.work },
+              tool: 'waiter',
+            })),
+          ),
         ],
         codex: {
           answers: [
@@ -671,6 +697,8 @@ const fakeTools: Check = {
         },
         git: { exitCode: 3, stderr: 'no repository\n' },
         said: ['nothing\n', 'something\n'],
+        // The first one has nothing to say before there is a second one, and that one not before the first has spoken.
+        waited: { isAlone: true, served: ['one\n', 'two\n'] },
       };
       return canonicalJson(observed) === canonicalJson(expected)
         ? passed('tools.recorded', { calls: observed.calls.length })

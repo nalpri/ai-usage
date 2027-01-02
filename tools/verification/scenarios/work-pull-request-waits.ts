@@ -5,7 +5,7 @@ import { TOKENS } from './synthetic-github';
 import { askedTwice, followedIn, linksOf, notProven, saying, waitsIn } from './work-followed';
 import { LATER_REVIEWS, REVIEWS } from './work-reviews';
 
-const WAITS = 'waiting 2, for a review';
+const WAITS = 'waiting 2, for something';
 const ENDED = 'following 3';
 /** How a request was reviewed, and how it was seen before. */
 const reviewed = (decision: string, at: string, before: string, seenAt: string): string =>

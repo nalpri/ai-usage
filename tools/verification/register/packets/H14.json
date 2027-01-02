@@ -1,0 +1,30 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "What Jira says of tickets, which ones it is asked about, in which order they are kept, what ends the questions, and that neither of two addresses is told",
+    "Which tickets the tasks and their pull requests name, and when a new status ends the wait of a task"
+  ],
+  "checks": [
+    "H14.collection-jira-issues",
+    "H14.collection-jira-issues-refused",
+    "H14.collection-jira-issues-killed",
+    "H14.collection-jira-issues-too-slow",
+    "H14.collection-jira-issues-without-acli",
+    "H14.work-jira-issues",
+    "H14.work-jira-issues-many",
+    "H14.detects-jira-mutations"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H14",
+  "owner": "tickets",
+  "prerequisites": ["H4"],
+  "stopCondition": "What the reference finds of tickets cannot be told from what it finds by chance.",
+  "title": "Hold what is asked and told of the tickets of Jira to observable facts",
+  "version": 1
+}
