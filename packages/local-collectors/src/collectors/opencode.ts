@@ -30,6 +30,7 @@ import {
 } from '@ai-usage/local-machine/opencode-session-facts';
 import { resolvePathCandidates } from '@ai-usage/local-machine/platform-paths';
 import { base } from '@ai-usage/local-machine/text';
+import { mergeSessionLaunchEvidence, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
 import {
   type SkillObservation,
@@ -60,6 +61,7 @@ import {
 } from '../metric-validation';
 import { withPerfSpan } from '../perf';
 import type { CollectorRow } from '../rtk-enrichment';
+import { readOpenCodeLaunchEvidence } from './opencode-launch-evidence';
 
 const DEFAULT_ACP_SESSION_TITLE = /^(new session\s*[.…]*|acp(?: session)?)$/i;
 
@@ -113,6 +115,8 @@ interface SkillPartRow {
 }
 
 export interface OpenCodeCollectionResult {
+  /** The dated launches of the parent sessions read in this pass (ADR 0111); not report data. */
+  launchEvidence: SessionLaunchEvidence[];
   observationCompleteness: SkillObservationCollectionCompleteness;
   /**
    * A new fact drawn from the collection source this collector already reads —
@@ -167,7 +171,8 @@ export interface OpenCodeCollectionResult {
 // wrote a version 20 file without them.
 // Version 21 repriced cached rows for the December 13 catalog update.
 // Version 22 includes summarisation calls recorded on v2 compaction messages.
-const OPENCODE_DB_CACHE_VERSION = 22;
+// Version 23 carries the launch evidence of the parent sessions with the rows.
+const OPENCODE_DB_CACHE_VERSION = 23;
 const OPENCODE_DB_CACHE_FILE = 'opencode-db-cache.json';
 // Observations are tens to hundreds; the bound guards a corrupt database, not
 // ordinary volume.
@@ -311,6 +316,7 @@ interface OpenCodeDatabaseFacts {
   factsBySession: Map<string, OpenCodeMessageFact[]>;
   /** Assistant messages of a foreign-owned provider; their tool calls are that harness's too. */
   foreignMessageIds: Set<string>;
+  launchEvidence: SessionLaunchEvidence[];
   meta: Map<string, SessionMeta>;
   rejectedMetricRecords: number;
   /**
@@ -373,6 +379,7 @@ const readOpenCodeDatabaseFacts = (
     const facts: OpenCodeDatabaseFacts = {
       factsBySession: new Map(),
       foreignMessageIds: new Set(),
+      launchEvidence: [],
       meta: new Map(),
       rejectedMetricRecords: 0,
       rejectedSessionIds: new Set(),
@@ -548,6 +555,11 @@ const readOpenCodeDatabaseFacts = (
       facts.skillPartsTruncated = true;
       facts.skillPartRows.length = limit;
     }
+    facts.launchEvidence = yield* withPerfSpan(
+      'aiUsage.collect.opencode.db.query.launches',
+      readOpenCodeLaunchEvidence(db, tables, facts.meta),
+      (evidence) => ({ db: source, parents: evidence.length }),
+    );
     return facts;
   });
 
@@ -718,6 +730,7 @@ const readOpenCodeDatabase = (
 
       return {
         ...skillObservations,
+        launchEvidence: facts.launchEvidence,
         rejectedMetricRecords,
         retiredSourceSessionIds,
         rows: sessions,
@@ -795,6 +808,8 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
     // observation can belong to a session whose row was already taken from the
     // other database.
     const seenObservations = new Set<string>();
+    // One session can launch from both databases' copies of it: its captures are merged.
+    const launchCaptures = new Map<string, SessionLaunchEvidence[]>();
     // Retirements are reconciled against rows at the end: a session that one
     // database retires and the other emits as a row has owned usage, so the
     // row wins.
@@ -816,6 +831,9 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
       observationsTruncated ||= result.truncated;
       for (const sessionId of result.retiredSourceSessionIds) {
         retired.add(sessionId);
+      }
+      for (const evidence of result.launchEvidence) {
+        launchCaptures.getOrInsertComputed(evidence.parentSourceSessionId, () => []).push(evidence);
       }
       for (const row of result.rows) {
         const sessionId = row.source?.sourceSessionId;
@@ -910,6 +928,9 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
       warnings.push(unrecognizedWarning);
     }
     return {
+      launchEvidence: [...launchCaptures.values()].flatMap(([first, ...others]) =>
+        first === undefined ? [] : [mergeSessionLaunchEvidence(first, others)],
+      ),
       observationCompleteness: {
         exposure: { rejected: 0, truncated: false },
         invocation: { rejected: rejectedObservations, truncated: observationsTruncated || databaseReadIncomplete },

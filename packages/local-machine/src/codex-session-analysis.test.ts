@@ -539,6 +539,7 @@ describe('the Codex thread metadata merge', () => {
   };
   const metadata: CodexThreadMetadata = {
     agentNickname: 'state-agent',
+    agentPath: null,
     cwd: '/work/from-state',
     end: null,
     firstUser: 'Handle the child task',

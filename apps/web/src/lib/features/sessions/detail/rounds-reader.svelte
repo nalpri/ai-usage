@@ -343,11 +343,14 @@
   const childValue = (interaction: InteractionView): { primary: string; secondary: string } | null =>
     rowValue(interaction.child?.row ?? null);
   const childTitle = (child: ChildView): string => child.label ?? child.agentType ?? child.sourceSessionId;
-  const noInteractionText = $derived(
-    view?.interactionEvidence === 'unavailable'
-      ? 'This harness does not record which round launched or messaged a child, so an empty list here is not evidence of none. Its child sessions are listed above the rounds.'
-      : 'No sub-agent was launched or messaged in this round.',
-  );
+  const NO_INTERACTION_TEXTS = {
+    partial:
+      'No sub-agent launch or message is recorded in this round. Some of this session’s launches could not be placed.',
+    recorded: 'No sub-agent was launched or messaged in this round.',
+    unavailable:
+      'This harness does not record which round launched or messaged a child, so an empty list here is not evidence of none. Its child sessions are listed above the rounds.',
+  } as const;
+  const noInteractionText = $derived(NO_INTERACTION_TEXTS[view?.interactionEvidence ?? 'recorded']);
   const stateTitleFor = (): string => {
     if (analysisError) {
       return analysisError.kind === 'transient' ? 'Rounds failed to load' : 'Rounds unavailable';

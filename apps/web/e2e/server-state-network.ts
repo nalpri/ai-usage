@@ -19,6 +19,7 @@ const RPC_OPERATIONS = {
   '/rpc/session/campaign-children': 'session.campaignChildren',
   '/rpc/session/campaignChildren': 'session.campaignChildren',
   '/rpc/session/detail': 'session.detail',
+  '/rpc/session/launches': 'session.launches',
   '/rpc/session/neighbors': 'session.neighbors',
   '/rpc/session/page': 'session.page',
   '/rpc/session/vcs': 'session.vcs',

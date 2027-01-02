@@ -129,6 +129,19 @@ describe('campaign automatic acquisition budget', () => {
     expect(budget.run(acquire, { viewport: 800, total: 40 })).toBe(true);
   });
 
+  test('keeps paging a short list whose new pages only add folded rows', () => {
+    const budget = createCampaignAcquisitionBudget();
+    let loaded = 100;
+    const acquire = () => {
+      loaded += 100;
+      return true;
+    };
+    while (loaded < 900 && budget.run(acquire, { loaded, total: 80, viewport: 800 })) {
+      // Each page folds into the one counted row: the height never changes.
+    }
+    expect(loaded).toBe(900);
+  });
+
   test('bounds gradual layout changes geometrically and keeps normal pages at two acquisitions', () => {
     const budget = createCampaignAcquisitionBudget();
     let acquisitions = 0;

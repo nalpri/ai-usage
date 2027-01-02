@@ -5,9 +5,27 @@ import {
   projectSessionNeighbors,
   projectSessionPage,
 } from '@ai-usage/report-core/session-query';
-import { campaignMapFixtureRows } from '../../foundation/campaign-map-fixture';
+import { campaignMapFixtureLaunches, campaignMapFixtureRows } from '../../foundation/campaign-map-fixture';
 import type { SessionClientAdapter } from '../../rpc/session-client';
+import type { SessionLaunchesClient } from '../../rpc/session-launches-client';
 import { campaignReplayFixture } from './campaign-replay-fixture';
+
+export const createSyntheticLaunchesClient = (): SessionLaunchesClient => ({
+  launches: ({ harnessKey, parentSourceSessionIds }) => {
+    const launches =
+      harnessKey === 'codex'
+        ? campaignMapFixtureLaunches.filter((launch) => parentSourceSessionIds.includes(launch.parentSourceSessionId))
+        : [];
+    return Promise.resolve({
+      incomplete: false,
+      launches,
+      parents: [...new Set(launches.map((launch) => launch.parentSourceSessionId))].map((sourceSessionId) => ({
+        complete: true,
+        sourceSessionId,
+      })),
+    });
+  },
+});
 
 export const createSyntheticCampaignClient = (): SessionClientAdapter => ({
   campaignChildren: (request) => {

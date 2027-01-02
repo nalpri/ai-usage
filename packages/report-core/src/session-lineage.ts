@@ -88,7 +88,7 @@ export const sessionLaunchEdgeKinds = ['message', 'spawn'] as const;
 export type SessionLaunchEdgeKind = (typeof sessionLaunchEdgeKinds)[number];
 
 /** One value per producer; a new producer widens this list (reads only widen, ADR 0075). */
-export const sessionLaunchEdgeEvidences = ['claude-tool-call'] as const;
+export const sessionLaunchEdgeEvidences = ['claude-tool-call', 'codex-spawn-output', 'opencode-task-part'] as const;
 export type SessionLaunchEdgeEvidence = (typeof sessionLaunchEdgeEvidences)[number];
 
 /** The detail contract's own interaction budget: a parent session never declares more edges. */
@@ -101,7 +101,7 @@ export interface SessionLaunchEdge {
   readonly childSourceSessionId: string | null;
   readonly evidence: SessionLaunchEdgeEvidence;
   readonly kind: SessionLaunchEdgeKind;
-  /** The native call id (a Claude `toolUseId`), unique within its parent session. */
+  /** The native call id (a Claude `toolUseId`, a Codex or OpenCode `call_id`), unique within its parent session. */
   readonly launchKey: string;
   readonly occurredAt: string;
   readonly parentSourceSessionId: string;
@@ -225,6 +225,45 @@ export const claudeLaunchEvidenceFromDetail = (
     edges: edges.slice(0, MAX_SESSION_LAUNCH_EDGES),
     parentSourceSessionId: sourceSessionId,
   };
+};
+
+/**
+ * The launch evidence of a parent whose harness records each launch as a native call (Codex, OpenCode).
+ * `complete` is what the reader knows of its own read; a launch that named no child, an edge the contract
+ * refuses or the edge budget also makes the capture partial. Null when the parent id itself is unusable.
+ */
+export const nativeLaunchEvidence = (input: {
+  readonly complete: boolean;
+  readonly evidence: SessionLaunchEdgeEvidence;
+  readonly launches: readonly {
+    readonly at: string;
+    readonly callId: string;
+    readonly childSourceSessionId: string | null;
+    readonly kind: SessionLaunchEdgeKind;
+  }[];
+  readonly parentSourceSessionId: string;
+}): SessionLaunchEvidence | null => {
+  const edges = new Map<string, SessionLaunchEdge>();
+  let { complete } = input;
+  for (const launch of input.launches) {
+    const edge = parseSessionLaunchEdge({
+      childSourceSessionId: launch.childSourceSessionId,
+      evidence: input.evidence,
+      kind: launch.kind,
+      launchKey: launch.callId,
+      occurredAt: launch.at,
+      parentSourceSessionId: input.parentSourceSessionId,
+    });
+    complete &&= edge !== null && (edge.childSourceSessionId !== null || edge.kind === 'message');
+    if (edge !== null && !edges.has(edge.launchKey)) {
+      edges.set(edge.launchKey, edge);
+    }
+  }
+  return parseSessionLaunchEvidence({
+    complete: complete && edges.size <= MAX_SESSION_LAUNCH_EDGES,
+    edges: [...edges.values()].slice(0, MAX_SESSION_LAUNCH_EDGES),
+    parentSourceSessionId: input.parentSourceSessionId,
+  });
 };
 
 /**

@@ -831,6 +831,29 @@ the recovered usage. Earlier revisions keep their original totals.
 This change leaves the store at schema 5 and triggers no migration or
 automatic snapshot. No manual cache deletion is needed.
 
+## Launch evidence for Codex and OpenCode (2026-12-23, plan 116 phase 1)
+
+No schema change and no new table. `session_launch_edges` already existed; it now
+also holds the launches Codex and OpenCode sessions declare. The first start does
+two things:
+
+1. **One re-read of the Claude, Codex and OpenCode histories.** Their collector
+   cache versions rise to 33, 35 and 23, because a cached entry now carries the
+   session's launches and, for Claude, the corrected agent start described
+   below. Cursor is not re-read.
+2. **Launch edges appear for Codex and OpenCode.** The Claude session detail also
+   says when a sidecar declares that another agent, not the session itself,
+   launched a child. A launch made
+   by a transcript that is no longer on disk cannot be recovered.
+
+No token, cost, round or tool count changes: the edges are not report data. The
+start, elapsed time and branch span of a few Claude agents do change. Their
+transcripts repeat commands queued in the parent session, sometimes days
+earlier, and these no longer date the agent.
+
+Rollback: an older binary ignores the newer cache versions, re-reads the
+histories and leaves the added edges in place without reading them.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the

@@ -1,6 +1,7 @@
 import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import { SessionDetailResponseSchema } from '@ai-usage/report-core/session-detail';
 import { SessionDetailRequestSchema } from '@ai-usage/report-core/session-detail-request';
+import { SessionLaunchesRequestSchema, SessionLaunchesResultSchema } from '@ai-usage/report-core/session-launch-query';
 import {
   type SessionCampaignChildrenResult,
   SessionCampaignChildrenResultSchema,
@@ -44,6 +45,7 @@ export const sessionCampaignChildrenRequestSchema = contractSchema(SessionCampai
 export const sessionNeighborRequestSchema = contractSchema(SessionNeighborTransportSchema.annotate({}));
 export const sessionLookupRequestSchema = contractSchema(SessionLookupRequestSchema.annotate({}));
 export const sessionDetailRequestSchema = contractSchema(SessionDetailRequestSchema.annotate({}));
+export const sessionLaunchesRequestSchema = contractSchema(SessionLaunchesRequestSchema.annotate({}));
 export const sessionVcsResolveRequestSchema = contractSchema(SessionVcsResolveRequestSchema.annotate({}));
 
 // The envelope checks JSON safety once. The shared result schemas check structure, and the
@@ -79,6 +81,7 @@ export const sessionCampaignChildrenOutputSchema = sessionQueryOutputSchema<Sess
 export const sessionNeighborOutputSchema = sessionQueryOutputSchema<SessionNeighborResult>(SessionNeighborResultSchema);
 export const sessionLookupOutputSchema = sessionQueryOutputSchema<SessionLookupResult>(SessionLookupResultSchema);
 export const sessionDetailResponseSchema = contractSchema(SessionDetailResponseSchema.annotate({}));
+export const sessionLaunchesResultSchema = contractSchema(SessionLaunchesResultSchema.annotate({}));
 export const sessionVcsResolveResponseSchema = contractSchema(SessionVcsResolveResponseSchema.annotate({}));
 
 export const sessionContract = {
@@ -102,6 +105,16 @@ export const sessionContract = {
   })
     .input(sessionDetailRequestSchema)
     .output(sessionDetailResponseSchema),
+  launches: rpcProcedure({
+    errors: localSessionErrors,
+    method: 'POST',
+    path: '/session/launches',
+    requestSize: 'bounded-rpc-json',
+    responseSize: 'bounded-json',
+    transport: 'query',
+  })
+    .input(sessionLaunchesRequestSchema)
+    .output(sessionLaunchesResultSchema),
   lookup: rpcProcedure({
     errors: exactSessionErrors,
     method: 'POST',

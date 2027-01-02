@@ -1,6 +1,11 @@
 import type { FocusedSupportResult } from '@ai-usage/report-core/focused-report-query';
 import type { UsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
 import type { ReportActivityRange, ReportActivitySelection } from '@ai-usage/report-core/report-activity-range';
+import {
+  MAX_SESSION_LAUNCH_QUERY_EDGES,
+  type SessionLaunchesRequest,
+  type SessionLaunchesResult,
+} from '@ai-usage/report-core/session-launch-query';
 import type { SkillObservationDataset } from '@ai-usage/report-core/skill-observation-summary';
 import { queryCurrentReportActivityRange } from '@ai-usage/report-data/report-activity-range';
 import {
@@ -17,6 +22,7 @@ import {
   queryCurrentServedReportRevisionBootstrap,
   queryLocalMergeBundle,
   queryLocalRowLastSeen,
+  querySessionLaunchEdges,
   queryUsageLocalMachine,
   queryUsageSyncFleet,
   type ServedReportRevisionManifest,
@@ -85,6 +91,11 @@ export interface UsageReadModel {
     input: UsageLocalRowIdentity,
     options?: UsageReadModelCallOptions,
   ) => Promise<string | null>;
+  /** The dated launches some parent sessions declared (ADR 0111). They are facts beside the rows, not a revision. */
+  readonly readSessionLaunches: (
+    request: SessionLaunchesRequest,
+    options?: UsageReadModelCallOptions,
+  ) => Promise<SessionLaunchesResult>;
   /**
    * The skill-observation fact family (ADR 0022), folded into its presented dataset.
    *
@@ -207,6 +218,22 @@ export const createSqliteUsageReadModel = (options: SqliteUsageReadModelOptions)
   readLocalMachine: (callOptions) => runReadEffect(queryUsageLocalMachine({ dbPath: options.dbPath }), callOptions),
   readLocalRowLastSeen: (input, callOptions) =>
     runReadEffect(queryLocalRowLastSeen({ dbPath: options.dbPath, ...input }), callOptions),
+  readSessionLaunches: (request, callOptions) =>
+    runReadEffect(
+      querySessionLaunchEdges({ dbPath: options.dbPath, ...request }).pipe(
+        Effect.map(({ edges, sessions, skipped, truncated }) => ({
+          incomplete: truncated || skipped > 0 || edges.length > MAX_SESSION_LAUNCH_QUERY_EDGES,
+          launches: edges
+            .slice(0, MAX_SESSION_LAUNCH_QUERY_EDGES)
+            .map(({ launchKey: _launchKey, ...launch }) => launch),
+          parents: sessions.map(({ complete, parentSourceSessionId }) => ({
+            complete,
+            sourceSessionId: parentSourceSessionId,
+          })),
+        })),
+      ),
+      callOptions,
+    ),
   readSkillObservations: (callOptions = {}) =>
     runReadEffect(
       querySkillObservationDataset({

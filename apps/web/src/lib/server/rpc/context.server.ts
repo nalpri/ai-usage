@@ -257,6 +257,11 @@ const createSessionDependencies = (): WebRpcRouterDependencies['session'] => ({
       const server = await import('../../../server/session-detail.server');
       return await server.getLocalSessionDetailForServer(input, undefined, abortOptions(signal));
     }),
+  readLaunches: async (input, signal) =>
+    await phaseBound(signal, async () => {
+      const server = await import('../../../server/usage-read-model-resolver.server');
+      return await (await server.resolveUsageReadModelForServer()).readSessionLaunches(input, abortOptions(signal));
+    }),
   resolveVcs: async (input, signal) =>
     await phaseBound(signal, async () => {
       const server = await import('../../../server/session-vcs.server');

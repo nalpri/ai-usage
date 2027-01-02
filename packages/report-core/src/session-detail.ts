@@ -164,14 +164,19 @@ export interface SessionDetailTurn {
 
 /**
  * How a child session was linked to this session. The evidence kind is part of
- * the fact: a Codex thread edge proves parentage but not the spawning turn,
- * while a Claude tool link names both.
+ * the fact: a Codex thread edge or an OpenCode parent id proves parentage but
+ * not the spawning turn, while a Claude tool link, a Codex spawn output and an
+ * OpenCode task part name both. `claude-agent-parent` marks a descendant whose
+ * sidecar names another agent of this session as the one that launched it.
  */
 export const sessionDetailChildEvidences = [
   'claude-agent-link',
   'claude-agent-meta',
+  'claude-agent-parent',
+  'codex-spawn-output',
   'codex-thread-edge',
   'opencode-session-parent',
+  'opencode-task-part',
 ] as const;
 export type SessionDetailChildEvidence = (typeof sessionDetailChildEvidences)[number];
 
@@ -206,8 +211,9 @@ export const sessionDetailCoverageReasons = [
   'child-metadata-unreadable',
   'child-result-missing',
   'harness-no-child-evidence',
-  'harness-no-spawn-evidence',
   'interaction-budget',
+  'interaction-target-unknown',
+  'launch-not-recorded',
   'prompt-body-budget',
   'prompt-budget',
   'record-budget',

@@ -113,7 +113,8 @@ over-emphasize it or build ROI/break-even features on top of it.
   paged campaigns, standalone sessions, and unresolved parent links.
 - Claude Code remains harness-asymmetric: use parent metadata when observed;
   the in-file `isSidechain` flag and `agent-*` convention alone do not establish
-  a parent. The Agent Map identifies unavailable or undeclared parents locally.
+  a parent. The Agent Map identifies unavailable or undeclared parents locally,
+  and draws recorded launches (plan 116).
 - Titles are already extracted per harness (Claude `ai-title` event, Codex
   `threads.title`, OpenCode `session.title`, Cursor `composerData.name`) and
   shown in Top Sessions. Campaigns reuses these published labels and existing

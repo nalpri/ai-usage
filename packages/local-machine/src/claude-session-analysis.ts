@@ -336,8 +336,9 @@ const readClaudeAgentMetas = (
       }
       agentMetas.push({
         agentId,
-        agentType: optionalString(parsed.agentType),
+        agentType: optionalString(parsed.agentType) ?? (parsed.isFork === true ? 'fork' : null),
         description: optionalString(parsed.description),
+        parentAgentId: optionalString(parsed.parentAgentId),
         toolUseId: optionalString(parsed.toolUseId),
         workflowRunId,
       });

@@ -14,6 +14,7 @@ import { completeSkillObservationCollection, type SkillObservation } from '@ai-u
 import { SKILL_OBSERVATION_OBSERVABLE_HARNESS_KEYS } from '@ai-usage/report-core/skill-observation-evidence';
 import {
   importLocalRows,
+  importSessionLaunchEvidence,
   importSkillObservations,
   publishServedReportRevision,
   updateUsageMachineLabel,
@@ -360,6 +361,57 @@ describe('SQLite usage read model skill observations', () => {
       reason: 'store-missing',
     });
     await expect(Bun.file(dbPath).exists()).resolves.toBe(false);
+  });
+});
+
+describe('session launches', () => {
+  test('answers the stored launches of the requested parents and names the captured ones', async () => {
+    const dbPath = await fixture();
+    await Effect.runPromise(
+      importSessionLaunchEvidence({
+        dbPath,
+        evidence: [
+          {
+            complete: false,
+            edges: [
+              {
+                childSourceSessionId: 'child-1',
+                evidence: 'codex-spawn-output',
+                kind: 'spawn',
+                launchKey: 'call-1',
+                occurredAt: '2026-06-11T08:05:00.000Z',
+                parentSourceSessionId: 'parent-1',
+              },
+            ],
+            parentSourceSessionId: 'parent-1',
+          },
+        ],
+        harnessKey: 'codex',
+        machineId: 'machine-a',
+        observedAt: '2026-06-11T09:00:00.000Z',
+      }),
+    );
+
+    const answer = await createSqliteUsageReadModel({ dbPath }).readSessionLaunches({
+      harnessKey: 'codex',
+      machineId: 'machine-a',
+      parentSourceSessionIds: ['parent-1', 'never-captured'],
+    });
+
+    // The native call id stays in the store, and a parent never captured is absent rather than empty.
+    expect(answer).toEqual({
+      incomplete: false,
+      launches: [
+        {
+          childSourceSessionId: 'child-1',
+          evidence: 'codex-spawn-output',
+          kind: 'spawn',
+          occurredAt: '2026-06-11T08:05:00.000Z',
+          parentSourceSessionId: 'parent-1',
+        },
+      ],
+      parents: [{ complete: false, sourceSessionId: 'parent-1' }],
+    });
   });
 });
 

@@ -17,7 +17,8 @@ import path from 'node:path';
 import { MAX_CLAUDE_RECORDS } from '@ai-usage/local-machine/claude-session-facts';
 import { LocalHistoryError, type LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
-import { OPENCODE_SCHEMA_SQL } from '@ai-usage/local-machine/opencode-schema';
+import { openCodeLaunchQueries } from '@ai-usage/local-machine/opencode-launches';
+import { OPENCODE_SCHEMA_SQL, type OpenCodeSchemaKind } from '@ai-usage/local-machine/opencode-schema';
 import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { MAX_SKILL_OBSERVATIONS_PER_SESSION } from '@ai-usage/report-core/skill-observation';
@@ -134,6 +135,13 @@ const writeOpenCodeSchema = (storage: TestMemoryStorage, dbPath: string, tables:
   );
 };
 
+/** No recorded launch: only a parent session's database is asked, and the launch reads have their own tests. */
+const writeOpenCodeLaunches = (storage: TestMemoryStorage, dbPath: string, kind: OpenCodeSchemaKind) => {
+  for (const sql of openCodeLaunchQueries(kind, new Set(), 'every-parent')) {
+    storage.writeDatabaseRows(dbPath, sql, [], [100_000]);
+  }
+};
+
 const writeOpenCodeLegacyTables = (storage: TestMemoryStorage, dbPath: string, fixture: OpenCodeTableFixture) => {
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_SESSION_SQL, fixture.sessions);
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_TOOL_COUNT_SQL, fixture.tools ?? []);
@@ -142,6 +150,7 @@ const writeOpenCodeLegacyTables = (storage: TestMemoryStorage, dbPath: string, f
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_MALFORMED_MESSAGE_SQL, fixture.malformedMessageRows ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_LEGACY_UNRECOGNIZED_ROLE_SQL, fixture.unrecognizedTypes ?? []);
   storage.writeDatabaseRows(dbPath, openCodeLegacySkillPartSql(MAX_OPENCODE_SKILL_PARTS), fixture.skillParts ?? []);
+  writeOpenCodeLaunches(storage, dbPath, 'legacy');
 };
 
 const writeOpenCodeV2Tables = (storage: TestMemoryStorage, dbPath: string, fixture: OpenCodeTableFixture) => {
@@ -152,6 +161,7 @@ const writeOpenCodeV2Tables = (storage: TestMemoryStorage, dbPath: string, fixtu
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_MALFORMED_MESSAGE_SQL, fixture.malformedMessageRows ?? []);
   storage.writeDatabaseRows(dbPath, OPENCODE_V2_UNRECOGNIZED_TYPE_SQL, fixture.unrecognizedTypes ?? []);
   storage.writeDatabaseRows(dbPath, openCodeV2SkillPartSql(MAX_OPENCODE_SKILL_PARTS), fixture.skillParts ?? []);
+  writeOpenCodeLaunches(storage, dbPath, 'v2');
 };
 
 const writeOpenCodeLegacyDatabase = (storage: TestMemoryStorage, dbPath: string, fixture: OpenCodeTableFixture) => {
@@ -2240,7 +2250,7 @@ describe('one collection cache entry contract: a warm pass returns what the cold
   });
 
   test.each([
-    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 22 },
+    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 23 },
     { collect: collectCursorResult(), fileName: 'cursor-db-cache.json', input: CURSOR_DB, version: 12 },
   ])(
     'ignores a $fileName written at the version before $version and replaces it',

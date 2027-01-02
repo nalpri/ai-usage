@@ -54,13 +54,20 @@ export const campaignViewportHeight = ({
   hostTop,
   innerHeight,
   innerWidth,
+  minimumShare = 0,
 }: {
   readonly hostTop: number;
   readonly innerHeight: number;
   readonly innerWidth: number;
+  /** A list the reader works in keeps this share of the window, even when it starts far down the page. */
+  readonly minimumShare?: number | undefined;
 }): number => {
   const reserve = innerWidth < 768 ? 88 : 40;
-  return Math.max(220, Math.floor(innerHeight - Math.max(0, hostTop) - reserve));
+  return Math.max(
+    220,
+    Math.floor(innerHeight * minimumShare),
+    Math.floor(innerHeight - Math.max(0, hostTop) - reserve),
+  );
 };
 
 export const campaignAnchorFor = (
@@ -113,23 +120,23 @@ export const createCampaignAcquisitionBudget = () => {
   let remaining = 2;
   let fillLimit: number | undefined;
   let filled = 0;
-  let previousFillHeight = -1;
+  let previousFill = -1;
   return {
     advance: (): void => {
       remaining = 2;
       fillLimit = undefined;
       filled = 0;
-      previousFillHeight = -1;
+      previousFill = -1;
     },
     run: (
       acquire: (() => boolean | undefined) | undefined,
-      geometry?: { viewport: number; total: number },
+      geometry?: { viewport: number; total: number; loaded?: number | undefined },
     ): boolean => {
       const limit = fillLimit ?? Math.ceil((geometry?.viewport ?? 0) / 44);
       const fill =
         geometry !== undefined &&
         geometry.total < geometry.viewport &&
-        geometry.total > previousFillHeight &&
+        (geometry.loaded ?? geometry.total) > previousFill &&
         filled < limit;
       if (!acquire || (!fill && remaining === 0)) {
         return false;
@@ -142,7 +149,7 @@ export const createCampaignAcquisitionBudget = () => {
         // projections cannot renew this allowance, and the usual two-page lookahead stays separate.
         fillLimit = limit;
         filled += 1;
-        previousFillHeight = geometry.total;
+        previousFill = geometry.loaded ?? geometry.total;
       } else {
         remaining -= 1;
       }

@@ -85,6 +85,8 @@ const detailUnavailable = {
   reason: 'history-unavailable' as const,
   status: 'unavailable' as const,
 };
+const launchesRequest = { harnessKey: 'codex' as const, machineId: 'machine-a', parentSourceSessionIds: ['parent-1'] };
+const noLaunches = { incomplete: false, launches: [], parents: [] };
 const vcsUnavailable = { reason: 'not-local' as const, status: 'unavailable' as const };
 
 const catchError = async (operation: Promise<unknown>): Promise<unknown> => {
@@ -123,6 +125,7 @@ describe('Session RPC server adapter', () => {
       const client = createRouterClient(
         createSessionRpcRouter({
           getDetail: async () => detailUnavailable,
+          readLaunches: async () => noLaunches,
           resolveVcs: async () => vcsUnavailable,
           runRevisionQuery: (_kind, request) => {
             calls.push(request);
@@ -142,6 +145,7 @@ describe('Session RPC server adapter', () => {
     const client = createRouterClient(
       createSessionRpcRouter({
         getDetail: async () => detailUnavailable,
+        readLaunches: async () => noLaunches,
         resolveVcs: async () => vcsUnavailable,
         runRevisionQuery: () => {
           calls++;
@@ -169,12 +173,16 @@ describe('Session RPC server adapter', () => {
     expect(calls).toBe(0);
   });
 
-  test('routes all five procedures through their narrow deep ports with canonical inputs', async () => {
+  test('routes its procedures through their narrow deep ports with canonical inputs', async () => {
     const calls: Array<{ kind: string; request: unknown; signal: AbortSignal | undefined }> = [];
     const dependencies: SessionRpcDependencies = {
       getDetail: (request, signal) => {
         calls.push({ kind: 'detail', request, signal });
         return Promise.resolve(detailUnavailable);
+      },
+      readLaunches: (request, signal) => {
+        calls.push({ kind: 'launches', request, signal });
+        return Promise.resolve(noLaunches);
       },
       resolveVcs: (request, signal) => {
         calls.push({ kind: 'vcs', request, signal });
@@ -206,7 +214,16 @@ describe('Session RPC server adapter', () => {
       vcsUnavailable,
     );
 
-    expect(calls.map(({ kind }) => kind)).toEqual(['sessions', 'campaign-children', 'neighbors', 'detail', 'vcs']);
+    expect(await call(router.launches, launchesRequest, { signal: controller.signal })).toEqual(noLaunches);
+
+    expect(calls.map(({ kind }) => kind)).toEqual([
+      'sessions',
+      'campaign-children',
+      'neighbors',
+      'detail',
+      'vcs',
+      'launches',
+    ]);
     expect(calls.every(({ signal }) => signal === controller.signal)).toBe(true);
     expect(calls[0]?.request).toEqual(query);
   });
@@ -214,6 +231,7 @@ describe('Session RPC server adapter', () => {
   test('preserves exact-query protocol error envelopes and rejects stale identities', async () => {
     const incompatibleRouter = createSessionRpcRouter({
       getDetail: async () => detailUnavailable,
+      readLaunches: async () => noLaunches,
       resolveVcs: async () => vcsUnavailable,
       runRevisionQuery: async () => ({ ...pageEnvelope(), revision: 'stale-revision' }),
     });
@@ -246,6 +264,7 @@ describe('Session RPC server adapter', () => {
     let invocation = 0;
     const protocolErrorRouter = createSessionRpcRouter({
       getDetail: async () => detailUnavailable,
+      readLaunches: async () => noLaunches,
       resolveVcs: async () => vcsUnavailable,
       runRevisionQuery: () => {
         invocation += 1;
@@ -261,6 +280,7 @@ describe('Session RPC server adapter', () => {
     const privatePath = '/private/home/history.jsonl';
     const router = createSessionRpcRouter({
       getDetail: () => Promise.reject(new Error(privatePath)),
+      readLaunches: () => Promise.reject(new Error(privatePath)),
       resolveVcs: async () => ({ repositoryUrl: `file://${privatePath}`, status: 'available' }),
       runRevisionQuery: () => Promise.reject(new Error(privatePath)),
     });
@@ -278,6 +298,10 @@ describe('Session RPC server adapter', () => {
     const vcsError = requireOrpcError(await catchError(call(router.vcs, { revision: query.revision, rowId: 'row-1' })));
     expect(vcsError.code).toBe('Unavailable');
     expect(vcsError.message).not.toContain(privatePath);
+
+    const launchesError = requireOrpcError(await catchError(call(router.launches, launchesRequest)));
+    expect(launchesError.code).toBe('Unavailable');
+    expect(launchesError.message).not.toContain(privatePath);
   });
 
   test('forwards cancellation without translating it to a public domain error', async () => {
@@ -290,6 +314,7 @@ describe('Session RPC server adapter', () => {
     });
     const router = createSessionRpcRouter({
       getDetail: async () => detailUnavailable,
+      readLaunches: async () => noLaunches,
       resolveVcs: async () => vcsUnavailable,
       runRevisionQuery: async (_kind, _request, signal) => {
         receivedSignal = signal;
@@ -319,6 +344,7 @@ describe('Session RPC server adapter', () => {
     });
     const router = createSessionRpcRouter({
       getDetail: async () => detailUnavailable,
+      readLaunches: async () => noLaunches,
       resolveVcs: async () => vcsUnavailable,
       runRevisionQuery: async (_kind, _request, signal) => {
         invocation += 1;
@@ -345,6 +371,7 @@ describe('Session RPC server adapter', () => {
   test('preserves unavailable trust semantics from detail and VCS owners', async () => {
     const router = createSessionRpcRouter({
       getDetail: async () => detailUnavailable,
+      readLaunches: async () => noLaunches,
       resolveVcs: async () => vcsUnavailable,
       runRevisionQuery: async () => pageEnvelope(),
     });
@@ -369,6 +396,7 @@ describe('Session RPC server adapter', () => {
     const kinds: string[] = [];
     const router = createSessionRpcRouter({
       getDetail: async () => detailUnavailable,
+      readLaunches: async () => noLaunches,
       resolveVcs: async () => vcsUnavailable,
       runRevisionQuery: (kind) => {
         kinds.push(kind);

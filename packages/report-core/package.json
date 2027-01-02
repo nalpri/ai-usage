@@ -42,6 +42,7 @@
     "./skill-observation-summary": "./src/skill-observation-summary.ts",
     "./session-detail": "./src/session-detail.ts",
     "./session-detail-request": "./src/session-detail-request.ts",
+    "./session-launch-query": "./src/session-launch-query.ts",
     "./session-lineage": "./src/session-lineage.ts",
     "./schema-boundary": "./src/schema-boundary.ts",
     "./served-revision": "./src/served-revision.ts",

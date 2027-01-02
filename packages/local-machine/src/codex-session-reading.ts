@@ -445,29 +445,30 @@ export const readCodexThreadMetadataForId = (
     return codexThreadMetadataFromRow(row, codexParentsFromEdges(edges).get(sessionId) ?? null);
   });
 
-/** The child threads the state database links to one session, labelled with their nicknames. */
+/** The child threads the state database links to one session, with the nickname and agent path of each. */
 export const readCodexChildLinks = (
   database: LocalHistoryDatabase,
   sessionId: string,
 ): Effect.Effect<CodexChildLinks, LocalHistoryError> =>
   Effect.gen(function* () {
     const edges = yield* database.all<CodexThreadSpawnEdgeRow>(THREAD_CHILDREN_FOR_PARENT_SQL, [sessionId]);
-    const nicknames = new Map<string, string | null>();
+    const threads = new Map<string, CodexThreadMetadata | null>();
     for (const edge of edges) {
       const child = edge.child;
-      if (!child || nicknames.has(child) || nicknames.size >= CODEX_DETAIL_MAX_CHILDREN) {
+      if (!child || threads.has(child) || threads.size >= CODEX_DETAIL_MAX_CHILDREN) {
         continue;
       }
       const rows = yield* database.all<CodexThreadMetadataRow>(THREAD_METADATA_FOR_ID_SQL, [child]);
       const row = rows[0];
-      const metadata = rows.length === 1 && row ? codexThreadMetadataFromRow(row, sessionId) : null;
-      nicknames.set(child, metadata?.agentNickname ?? null);
+      threads.set(child, rows.length === 1 && row ? codexThreadMetadataFromRow(row, sessionId) : null);
     }
-    return codexChildLinksFromEdges(sessionId, edges, nicknames, CODEX_DETAIL_MAX_CHILDREN);
+    return codexChildLinksFromEdges(sessionId, edges, threads, CODEX_DETAIL_MAX_CHILDREN);
   });
 
 /** Child discovery when the state database exists but could not be opened or queried. */
 export const codexChildLinksUnreadable = (): CodexChildLinks => ({
   childDiscovery: { omittedCount: null, reasons: ['thread-metadata-unreadable'], status: 'unavailable' },
   children: [],
+  childrenOmitted: false,
+  threads: [],
 });

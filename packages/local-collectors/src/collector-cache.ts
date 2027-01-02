@@ -7,6 +7,7 @@ import {
 } from '@ai-usage/local-machine/errors';
 import type { LocalHistoryFileMetadata, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { isRecord } from '@ai-usage/report-core/datasets';
+import { parseSessionLaunchEvidence, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import { isSessionVcsContext } from '@ai-usage/report-core/session-vcs';
 import { parseSkillObservation, type SkillObservation } from '@ai-usage/report-core/skill-observation';
 import { isOriginProvenanceKind, isSessionOrigin } from '@ai-usage/report-core/types';
@@ -379,13 +380,15 @@ export const MAX_UNRECOGNIZED_DATABASE_TYPES = 8;
  * such counter (plan 159 design decision 4), so its entries stay `CollectedDatabaseReading`.
  */
 export interface CountedDatabaseReading extends CollectedDatabaseReading {
+  /** The dated launches of the database's parent sessions (ADR 0111); not report data. */
+  launchEvidence: SessionLaunchEvidence[];
   /** Records of a type (or role) the reader does not know; nothing collected depends on them. */
   unrecognizedRecords: number;
   /** Their reduced type names, at most `MAX_UNRECOGNIZED_DATABASE_TYPES`. */
   unrecognizedTypes: string[];
 }
 
-/** A stored counted reading, or null when any part of it, the two counts included, is invalid. */
+/** A stored counted reading, or null when any part of it, the counts and launches included, is invalid. */
 export const reviveCountedDatabaseReading = (value: unknown): CountedDatabaseReading | null => {
   const reading = reviveCollectedDatabaseReading(value);
   if (!(reading && isRecord(value))) {
@@ -393,10 +396,18 @@ export const reviveCountedDatabaseReading = (value: unknown): CountedDatabaseRea
   }
   const unrecognizedRecords = parseNonNegativeSafeInteger(value.unrecognizedRecords);
   const unrecognizedTypes = parseUnrecognizedTypeNames(value.unrecognizedTypes, MAX_UNRECOGNIZED_DATABASE_TYPES);
-  if (!(unrecognizedRecords.ok && unrecognizedTypes !== null)) {
+  if (!(unrecognizedRecords.ok && unrecognizedTypes !== null && Array.isArray(value.launchEvidence))) {
     return null;
   }
-  return { ...reading, unrecognizedRecords: unrecognizedRecords.value, unrecognizedTypes };
+  const launchEvidence: SessionLaunchEvidence[] = [];
+  for (const stored of value.launchEvidence) {
+    const evidence = parseSessionLaunchEvidence(stored);
+    if (evidence === null) {
+      return null;
+    }
+    launchEvidence.push(evidence);
+  }
+  return { ...reading, launchEvidence, unrecognizedRecords: unrecognizedRecords.value, unrecognizedTypes };
 };
 
 /**

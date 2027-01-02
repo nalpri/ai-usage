@@ -77,6 +77,30 @@ test('discovers Campaigns from the report and shows observed hierarchy and overl
   await expect(node(page, NESTED_TITLE)).toBeVisible();
 });
 
+test('dates each launch on its parent and names the evidence of the lane in focus', async ({ page }) => {
+  await openCampaigns(page);
+  await expect(page.locator('[data-campaign-link-tiers]')).toHaveText(
+    'Loaded sessions: 3 recorded launches · 1 child without a launch time',
+  );
+  await expect(node(page, NESTED_TITLE)).toHaveAttribute('data-link', 'launch-recorded');
+  await expect(node(page, NESTED_TITLE).locator('[data-campaign-connector="land"]')).toHaveCount(1);
+  await expect(node(page, 'Review forecast changes')).toHaveAttribute('data-link', 'parent-declared');
+  await expect(node(page, 'Review forecast changes').locator('[data-campaign-connector="land"]')).toHaveCount(0);
+
+  const readout = page.locator('[data-campaign-readout]');
+  await openSessionButton(page, 'Implement market ingestion').focus();
+  await expect(readout).toContainText(
+    'Launch recorded 06-11 08:07:00 UTC, first recorded activity 3m later, by Build forecast model',
+  );
+  await expect(readout).toContainText('1 follow-up message');
+
+  // Following the rows leaves out the root, which was already running before the first launch.
+  const shown = page.locator('[data-campaign-window]');
+  await expect(shown).toHaveText('06-11 08:04:58 → 06-11 09:15:00 UTC');
+  await page.getByRole('button', { name: 'Whole campaign', exact: true }).click();
+  await expect(shown).toHaveText('06-11 08:00:00 → 06-11 09:20:00 UTC');
+});
+
 test('opens an individual nested session with the keyboard and restores focus after its details close', async ({
   page,
 }) => {
@@ -98,6 +122,10 @@ test('restores a partially visible clicked session without moving the map and st
 }) => {
   await openCampaigns(page);
   const viewport = page.locator('[data-campaign-scroll="map"]');
+  // Five lanes fit in the map. A short scroller stands in for the long campaigns that do not.
+  await page.addStyleTag({
+    content: '[data-campaign-scroll="map"] { height: 130px !important; min-height: 0 !important; }',
+  });
   const trigger = openSessionButton(page, 'Define the data model');
   await viewport.scrollIntoViewIfNeeded();
   const viewportBox = await viewport.boundingBox();
