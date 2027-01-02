@@ -91,6 +91,22 @@ const openSettledProductionReport = async (page: Page, url = '/'): Promise<void>
   }
 };
 
+/**
+ * Takes a text as the search, once its suggestions are there. The field asks for them a moment after the last key. Without
+ * the wait, a busy machine asks for them and a quick one does not, and no number of questions is right.
+ */
+const searchFor = async (page: Page, text: string): Promise<void> => {
+  const search = page.getByRole('combobox', {
+    name: 'Filter sessions by title, project, model, provider, or harness',
+  });
+  const suggestions = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === pathOf('report/focusedBreakdown'),
+  );
+  await search.fill(text);
+  await suggestions;
+  await search.press('Enter');
+};
+
 const rewriteDateDomainFirst = (value: unknown, first: string): number => {
   if (Array.isArray(value)) {
     let rewritten = 0;
@@ -318,14 +334,10 @@ test('reuses the current revision bootstrap across Sessions filter and sort with
   trace.checkpoint('session-actions');
   browserBootstrapRequests.length = 0;
 
-  const search = page.getByRole('combobox', {
-    name: 'Filter sessions by title, project, model, provider, or harness',
-  });
   const filteredSessionsResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === SESSION_PAGE_PATH,
   );
-  await search.fill('codex');
-  await search.press('Enter');
+  await searchFor(page, 'codex');
   await filteredSessionsResponse;
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('codex');
   await expect.poll(() => browserBootstrapRequests.length).toBe(0);
@@ -345,8 +357,13 @@ test('reuses the current revision bootstrap across Sessions filter and sort with
   await expect.poll(() => trace.counts('session-actions').operations['session/page'] ?? 0).toBe(2);
   expect(browserBootstrapRequests).toHaveLength(0);
   const counts = trace.counts('session-actions');
-  // Search changes the scene selection. Sorting only changes the Sessions page.
-  expect(counts.operations).toEqual({ 'report/activityRange': 1, 'report/focusedOverview': 1, 'session/page': 2 });
+  // Search asks for suggestions and changes the scene selection. Sorting only changes the Sessions page.
+  expect(counts.operations).toEqual({
+    'report/activityRange': 1,
+    'report/focusedBreakdown': 1,
+    'report/focusedOverview': 1,
+    'session/page': 2,
+  });
   writeCharacterization('sessions-filter-sort', counts);
   trace.dispose();
 });
@@ -424,14 +441,10 @@ test('records filter range sort and history request counts', async ({ page }) =>
   await workspace.evaluate((element) => element.setAttribute('data-test-workspace', 'history'));
   trace.checkpoint('filter-range-sort-history');
 
-  const search = page.getByRole('combobox', {
-    name: 'Filter sessions by title, project, model, provider, or harness',
-  });
   const filteredSessionsResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === SESSION_PAGE_PATH,
   );
-  await search.fill('codex');
-  await search.press('Enter');
+  await searchFor(page, 'codex');
   await filteredSessionsResponse;
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('codex');
   await expect(page.locator('[data-report-refresh-pending]')).toHaveCount(0);
@@ -463,9 +476,10 @@ test('records filter range sort and history request counts', async ({ page }) =>
   const counts = trace.counts('filter-range-sort-history');
   // Filter, sort, and range have distinct semantic query identities. History reuses those
   // completed entries without another Sessions request. The scene reads
-  // activity once for the text filter and once for the new period.
+  // activity once for the text filter and once for the new period. The breakdown is the suggestions.
   expect(counts.operations).toEqual({
     'report/activityRange': 2,
+    'report/focusedBreakdown': 1,
     'report/focusedOverview': 2,
     'session/page': 3,
   });
