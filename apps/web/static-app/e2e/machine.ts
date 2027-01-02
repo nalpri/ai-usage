@@ -8,18 +8,16 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { DelegationReviewResult } from '@ai-usage/report-core/delegation-contracts';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { createStore, LOCAL_MACHINE, publishReport, storeSessions, upgradeStore } from './report-fixture';
+import { candidateDirectory, REPOSITORY_DIRECTORY } from './programs';
+import { createStore, expireReport, LOCAL_MACHINE, publishReport, storeSessions, upgradeStore } from './report-fixture';
 import { passProducers } from './skills-fixture';
-import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
+import { type Store, storeAt } from './store';
 import { type CommandRecord, followTasks, recordOf, type TaskOf } from './work-fixture';
 
 /**
  * A machine that nothing else uses: a home and an installation of their own, and the programs of a candidate that run in
  * them. Its clients and its `gh` are scripts that answer what a test wrote down, so nothing leaves the machine.
  */
-
-export const ENGINES = ['Rust', 'TypeScript'] as const;
-export type EngineKind = (typeof ENGINES)[number];
 
 /** The identity in the settings of the machine. */
 const MACHINE_ID = '10000000-0000-4000-8000-000000000001';
@@ -229,6 +227,7 @@ export class Machine {
   readonly origin: string;
   readonly #programs = new Map<'engine' | 'web', ChildProcess>();
   readonly #root: string;
+  readonly #store: Store;
   readonly #storePath: string;
 
   private constructor(root: string, port: number) {
@@ -246,7 +245,7 @@ export class Machine {
       AI_USAGE_TEMP_ROOT: at('temporary'),
       CODEX_HOME: at('home/.codex'),
       HOME: this.home,
-      // The TypeScript engine tells every step of a run otherwise.
+      // An engine tells of every run otherwise.
       LOG_LEVEL: 'error',
       PATH: at('programs'),
       PORT: String(port),
@@ -257,6 +256,7 @@ export class Machine {
       XDG_DATA_HOME: at('home/.local/share'),
       XDG_STATE_HOME: at('home/.local/state'),
     };
+    this.#store = storeAt(this.#storePath, this.environment);
   }
 
   static async create(parent = tmpdir()): Promise<Machine> {
@@ -379,18 +379,18 @@ export class Machine {
   }
 
   /** Puts into the store what a fixture has of now. */
-  async store(fixture: (dbPath: string, now: Date) => Promise<void>): Promise<void> {
-    await fixture(this.#storePath, new Date());
+  async store(fixture: (store: Store, now: Date) => Promise<void>): Promise<void> {
+    await fixture(this.#store, new Date());
   }
 
   /** A store that has no report yet. */
   async createStore(): Promise<void> {
-    await createStore(this.#storePath, new Date());
+    await createStore(this.#store, new Date());
   }
 
   /** Each producer has just read every history, and found no use of a Skill. */
   async passProducers(): Promise<void> {
-    await passProducers(this.#storePath, new Date());
+    await passProducers(this.#store, new Date());
   }
 
   /** The store as a later version of the application leaves it. */
@@ -401,28 +401,22 @@ export class Machine {
   /** Sessions of now that the engine has not published yet. */
   async collect(sessions: (now: Date) => readonly UsageRowWithOptionalSource[]): Promise<void> {
     const now = new Date();
-    await storeSessions(this.#storePath, now, sessions(now));
+    await storeSessions(this.#store, now, sessions(now));
   }
 
-  /** Publishes a report of now. The one before, if there is one, can be read until `expiresAt` of its own publication. */
-  async publish(
-    revision: string,
-    sessions: (now: Date) => readonly UsageRowWithOptionalSource[],
-    expiresAt?: Date,
-  ): Promise<void> {
+  /** Publishes a report of now, and gives its revision. Once there is another one, it can be read until `expiresAt`. */
+  async publish(sessions: (now: Date) => readonly UsageRowWithOptionalSource[], expiresAt?: Date): Promise<string> {
     const now = new Date();
-    await publishReport({
-      dbPath: this.#storePath,
-      ...(expiresAt === undefined ? {} : { expiresAt }),
-      now,
-      revision,
-      sessions: sessions(now),
-    });
+    const revision = await publishReport(this.#store, now, sessions(now));
+    if (expiresAt !== undefined) {
+      expireReport(this.#storePath, revision, expiresAt);
+    }
+    return revision;
   }
 
   /** Tasks that the operator follows. */
   async follow(tasks: readonly TaskOf[]): Promise<void> {
-    await followTasks(this.#storePath, new Date(), tasks, MACHINE_ID);
+    await followTasks(this.#store, new Date(), tasks, MACHINE_ID);
   }
 
   /** What the store has of a command that a page sent. */
@@ -430,13 +424,9 @@ export class Machine {
     return recordOf(this.#storePath, commandId);
   }
 
-  async startEngine(kind: EngineKind): Promise<void> {
-    const command: readonly [string, ...string[]] =
-      kind === 'Rust'
-        ? [path.join(candidateDirectory(), 'bin/ai-usage-engine')]
-        : [process.execPath, '--no-env-file', path.join(REPOSITORY_DIRECTORY, 'apps/usage-engine/src/main.ts')];
-    this.#start('engine', [...command, 'serve']);
-    await until(() => existsSync(path.join(this.#root, 'state/rendezvous.json')), `The ${kind} engine`);
+  async startEngine(): Promise<void> {
+    this.#start('engine', ['serve']);
+    await until(() => existsSync(path.join(this.#root, 'state/rendezvous.json')), 'The engine');
   }
 
   async stopEngine(): Promise<void> {
@@ -445,7 +435,7 @@ export class Machine {
 
   /** On the same port each time, as the pages that are open expect it. */
   async startWeb(mode: Readonly<Record<string, string>> = {}): Promise<void> {
-    this.#start('web', webCommand(), mode);
+    this.#start('web', [], mode);
     const isAnswering = async (): Promise<boolean> =>
       await fetch(`${this.origin}/quotas`).then(
         (response) => response.ok,
@@ -511,17 +501,13 @@ export class Machine {
     return existsSync(notes) ? (await readFile(notes, 'utf8')).trim().split('\n') : [];
   }
 
-  #start(
-    name: 'engine' | 'web',
-    [program, ...args]: readonly string[],
-    mode: Readonly<Record<string, string>> = {},
-  ): void {
-    if (program === undefined || this.#programs.has(name)) {
+  #start(name: 'engine' | 'web', args: readonly string[], mode: Readonly<Record<string, string>> = {}): void {
+    if (this.#programs.has(name)) {
       throw new Error(`The ${name} runs already.`);
     }
     this.#programs.set(
       name,
-      spawn(program, args, {
+      spawn(path.join(candidateDirectory(), 'bin', `ai-usage-${name}`), args, {
         cwd: this.#root,
         env: { ...this.environment, ...mode },
         stdio: ['ignore', 'ignore', 'inherit'],

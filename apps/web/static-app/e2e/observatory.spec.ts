@@ -5,8 +5,8 @@ const FILTER = 'Filter sessions by title, project, model, provider, or harness';
 
 /** Every shape of the drawing for the last 30 days: a node for each name, and a ribbon for each way between two. */
 const NODES = [
-  'atlas: 83,000 tokens',
-  'beacon: 90,000 tokens',
+  'atlas — Machine one: 83,000 tokens',
+  'beacon — Machine two: 90,000 tokens',
   'claude-opus-4-6: 90,000 tokens',
   'Fresh input: 166,000 tokens',
   'gpt-5.4: 75,000 tokens',
@@ -14,9 +14,9 @@ const NODES = [
   'Output: 7,000 tokens',
 ];
 const RIBBONS = [
-  'atlas → gpt-5.4: 75,000 tokens',
-  'atlas → kimi-k2: 8,000 tokens',
-  'beacon → claude-opus-4-6: 90,000 tokens',
+  'atlas — Machine one → gpt-5.4: 75,000 tokens',
+  'atlas — Machine one → kimi-k2: 8,000 tokens',
+  'beacon — Machine two → claude-opus-4-6: 90,000 tokens',
   'claude-opus-4-6 → Fresh input: 88,000 tokens',
   'claude-opus-4-6 → Output: 2,000 tokens',
   'gpt-5.4 → Fresh input: 71,000 tokens',
@@ -68,9 +68,9 @@ test('the Observatory opens at its address and draws where the tokens went', asy
   await page.getByText('Exact flow values', { exact: true }).press('Enter');
   await expect(values(page)).toBeVisible();
   expect(await rows(page)).toEqual([
-    ['atlas', 'gpt-5.4', '71000', '0', '0', '4000', '75000'],
-    ['atlas', 'kimi-k2', '7000', '0', '0', '1000', '8000'],
-    ['beacon', 'claude-opus-4-6', '88000', '0', '0', '2000', '90000'],
+    ['atlas — Machine one', 'gpt-5.4', '71000', '0', '0', '4000', '75000'],
+    ['atlas — Machine one', 'kimi-k2', '7000', '0', '0', '1000', '8000'],
+    ['beacon — Machine two', 'claude-opus-4-6', '88000', '0', '0', '2000', '90000'],
   ]);
 });
 
@@ -81,7 +81,7 @@ test('the period and the filters of the address choose the tokens', async ({ pag
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL('/observatory?q=step&range=all');
   await expect(flow(page)).toContainText('480k observed tokens across 160 sessions.');
-  expect(await drawn(drawing(page).locator('path'))).toContain('cellar → gpt-5.4: 480,000 tokens');
+  expect(await drawn(drawing(page).locator('path'))).toContain('cellar — Machine one → gpt-5.4: 480,000 tokens');
   await page.reload();
   await answersReader(page);
   await expect(flow(page)).toContainText('480k observed tokens across 160 sessions.');
@@ -102,7 +102,7 @@ test('the Observatory leads to the campaigns of the same period', async ({ page 
 test('on a phone the drawing moves in its own place, by the keyboard too', async ({ page }) => {
   await page.setViewportSize({ height: 844, width: 390 });
   await open(page, '/observatory?range=all');
-  expect(await drawn(drawing(page).locator('path'))).toContain('routine → gpt-5.4: 9,664,000 tokens');
+  expect(await drawn(drawing(page).locator('path'))).toContain('routine — Machine one → gpt-5.4: 9,664,000 tokens');
   const place = page.getByRole('region', { name: 'Scrollable token flow diagram' });
   await place.focus();
   await page.keyboard.press('ArrowRight');

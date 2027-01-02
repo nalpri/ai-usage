@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { cards, FAR, readFar, showsTitles, titlesFromStartToEnd, wheelUntilLoaded } from './campaign-list';
-import { answersReader, test } from './quiet-page';
+import { answersReader, newestRevision, test } from './quiet-page';
 import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS, STEPS } from './report-fixture';
 
 const PARSER = 'machine-one:codex:parser';
@@ -23,7 +23,7 @@ const open = async (page: Page, address = '/campaigns'): Promise<void> => {
   expect(response?.status()).toBe(200);
   await expect(page.locator('main[data-route-shell="campaigns"]')).toHaveAttribute(
     'data-report-revision',
-    'revision-one',
+    await newestRevision(page),
   );
 };
 
@@ -39,7 +39,7 @@ test('Campaigns opens at its address with the newest first, and the map of the f
   await expect(campaigns(page)).toContainText('End of results · 3 campaigns');
   await showsTitles(page, ['Rebuild the parser', 'The spring release', 'Read the logs']);
   await expect(card(page, PARSER)).toHaveAttribute('aria-pressed', 'true');
-  await expect(card(page, PARSER)).toContainText('atlas · Codex');
+  await expect(card(page, PARSER)).toContainText('atlas — Machine one · Codex');
   await expect(card(page, LOGS)).toContainText('≥');
 
   await expect(agents(page).getByRole('heading', { name: 'Rebuild the parser' })).toBeVisible();
@@ -144,7 +144,7 @@ test('the filters of the address choose the campaigns, and each can be taken awa
 
   await open(page, '/campaigns?harness=OpenCode');
   await showsTitles(page, ['Read the logs']);
-  await open(page, `/campaigns?range=90d&filters=${encodeURIComponent('{"project":"cellar"}')}`);
+  await open(page, `/campaigns?range=90d&filters=${encodeURIComponent('{"project":"source:machine-one|cellar"}')}`);
   await expect(campaigns(page)).toContainText('1 of 1 campaigns · most recent first');
   await showsTitles(page, ['Move the store']);
 });
@@ -243,8 +243,12 @@ test('the timeline has the same campaigns by project, and the address keeps the 
     .click();
   await expect(page).toHaveURL('/campaigns?campaignView=timeline');
   const timeline = page.getByRole('region', { name: 'Project timeline' });
-  await expect(timeline.getByRole('button', { name: 'Collapse project atlas 2 campaigns shown here' })).toBeVisible();
-  await expect(timeline.getByRole('button', { name: 'Collapse project beacon 1 campaign shown here' })).toBeVisible();
+  await expect(
+    timeline.getByRole('button', { name: 'Collapse project atlas — Machine one 2 campaigns shown here' }),
+  ).toBeVisible();
+  await expect(
+    timeline.getByRole('button', { name: 'Collapse project beacon — Machine two 1 campaign shown here' }),
+  ).toBeVisible();
   await expect(timeline.locator('[data-timeline-campaign]')).toHaveCount(3);
   await expect(page.getByRole('main')).toContainText('3 of 3 campaigns loaded.');
   await timeline.getByRole('button', { name: 'Select campaign timing The spring release' }).click();

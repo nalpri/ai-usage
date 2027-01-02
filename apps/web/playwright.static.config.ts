@@ -1,7 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
-import { IS_CURRENT_APPLICATION } from './static-app/e2e/web-program';
 
-/** The static pages, served by the Rust web server of the candidate that AI_USAGE_STATIC_E2E_CANDIDATE names. */
+/**
+ * The application, as the programs of the candidate that AI_USAGE_STATIC_E2E_CANDIDATE names. What they read was written by
+ * those of AI_USAGE_STATIC_E2E_VERIFICATION, a candidate of the same sources that was made with `--verification`.
+ */
 
 /** The store is written and a program starts. A longer wait is a hang, not a slow start. */
 const START_TIMEOUT_MS = 20_000;
@@ -22,10 +24,8 @@ const DEMO = { baseURL: 'http://127.0.0.1:4186', name: 'demo' };
 const application = {
   name: APPLICATION.name,
   testDir: './static-app/e2e',
-  // The build of the application in use has no demo to start, here and below.
-  testIgnore: IS_CURRENT_APPLICATION ? ['demo.spec.ts'] : [],
 };
-/** What the demo of the application in use is held to, as it stands there. */
+/** What the demo of every build is held to. */
 const demo = {
   name: DEMO.name,
   testDir: './e2e',
@@ -37,7 +37,7 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: process.env.CI ? 'github' : 'line',
   fullyParallel: true,
-  projects: [application, ...(IS_CURRENT_APPLICATION ? [] : [demo])],
+  projects: [application, demo],
   timeout: 60_000,
   use: {
     baseURL: APPLICATION.baseURL,
@@ -47,8 +47,5 @@ export default defineConfig({
     timezoneId: 'Europe/Paris',
     trace: 'retain-on-failure',
   },
-  webServer: [
-    serverAt(`${APPLICATION.baseURL}/quotas`),
-    ...(IS_CURRENT_APPLICATION ? [] : [serverAt(`${DEMO.baseURL}/`, '--demo')]),
-  ],
+  webServer: [serverAt(`${APPLICATION.baseURL}/quotas`), serverAt(`${DEMO.baseURL}/`, '--demo')],
 });

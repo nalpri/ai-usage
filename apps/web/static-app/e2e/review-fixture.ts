@@ -1,13 +1,5 @@
-import {
-  importClaudeDesktopSessions,
-  recordDelegationEvaluation,
-  requestDelegationJob,
-  requestReviewAttempt,
-  transitionDelegationJob,
-  transitionReviewAttempt,
-} from '@ai-usage/usage-store/testing';
-import { runPromise } from 'effect/Effect';
 import { LOCAL_MACHINE } from './report-fixture';
+import type { Answer, Step, Store } from './store';
 
 /** What waits for a person, and the reviews that clients made: one by a person, and two that a model handed over. */
 
@@ -55,49 +47,42 @@ const sha = (digit: string): string => digit.repeat(40);
 
 type At = (minutesAgo: number) => string;
 
-const storeWaiting = async (dbPath: string, at: At): Promise<void> => {
-  const { inserted } = await runPromise(
-    importClaudeDesktopSessions({
-      collectedAt: new Date(at(1)),
-      completeness: { filesParsed: 1, filesSeen: 1, rejected: 0, truncated: false, unsupported: 0 },
-      dbPath,
+const waiting = (at: At): Step => ({
+  collectedAt: at(1),
+  completeness: { filesParsed: 1, filesSeen: 1, rejected: 0, truncated: false, unsupported: 0 },
+  machineId: LOCAL_MACHINE.id,
+  observations: [
+    {
+      accountDirectory: 'account',
+      archived: false,
+      cliSessionId: 'currency',
+      createdAt: at(120),
+      cwd: CHECKOUT,
+      desktopSessionId: 'local_currency',
+      fileModifiedAt: at(40),
+      filePath: 'fixture/local_currency.json',
+      format: 'claude-desktop-session-v1',
+      lastActivityAt: at(40),
       machineId: LOCAL_MACHINE.id,
-      observations: [
-        {
-          accountDirectory: 'account',
-          archived: false,
-          cliSessionId: 'currency',
-          createdAt: at(120),
-          cwd: CHECKOUT,
-          desktopSessionId: 'local_currency',
-          fileModifiedAt: at(40),
-          filePath: 'fixture/local_currency.json',
-          format: 'claude-desktop-session-v1',
-          lastActivityAt: at(40),
-          machineId: LOCAL_MACHINE.id,
-          observedAt: at(1),
-          organizationDirectory: 'organization',
-          title: WAITING.title,
-          titleSource: 'auto',
-          turnSummary: {
-            detail: 'Two currencies are in the orders.',
-            needsAction: WAITING.question,
-            status: 'blocked',
-            summarizesUuid: 'turn-one',
-          },
-        },
-      ],
-    }),
-  );
-  if (inserted !== 1) {
-    throw new Error('The store took in no session of Claude Desktop.');
-  }
-};
+      observedAt: at(1),
+      organizationDirectory: 'organization',
+      title: WAITING.title,
+      titleSource: 'auto',
+      turnSummary: {
+        detail: 'Two currencies are in the orders.',
+        needsAction: WAITING.question,
+        status: 'blocked',
+        summarizesUuid: 'turn-one',
+      },
+    },
+  ],
+  step: 'import-desktop-sessions',
+});
 
-const storeReview = async (dbPath: string, at: At): Promise<void> => {
+const reviewed = (at: At): readonly Step[] => {
   const attemptId = 'review-one';
-  const asked = await runPromise(
-    requestReviewAttempt({
+  return [
+    {
       attempt: {
         attemptId,
         candidateId: `declared:${JSON.stringify([LOCAL_MACHINE.id, HARNESS, ACCOUNT])}`,
@@ -119,41 +104,38 @@ const storeReview = async (dbPath: string, at: At): Promise<void> => {
           sourceSessionId: 'parser',
         },
       },
-      dbPath,
-    }),
-  );
-  const ended = await runPromise(
-    transitionReviewAttempt({
-      at: at(95),
+      step: 'request-review',
+    },
+    {
       attemptId,
-      dbPath,
-      patch: {
-        durationMs: 5 * MINUTE_MS,
-        endedAt: at(95),
-        exitCode: 0,
-        guarantee: {
-          cliVersion: CLIENT,
-          effort: null,
-          managedSettings: 'absent',
-          model: MODEL,
-          safeMode: true,
-          settingSources: [],
-          tools: ['Read', 'Grep', 'Glob'],
+      change: {
+        at: at(95),
+        patch: {
+          durationMs: 5 * MINUTE_MS,
+          endedAt: at(95),
+          exitCode: 0,
+          guarantee: {
+            cliVersion: CLIENT,
+            effort: null,
+            managedSettings: 'absent',
+            model: MODEL,
+            safeMode: true,
+            settingSources: [],
+            tools: ['Read', 'Grep', 'Glob'],
+          },
+          numTurns: 3,
+          resultExcerpt: REVIEW.answer,
+          resultKind: 'review',
+          startedAt: at(100),
+          state: 'finished',
         },
-        numTurns: 3,
-        resultExcerpt: REVIEW.answer,
-        resultKind: 'review',
-        startedAt: at(100),
-        state: 'finished',
       },
-    }),
-  );
-  if (asked.kind !== 'inserted' || !ended.applied) {
-    throw new Error(`The store took in no review: ${JSON.stringify(asked)}`);
-  }
+      step: 'change-review',
+    },
+  ];
 };
 
-const storeDelegations = async (dbPath: string, at: At): Promise<void> => {
+const delegated = (at: At): readonly Step[] => {
   const request = {
     accountScope: ACCOUNT,
     action: ACTION,
@@ -193,42 +175,39 @@ const storeDelegations = async (dbPath: string, at: At): Promise<void> => {
     taskCategory: 'correctness',
   } as const;
   const limits = { maxAttempts: 1, maxConcurrent: 1 };
-  const asked = [
-    await runPromise(
-      requestDelegationJob({
-        dbPath,
-        job: {
-          ...request,
-          idempotencyKey: 'delegation-one',
-          jobId: DELEGATED.finished,
-          launchMarker: '50000000-0000-4000-8000-000000000001',
-          requestedAt: at(80),
-          state: 'requested',
-        },
-        limits,
-      }),
-    ),
-    await runPromise(
-      requestDelegationJob({
-        dbPath,
-        job: {
-          ...request,
-          failureReason: 'No account may review this now.',
-          idempotencyKey: 'delegation-two',
-          jobId: DELEGATED.refused,
-          refusalReason: 'no-admissible-route',
-          requestedAt: at(60),
-          state: 'refused',
-        },
-        limits,
-      }),
-    ),
-  ];
-  const change = async (minutesAgo: number, patch: Parameters<typeof transitionDelegationJob>[0]['patch']) =>
-    await runPromise(transitionDelegationJob({ at: at(minutesAgo), dbPath, jobId: DELEGATED.finished, patch }));
-  const changes = [
-    await change(79, { startedAt: at(79), state: 'running' }),
-    await change(75, {
+  const change = (minutesAgo: number, patch: Readonly<Record<string, unknown>>): Step => ({
+    change: { at: at(minutesAgo), patch },
+    jobId: DELEGATED.finished,
+    step: 'change-delegation',
+  });
+  return [
+    {
+      job: {
+        ...request,
+        idempotencyKey: 'delegation-one',
+        jobId: DELEGATED.finished,
+        launchMarker: '50000000-0000-4000-8000-000000000001',
+        requestedAt: at(80),
+        state: 'requested',
+      },
+      limits,
+      step: 'request-delegation',
+    },
+    {
+      job: {
+        ...request,
+        failureReason: 'No account may review this now.',
+        idempotencyKey: 'delegation-two',
+        jobId: DELEGATED.refused,
+        refusalReason: 'no-admissible-route',
+        requestedAt: at(60),
+        state: 'refused',
+      },
+      limits,
+      step: 'request-delegation',
+    },
+    change(79, { startedAt: at(79), state: 'running' }),
+    change(75, {
       endedAt: at(75),
       exitCode: 0,
       modelResolved: MODEL,
@@ -252,10 +231,7 @@ const storeDelegations = async (dbPath: string, at: At): Promise<void> => {
       },
       state: 'finished',
     }),
-  ];
-  const judged = await runPromise(
-    recordDelegationEvaluation({
-      dbPath,
+    {
       evaluation: {
         author: 'operator',
         authorLabel: 'web',
@@ -266,20 +242,19 @@ const storeDelegations = async (dbPath: string, at: At): Promise<void> => {
         recordedAt: at(70),
         verdict: 'rejected',
       },
-    }),
-  );
-  if (
-    asked.some(({ kind }) => kind !== 'inserted') ||
-    changes.some(({ applied }) => !applied) ||
-    judged.kind !== 'recorded'
-  ) {
-    throw new Error(`The store took in not all of the delegations: ${JSON.stringify({ asked, changes, judged })}`);
-  }
+      step: 'evaluate-delegation',
+    },
+  ];
 };
 
-export const storeReviews = async (dbPath: string, now: Date): Promise<void> => {
+/** Whether a function did what it was asked: each says it in its own way. */
+const isDone = ({ applied, kind, stored }: Answer): boolean =>
+  applied === true || kind === 'inserted' || kind === 'recorded' || stored === 1;
+
+export const storeReviews = async (store: Store, now: Date): Promise<void> => {
   const at: At = (minutesAgo) => new Date(now.getTime() - minutesAgo * MINUTE_MS).toISOString();
-  await storeWaiting(dbPath, at);
-  await storeReview(dbPath, at);
-  await storeDelegations(dbPath, at);
+  const answers = await store([waiting(at), ...reviewed(at), ...delegated(at)]);
+  if (!answers.every(isDone)) {
+    throw new Error(`The store took in not all of the reviews: ${JSON.stringify(answers)}`);
+  }
 };

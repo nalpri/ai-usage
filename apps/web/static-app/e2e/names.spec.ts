@@ -16,7 +16,7 @@ test.setTimeout(120_000);
 
 const start = async (machine: Machine): Promise<void> => {
   await machine.collect((now) => staticSessions(now).slice(0, 7));
-  await machine.startEngine('Rust');
+  await machine.startEngine();
 };
 
 const open = async (page: Page, address: string): Promise<void> => {

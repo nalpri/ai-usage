@@ -1,6 +1,5 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test';
 import { answersReader, test } from './quiet-page';
-import { IS_CURRENT_APPLICATION } from './web-program';
 import { BACKLOG, PULL_REQUEST } from './work-fixture';
 
 const FOLLOWING = /^Following /u;
@@ -163,47 +162,45 @@ test('each lens has the tasks, and the timeline those of both tabs', async ({ pa
   await expect(page.getByRole('heading', { exact: true, level: 1, name: PAYMENTS })).toBeVisible();
 });
 
-if (!IS_CURRENT_APPLICATION) {
-  const addressOf = async (page: Page, title: string): Promise<string> => {
-    await open(page);
-    return (await titleOf(page, title).getAttribute('href')) ?? '';
-  };
+const addressOf = async (page: Page, title: string): Promise<string> => {
+  await open(page);
+  return (await titleOf(page, title).getAttribute('href')) ?? '';
+};
 
-  base('a task that cannot be read once while its address opens is there all the same', async ({ page }) => {
-    const address = await addressOf(page, PAYMENTS);
-    await page.route(DETAIL, (route) => route.abort(), { times: 1 });
-    const failed = page.waitForEvent('requestfailed', (request) => DETAIL.test(request.url()));
-    await open(page, address);
-    await failed;
-    await expect(page.getByRole('heading', { exact: true, level: 1, name: PAYMENTS })).toBeVisible();
-    // The page keeps one that is empty.
-    await expect(page.getByRole('alert')).toHaveText('');
-  });
+base('a task that cannot be read once while its address opens is there all the same', async ({ page }) => {
+  const address = await addressOf(page, PAYMENTS);
+  await page.route(DETAIL, (route) => route.abort(), { times: 1 });
+  const failed = page.waitForEvent('requestfailed', (request) => DETAIL.test(request.url()));
+  await open(page, address);
+  await failed;
+  await expect(page.getByRole('heading', { exact: true, level: 1, name: PAYMENTS })).toBeVisible();
+  // The page keeps one that is empty.
+  await expect(page.getByRole('alert')).toHaveText('');
+});
 
-  test('a task beside a list that comes late gives the focus to its row when it is closed', async ({ page }) => {
-    const address = await addressOf(page, PAYMENTS);
-    const { promise: isAsked, resolve: answer } = Promise.withResolvers<void>();
-    await page.route(LIST, async (route) => {
-      await isAsked;
-      await route.continue();
-    });
-    const detail = page.waitForResponse((response) => DETAIL.test(response.url()));
-    await page.goto(`${address}&detail=side`);
-    await detail;
-    await expect(page.getByRole('main')).toHaveCount(0);
-    answer();
-    await expect(pane(page).getByRole('heading', { exact: true, level: 2, name: PAYMENTS })).toBeVisible();
-    await answersReader(page);
-    await pane(page).focus();
-    await page.keyboard.press('Escape');
-    await expect(pane(page)).toHaveCount(0);
-    await expect(titleOf(page, PAYMENTS)).toBeFocused();
+test('a task beside a list that comes late gives the focus to its row when it is closed', async ({ page }) => {
+  const address = await addressOf(page, PAYMENTS);
+  const { promise: isAsked, resolve: answer } = Promise.withResolvers<void>();
+  await page.route(LIST, async (route) => {
+    await isAsked;
+    await route.continue();
   });
+  const detail = page.waitForResponse((response) => DETAIL.test(response.url()));
+  await page.goto(`${address}&detail=side`);
+  await detail;
+  await expect(page.getByRole('main')).toHaveCount(0);
+  answer();
+  await expect(pane(page).getByRole('heading', { exact: true, level: 2, name: PAYMENTS })).toBeVisible();
+  await answersReader(page);
+  await pane(page).focus();
+  await page.keyboard.press('Escape');
+  await expect(pane(page)).toHaveCount(0);
+  await expect(titleOf(page, PAYMENTS)).toBeFocused();
+});
 
-  base('an answer that this page cannot read says that the page is to be loaded again', async ({ page }) => {
-    const address = await addressOf(page, PAYMENTS);
-    await page.route(DETAIL, (route) => route.fulfill({ json: { episodes: [{}] } }));
-    await open(page, address);
-    await expect(page.getByRole('alert')).toContainText('sent an answer this page cannot read; reload the page');
-  });
-}
+base('an answer that this page cannot read says that the page is to be loaded again', async ({ page }) => {
+  const address = await addressOf(page, PAYMENTS);
+  await page.route(DETAIL, (route) => route.fulfill({ json: { episodes: [{}] } }));
+  await open(page, address);
+  await expect(page.getByRole('alert')).toContainText('sent an answer this page cannot read; reload the page');
+});
